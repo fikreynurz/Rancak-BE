@@ -1,0 +1,88 @@
+package models
+
+// Constants for context keys
+const (
+	GtipUserPkKey    = "gtip_user_pk"
+	GtipUserEmailKey = "gtip_user_email"
+	GtipUserRoleKey  = "gtip_user_role"
+)
+
+// ResponseBody is the standard response format
+type ResponseBody struct {
+	Code    int         `json:"code"`
+	Message string      `json:"message"`
+	Data    interface{} `json:"data,omitempty"`
+	Error   string      `json:"error,omitempty"`
+}
+
+// NewSuccessResponse creates a new success response
+func NewSuccessResponse(data interface{}, message string) ResponseBody {
+	return ResponseBody{
+		Code:    200,
+		Message: message,
+		Data:    data,
+	}
+}
+
+// NewErrorResponse creates a new error response
+func NewErrorResponse(code int, message, errorMsg string) ResponseBody {
+	return ResponseBody{
+		Code:    code,
+		Message: message,
+		Error:   errorMsg,
+	}
+}
+
+// Pagination holds pagination information
+type Pagination struct {
+	Page       int `json:"page"`
+	PageSize   int `json:"pageSize"`
+	TotalRows  int `json:"totalRows"`
+	TotalPages int `json:"totalPages"`
+}
+
+// PaginatedResponse represents a paginated API response
+type PaginatedResponse struct {
+	Data       interface{} `json:"data"`
+	Pagination Pagination  `json:"pagination"`
+}
+
+// ErrorCode holds common error codes
+type ErrorCode string
+
+const (
+	UnauthorizedError     ErrorCode = "UNAUTHORIZED"
+	UnauthorizedRoleError ErrorCode = "UNAUTHORIZED_ROLE"
+	TokenRequiredError    ErrorCode = "TOKEN_REQUIRED"
+	NotFoundError         ErrorCode = "NOT_FOUND"
+	ValidationError       ErrorCode = "VALIDATION_ERROR"
+	InternalServerError   ErrorCode = "INTERNAL_SERVER_ERROR"
+	DatabaseError         ErrorCode = "DATABASE_ERROR"
+	QuotaExceededError    ErrorCode = "QUOTA_EXCEEDED"
+	InvalidRequestError   ErrorCode = "INVALID_REQUEST"
+	ERPNextError          ErrorCode = "ERPNEXT_ERROR"
+)
+
+// Error maps for returning standard error messages
+var errorMessages = map[ErrorCode]string{
+	UnauthorizedError:     "Unauthorized access",
+	UnauthorizedRoleError: "User does not have the required role",
+	TokenRequiredError:    "Authentication token is required",
+	NotFoundError:         "Resource not found",
+	ValidationError:       "Validation error",
+	InternalServerError:   "Internal server error",
+	DatabaseError:         "Database error",
+	QuotaExceededError:    "Quota exceeded",
+	InvalidRequestError:   "Invalid request",
+	ERPNextError:          "Error communicating with ERPNext",
+}
+
+// GetResponseErrorNamed returns a standard error response based on error code
+func GetResponseErrorNamed(data interface{}, code ErrorCode) ResponseBody {
+	return ResponseBody{
+		Code:    400, // Default error code
+		Message: errorMessages[code],
+		Data:    data,
+		Error:   string(code),
+	}
+}
