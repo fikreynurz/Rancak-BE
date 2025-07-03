@@ -45,6 +45,7 @@ func main() {
 	reportHandler := handlers.NewReportHandler(erpNextService, reportService)
 	quotaHandler := handlers.NewQuotaHandler(quotaService)
 	fileHandler := handlers.NewFileHandler(fileService, transactionService)
+	healthHandler := handlers.NewHealthHandler() // Health check handler
 
 	// Initialize router
 	router := gin.Default()
@@ -52,11 +53,15 @@ func main() {
 	router.Use(gin.Recovery())
 	router.Use(middleware.RequestLogger()) // Tambahkan global request logger
 
+	// Health check endpoint (public)
+	router.GET("/health", middleware.APIAccessLogger("GET /health"), healthHandler.TestConnection)
+
 	// API routes
 	api := router.Group("/api")
 	{
 		// Public routes
 		api.POST("/login", userHandler.Login)
+		api.GET("/health", middleware.APIAccessLogger("GET /api/health"), healthHandler.TestConnection)
 
 		// File routes (for static file serving)
 		api.Static("/uploads", os.Getenv("UPLOAD_DIR"))
@@ -71,6 +76,7 @@ func main() {
 			userRoutes.GET("/profile", userHandler.GetProfile)
 			// userRoutes.POST("/role", userHandler.UpdateUserRole) // Admin only
 		}
+
 		// Transaction routes
 		txRoutes := protected.Group("/transactions")
 		{ // Client routes

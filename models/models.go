@@ -17,11 +17,11 @@ type Base struct {
 // User represents a user in the system
 type User struct {
 	Base
-	GTIPID      string `gorm:"column:gt_ip_id;unique;index" json:"gtipId"` // Added index for faster lookups
+	GTIPID      string `gorm:"column:gt_ip_id;unique;index" json:"gtipId"`
 	Email       string `gorm:"unique" json:"email"`
 	FullName    string `gorm:"column:full_name" json:"fullName"`
 	PhoneNumber string `gorm:"column:phone_number" json:"phoneNumber"`
-	Role        string `json:"role"` // Single role string, not a slice
+	Role        string `json:"role"`
 	CompanyID   uint   `gorm:"column:company_id" json:"companyId"`
 	Company     Company
 	Quota       Quota
