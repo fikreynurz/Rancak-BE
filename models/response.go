@@ -4,7 +4,8 @@ package models
 const (
 	GtipUserPkKey    = "gtip_user_pk"
 	GtipUserEmailKey = "gtip_user_email"
-	GtipUserRoleKey  = "gtip_user_role"
+	GtipUserRoleKey  = "gtipUserRole"
+	GtipUserIDKey    = "gtipUserID"
 )
 
 // ResponseBody is the standard response format

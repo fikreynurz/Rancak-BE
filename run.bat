@@ -1,7 +1,7 @@
 @echo off
 echo Starting Financial Record Manager...
 
-REM Build the application with document recognition features
+REM Build the application with document management features
 echo Building application...
 go build -o finance-manager.exe cmd/app/main.go
 if %errorlevel% neq 0 (

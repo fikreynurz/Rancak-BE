@@ -20,11 +20,15 @@ func main() {
 	}
 
 	// Initialize configuration
-	cfg := config.LoadConfig()
-	// Setup database connection
+	cfg := config.LoadConfig() // Setup database connection
 	db, err := database.SetupDatabase(cfg)
 	if err != nil {
 		log.Fatalf("Failed to connect to database: %v", err)
+	}
+
+	// Run GTIP migration
+	if err := database.MigrateToGTIPOnly(db); err != nil {
+		log.Fatalf("Failed to migrate database to GTIP-only: %v", err)
 	}
 	// Initialize services
 	erpNextService := services.NewERPNextService(cfg)
@@ -65,6 +69,7 @@ func main() {
 		userRoutes := protected.Group("/users")
 		{
 			userRoutes.GET("/profile", userHandler.GetProfile)
+			// userRoutes.POST("/role", userHandler.UpdateUserRole) // Admin only
 		}
 		// Transaction routes
 		txRoutes := protected.Group("/transactions")
@@ -129,6 +134,15 @@ func main() {
 				adminQuota.GET("/user/:id", quotaHandler.GetUserQuotaByID)
 			}
 		}
+	}
+	// Debug routes for development
+	if os.Getenv("ENVIRONMENT") == "development" {
+		debug := router.Group("/debug")
+		debug.GET("/auth", userHandler.DebugAuth)
+		debug.GET("/token", userHandler.DebugToken)
+		debug.GET("/user", userHandler.DebugGtipUser)
+		debug.GET("/secret", userHandler.DebugSecret)
+		debug.GET("/roles", userHandler.DebugUserRoles) // Tambahkan ini
 	}
 
 	// Start server

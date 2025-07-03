@@ -7,6 +7,7 @@ import (
 	"finance-manager/utils"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/gin-gonic/gin"
 )
@@ -42,15 +43,30 @@ func (h *TransactionHandler) CreateTransaction(c *gin.Context) {
 		return
 	}
 
-	// Get user ID from context
-	userID := c.GetUint(models.GtipUserPkKey)
+	// Parse documentDate
+	documentDate, err := time.Parse(time.RFC3339, input.DocumentDate)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
+			http.StatusBadRequest,
+			"Invalid document date",
+			"Document date must be in RFC3339 format (e.g., 2025-07-01T12:00:00Z)",
+		))
+		return
+	}
 
-	// Create transaction
+	// Get GTIP ID from context
+	gtipUserID := c.GetString(models.GtipUserIDKey)
+	// Get GTIP PK from context (untuk backward compatibility)
+	gtipUserPk := c.GetUint(models.GtipUserPkKey)
+
+	// Create transaction with GTIP ID
 	transaction := &models.Transaction{
-		UserID:      userID,
-		Type:        input.Type,
-		Description: input.Description,
-		Status:      models.TransactionStatusPending,
+		GTIPID:       gtipUserID, // Gunakan GTIP ID
+		UserID:       gtipUserPk, // Tetap simpan PK untuk backward compatibility
+		Type:         input.Type,
+		Description:  input.Description,
+		Status:       models.TransactionStatusPending,
+		DocumentDate: documentDate,
 	}
 
 	// Save transaction
@@ -124,24 +140,24 @@ func (h *TransactionHandler) GetUserTransactions(c *gin.Context) {
 	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
 	pageSize, _ := strconv.Atoi(c.DefaultQuery("pageSize", "10"))
 
-	// Get user info from context
-	userID := c.GetUint(models.GtipUserPkKey)
+	// Get GTIP ID from context
+	gtipUserID := c.GetString(models.GtipUserIDKey)
 	userEmail := c.GetString(models.GtipUserEmailKey)
 	userRoles := c.GetStringSlice(models.GtipUserRoleKey)
 
 	// Log API access using our standard utility
 	utils.LogAPIAccess(
 		"GET /api/transactions",
-		userID,
+		0, // user ID tidak lagi relevan
 		userEmail,
 		userRoles,
 		[]string{middleware.RoleClient},
 	)
 
-	// Get transactions
-	transactions, total, err := h.transactionService.GetTransactionsByUserID(userID, page, pageSize)
+	// Get transactions using GTIP ID
+	transactions, total, err := h.transactionService.GetTransactionsByUserGTIPID(gtipUserID, page, pageSize)
 	if err != nil {
-		utils.ErrorLogger.Printf("Failed to get transactions for user %d: %v", userID, err)
+		utils.ErrorLogger.Printf("Failed to get transactions for user %s: %v", gtipUserID, err)
 		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
 			http.StatusInternalServerError,
 			"Could not retrieve transactions",
@@ -159,8 +175,8 @@ func (h *TransactionHandler) GetUserTransactions(c *gin.Context) {
 	}
 
 	// Log successful transaction fetch
-	utils.InfoLogger.Printf("Successfully retrieved %d transactions for user %d (page %d/%d)",
-		total, userID, page, pagination.TotalPages)
+	utils.InfoLogger.Printf("Successfully retrieved %d transactions for user %s (page %d/%d)",
+		total, gtipUserID, page, pagination.TotalPages)
 
 	c.JSON(http.StatusOK, models.NewSuccessResponse(
 		models.PaginatedResponse{
@@ -221,11 +237,11 @@ func (h *TransactionHandler) GetRecorderAssignments(c *gin.Context) {
 	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
 	pageSize, _ := strconv.Atoi(c.DefaultQuery("pageSize", "10"))
 
-	// Get user ID from context
-	userID := c.GetUint(models.GtipUserPkKey)
+	// Get GTIP ID from context
+	gtipID := c.GetString(models.GtipUserIDKey)
 
-	// Get assignments
-	transactions, total, err := h.transactionService.GetRecorderAssignments(userID, page, pageSize)
+	// Get assignments using GTIP ID
+	transactions, total, err := h.transactionService.GetRecorderAssignmentsByGTIPID(gtipID, page, pageSize)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
 			http.StatusInternalServerError,
@@ -290,9 +306,11 @@ func (h *TransactionHandler) RecordTransaction(c *gin.Context) {
 		return
 	}
 
-	// Check if user is assigned as recorder
-	userID := c.GetUint(models.GtipUserPkKey)
-	if transaction.RecorderID == nil || *transaction.RecorderID != userID {
+	// Get GTIP ID from context
+	gtipID := c.GetString(models.GtipUserIDKey)
+
+	// Check if user is assigned as recorder using GTIP ID
+	if transaction.RecorderGTIPID != gtipID {
 		c.JSON(http.StatusForbidden, models.NewErrorResponse(
 			http.StatusForbidden,
 			"Access denied",
@@ -301,8 +319,8 @@ func (h *TransactionHandler) RecordTransaction(c *gin.Context) {
 		return
 	}
 
-	// Record transaction
-	if err := h.transactionService.RecordTransaction(uint(id), input.ERPNextDocType, input.ERPNextDocName); err != nil {
+	// Record transaction with GTIP ID
+	if err := h.transactionService.RecordTransactionWithGTIPID(uint(id), gtipID, input.ERPNextDocType, input.ERPNextDocName); err != nil {
 		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
 			http.StatusInternalServerError,
 			"Could not record transaction",
@@ -311,17 +329,12 @@ func (h *TransactionHandler) RecordTransaction(c *gin.Context) {
 		return
 	}
 
-	// Use quota
+	// Use quota with GTIP ID
 	// Use 1 quota unit for each transaction recorded
-	success, err := h.quotaService.UseQuota(transaction.UserID, 1)
+	_, err = h.quotaService.UseQuotaByGTIPID(transaction.GTIPID, 1)
 	if err != nil {
 		// Log the error but don't stop the process
-		// In a real app, you might want to handle this differently
-	}
-
-	if !success {
-		// Log that quota was exceeded
-		// In a real app, you might want to handle this differently
+		utils.ErrorLogger.Printf("Error using quota for user %s: %v", transaction.GTIPID, err)
 	}
 
 	c.JSON(http.StatusOK, models.NewSuccessResponse(
@@ -336,11 +349,11 @@ func (h *TransactionHandler) GetReviewerAssignments(c *gin.Context) {
 	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
 	pageSize, _ := strconv.Atoi(c.DefaultQuery("pageSize", "10"))
 
-	// Get user ID from context
-	userID := c.GetUint(models.GtipUserPkKey)
+	// Get GTIP ID from context
+	gtipID := c.GetString(models.GtipUserIDKey)
 
-	// Get assignments
-	transactions, total, err := h.transactionService.GetReviewerAssignments(userID, page, pageSize)
+	// Get assignments using GTIP ID
+	transactions, total, err := h.transactionService.GetReviewerAssignmentsByGTIPID(gtipID, page, pageSize)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
 			http.StatusInternalServerError,
@@ -417,9 +430,11 @@ func (h *TransactionHandler) ReviewTransaction(c *gin.Context) {
 		return
 	}
 
-	// Check if user is assigned as reviewer
-	userID := c.GetUint(models.GtipUserPkKey)
-	if transaction.ReviewerID == nil || *transaction.ReviewerID != userID {
+	// Get GTIP ID from context
+	gtipID := c.GetString(models.GtipUserIDKey)
+
+	// Check if user is assigned as reviewer using GTIP ID
+	if transaction.ReviewerGTIPID != gtipID {
 		c.JSON(http.StatusForbidden, models.NewErrorResponse(
 			http.StatusForbidden,
 			"Access denied",
@@ -428,8 +443,8 @@ func (h *TransactionHandler) ReviewTransaction(c *gin.Context) {
 		return
 	}
 
-	// Review transaction
-	if err := h.transactionService.ReviewTransaction(uint(id), input.Status, input.Notes); err != nil {
+	// Review transaction with GTIP ID
+	if err := h.transactionService.ReviewTransactionWithGTIPID(uint(id), gtipID, input.Status, input.Notes); err != nil {
 		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
 			http.StatusInternalServerError,
 			"Could not review transaction",
@@ -447,9 +462,9 @@ func (h *TransactionHandler) ReviewTransaction(c *gin.Context) {
 // AssignTransaction assigns a transaction to recorder and reviewer
 func (h *TransactionHandler) AssignTransaction(c *gin.Context) {
 	var input struct {
-		TransactionID uint `json:"transactionId" binding:"required"`
-		RecorderID    uint `json:"recorderId" binding:"required"`
-		ReviewerID    uint `json:"reviewerId" binding:"required"`
+		TransactionID  uint   `json:"transactionId" binding:"required"`
+		RecorderGTIPID string `json:"recorderGtipId" binding:"required"`
+		ReviewerGTIPID string `json:"reviewerGtipId" binding:"required"`
 	}
 
 	if err := c.ShouldBindJSON(&input); err != nil {
@@ -461,8 +476,8 @@ func (h *TransactionHandler) AssignTransaction(c *gin.Context) {
 		return
 	}
 
-	// Assign transaction
-	if err := h.transactionService.AssignTransaction(input.TransactionID, input.RecorderID, input.ReviewerID); err != nil {
+	// Assign transaction using GTIP IDs
+	if err := h.transactionService.AssignTransactionWithGTIPIDs(input.TransactionID, input.RecorderGTIPID, input.ReviewerGTIPID); err != nil {
 		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
 			http.StatusInternalServerError,
 			"Could not assign transaction",

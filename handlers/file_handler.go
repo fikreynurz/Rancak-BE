@@ -40,9 +40,9 @@ func (h *FileHandler) UploadDocumentFile(c *gin.Context) {
 		))
 		return
 	}
-
-	// Get user ID from context
+	// Get user IDs from context
 	userID := c.GetUint(models.GtipUserPkKey)
+	gtipUserID := c.GetString(models.GtipUserIDKey)
 
 	// Get transaction to check if user has access
 	transaction, err := h.transactionService.GetTransactionByID(uint(transactionID))
@@ -96,9 +96,11 @@ func (h *FileHandler) UploadDocumentFile(c *gin.Context) {
 		))
 		return
 	}
+	// Get GTIP user ID from context
+	gtipUserID = c.GetString(models.GtipUserIDKey)
 
-	// Save the file
-	docFile, err := h.fileService.SaveFile(file, uint(transactionID), userID)
+	// Save the file with GTIP ID
+	docFile, err := h.fileService.SaveFileWithGTIP(file, uint(transactionID), userID, gtipUserID)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
 			http.StatusInternalServerError,
@@ -189,7 +191,6 @@ func (h *FileHandler) ProcessDocument(c *gin.Context) {
 		))
 		return
 	}
-
 	// Get the document file from the database
 	docFile, err := h.transactionService.GetDocumentFileByID(uint(fileID))
 	if err != nil {
@@ -198,18 +199,14 @@ func (h *FileHandler) ProcessDocument(c *gin.Context) {
 			map[string]interface{}{
 				"id":       fileID,
 				"fileName": fmt.Sprintf("document_%d.pdf", fileID),
-				"processed_data": map[string]interface{}{
-					"text": "This is extracted text from the document using OCR",
-					"extracted_data": map[string]interface{}{
-						"date":           "2025-07-01",
-						"invoice_number": "INV-2025-0042",
-						"total_amount":   "5,500,000",
-						"currency":       "IDR",
-						"vendor":         "PT Supplier Indonesia",
-					},
+				"status":   "ready_for_recording",
+				"file_info": map[string]interface{}{
+					"name": fmt.Sprintf("document_%d.pdf", fileID),
+					"type": "pdf",
 				},
+				"note": "This document will be processed manually by a recorder",
 			},
-			"File processed successfully (simulated data)",
+			"File queued for manual processing",
 		))
 		return
 	}
@@ -260,13 +257,11 @@ func (h *FileHandler) ProcessDocument(c *gin.Context) {
 		))
 		return
 	}
+	// For manual processing, there's no extracted data
+	var extractedData string = ""
 
-	// Extract the financial data if available
-	var extractedData string
-	if financial, ok := processedData["extracted_data"].(map[string]interface{}); ok {
-		extractedBytes, _ := json.Marshal(financial)
-		extractedData = string(extractedBytes)
-	}
+	// Set file as ready for manual processing by recorder
+	docFile.ProcessingStatus = "ready_for_recording"
 
 	// Update the document file with processed data
 	if err := h.transactionService.UpdateDocumentFileWithProcessedData(
@@ -281,14 +276,15 @@ func (h *FileHandler) ProcessDocument(c *gin.Context) {
 		))
 		return
 	}
-
-	// Return the processed data
+	// Return the file info for manual processing
 	c.JSON(http.StatusOK, models.NewSuccessResponse(
 		map[string]interface{}{
-			"id":             fileID,
-			"fileName":       docFile.FileName,
-			"processed_data": processedData,
+			"id":        fileID,
+			"fileName":  docFile.FileName,
+			"status":    "ready_for_recording",
+			"file_info": processedData["file_info"],
+			"note":      processedData["note"],
 		},
-		"File processed successfully",
+		"File queued for manual processing",
 	))
 }

@@ -8,7 +8,7 @@ This application provides a financial record management service for businesses w
 2. **Complete Financial Recording** - Including bank reconciliation and inventory
 3. **Tax Reporting** - Based on the financial records
 
-The system includes advanced document recognition capabilities to automatically extract financial data from invoices, receipts, and spreadsheets, making data entry faster and more accurate.
+The system includes document management capabilities that allow users to upload invoices, receipts, and spreadsheets, which are then manually processed by recorders for accurate financial data entry.
 
 ## System Workflow
 
@@ -42,14 +42,13 @@ The service operates on a quota-based payment system:
 
 ## Key Features
 
-### Document Recognition
-- Automatically extract financial data from invoices, receipts, and other documents
-- OCR processing for images to detect transaction details
-- PDF processing with full text extraction via OCR
-- Spreadsheet processing to identify and map financial data
-- Advanced pattern recognition for Indonesian and English financial documents
-- Support for various document types: invoices, receipts, purchase orders, expense reports
-- See [Document Recognition](./docs/document-recognition.md) for more details
+### Document Management
+- Support for uploading various financial documents: invoices, receipts, and other documents
+- Manual data entry by qualified recorders ensures high accuracy
+- Spreadsheet processing to identify and map financial data columns
+- Support for various document types: images, PDFs, spreadsheets
+- Human verification of all financial data before submission to ERPNext
+- See [Document Management](./docs/document-recognition.md) for more details
 
 ### Transaction Management
 - Role-based workflow from client submission to accounting integration

@@ -1,46 +1,36 @@
-# Document Recognition
+# Document Management
 
-This document describes the document recognition capabilities of the Financial Record Management system.
+This document describes the document management capabilities of the Financial Record Management system.
 
 ## Overview
 
-The document recognition module automatically extracts financial data from uploaded documents such as invoices, receipts, and spreadsheets. This feature helps reduce manual data entry work and speeds up the financial recording process.
+The document management module handles various types of financial documents such as invoices, receipts, and spreadsheets. Documents are uploaded by clients and then manually processed by recorders, who enter the financial data into the system.
 
 ## Supported Document Types
 
-The system can process the following document types:
+The system can handle the following document types:
 
 1. **Images** (.jpg, .jpeg, .png, .bmp, .tiff)
-   - Uses Optical Character Recognition (OCR) to extract text
-   - Identifies key financial data such as dates, amounts, invoice numbers, etc.
+   - Stored for viewing by recorders
+   - Financial data is manually entered by recorders
 
 2. **Spreadsheets** (.xlsx, .xls, .csv)
    - Automatically detects financial data columns
    - Maps columns to standard financial fields
+   - Complex data still requires recorder verification
 
 3. **PDFs** (full support)
-   - Converts PDF pages to images
-   - Uses OCR to extract text from each page
-   - Combines and processes text to identify financial data
-   - Works with both text-based and scanned PDFs
+   - Stored for viewing by recorders
+   - Financial data is manually entered by recorders
 
 ## How It Works
 
-### OCR Processing
+### Image and PDF Processing
 
-1. User uploads a document (e.g., an invoice image)
-2. The system analyzes the image using OCR technology
-3. Text is extracted and processed to identify key financial data
-4. Structured data is returned to be reviewed by the user
-
-### PDF Processing
-
-1. User uploads a PDF document
-2. The system converts each page of the PDF to an image
-3. OCR is applied to each image to extract text
-4. Text from all pages is combined and processed
-5. Financial data patterns are identified and extracted
-6. Structured data is returned for user review
+1. User uploads a document (e.g., an invoice image or PDF)
+2. The system stores the document and makes it available to recorders
+3. Recorders view the document and manually enter the financial data
+4. Structured data is reviewed by reviewers before submission to ERPNext
 
 ### Spreadsheet Processing
 
@@ -48,6 +38,7 @@ The system can process the following document types:
 2. The system parses the file and extracts tabular data
 3. Column headers are analyzed to detect financial data fields
 4. Data is structured according to detected columns
+5. Recorders verify and complete any missing information
 
 ## Using the API
 
@@ -108,16 +99,17 @@ Process an already uploaded document to extract financial data.
 ## Recorder Workflow Integration
 
 1. Client uploads financial documents
-2. System pre-processes documents and extracts key data
-3. Recorder reviews the extracted data and makes necessary adjustments
+2. System stores documents and makes them available to recorders
+3. Recorder views the documents and manually enters financial data
 4. Recorder submits the processed transaction for review
 
-## Limitations
+## Advantages of Manual Processing
 
-1. OCR accuracy depends on image quality
-2. Complex document layouts may result in lower extraction accuracy
-3. Handwritten documents are not well supported
-4. Custom or non-standard invoice formats may have reduced recognition rates
+1. Higher accuracy compared to automated OCR
+2. Better handling of complex document layouts
+3. Ability to process handwritten documents
+4. Support for custom or non-standard invoice formats
+5. Human judgment for ambiguous or unclear information
 
 ## Future Enhancements
 

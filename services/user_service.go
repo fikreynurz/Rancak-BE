@@ -16,11 +16,14 @@ func NewUserService(db *gorm.DB) *UserService {
 	return &UserService{db: db}
 }
 
-// GetUserByGTIPID gets a user by their GTIP ID
+// GetUserByGTIPID retrieves a user by GTIP ID
 func (s *UserService) GetUserByGTIPID(gtipID string) (*models.User, error) {
 	var user models.User
-	err := s.db.Where("gtip_id = ?", gtipID).First(&user).Error
-	return &user, err
+	result := s.db.Where("gt_ip_id = ?", gtipID).First(&user)
+	if result.Error != nil {
+		return nil, result.Error
+	}
+	return &user, nil
 }
 
 // GetUserByID gets a user by their ID

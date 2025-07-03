@@ -17,12 +17,12 @@ type Base struct {
 // User represents a user in the system
 type User struct {
 	Base
-	GTIPID      string `gorm:"unique" json:"gtipId"`
+	GTIPID      string `gorm:"column:gt_ip_id;unique;index" json:"gtipId"` // Added index for faster lookups
 	Email       string `gorm:"unique" json:"email"`
-	FullName    string `json:"fullName"`
-	PhoneNumber string `json:"phoneNumber"`
-	Role        string `json:"role"`
-	CompanyID   uint   `json:"companyId"`
+	FullName    string `gorm:"column:full_name" json:"fullName"`
+	PhoneNumber string `gorm:"column:phone_number" json:"phoneNumber"`
+	Role        string `json:"role"` // Single role string, not a slice
+	CompanyID   uint   `gorm:"column:company_id" json:"companyId"`
 	Company     Company
 	Quota       Quota
 }
@@ -39,19 +39,20 @@ type Company struct {
 // Quota tracks the quota available to a client
 type Quota struct {
 	Base
-	UserID    uint `gorm:"uniqueIndex" json:"userId"`
-	Total     int  `json:"total"`
-	Used      int  `json:"used"`
-	Remaining int  `gorm:"-" json:"remaining"` // Calculated field
+	GTIPID    string `gorm:"column:gt_ip_id;index" json:"gtipId"` // ID from GTIP with index for faster lookups
+	UserID    uint   `gorm:"column:user_id" json:"userId"`        // Kept for backwards compatibility
+	Total     int    `json:"total"`
+	Used      int    `json:"used"`
+	Remaining int    `gorm:"-" json:"remaining"`
 	Packages  []QuotaPackage
 }
 
 // QuotaPackage represents a purchased quota package
 type QuotaPackage struct {
 	Base
-	QuotaID     uint      `json:"quotaId"`
+	QuotaID     uint      `gorm:"column:quota_id" json:"quotaId"`
 	Quantity    int       `json:"quantity"`
-	PurchasedAt time.Time `json:"purchasedAt"`
+	PurchasedAt time.Time `gorm:"column:purchased_at" json:"purchasedAt"`
 }
 
 // TransactionStatus represents the status of a transaction
@@ -92,50 +93,52 @@ const (
 // Transaction represents a financial transaction to be recorded
 type Transaction struct {
 	Base
-	UserID         uint              `json:"userId"`
-	User           User              `json:"-"`
+	GTIPID         string            `gorm:"column:gt_ip_id;index" json:"gtipId"` // GTIP ID with index for faster lookups
+	UserID         uint              `gorm:"column:user_id" json:"userId"`        // Kept for backwards compatibility
 	Type           TransactionType   `json:"type"`
 	Status         TransactionStatus `json:"status"`
 	Description    string            `json:"description"`
-	DocumentDate   time.Time         `json:"documentDate"`
+	DocumentDate   time.Time         `gorm:"column:document_date" json:"documentDate"`
 	DocumentFiles  []DocumentFile    `json:"documentFiles"`
-	RecorderID     *uint             `json:"recorderId"`
-	Recorder       *User             `json:"-"`
-	ReviewerID     *uint             `json:"reviewerId"`
-	Reviewer       *User             `json:"-"`
-	AssignedAt     *time.Time        `json:"assignedAt"`
-	RecordedAt     *time.Time        `json:"recordedAt"`
-	ReviewedAt     *time.Time        `json:"reviewedAt"`
-	SubmittedAt    *time.Time        `json:"submittedAt"`
-	ReviewNotes    string            `json:"reviewNotes"`
-	ERPNextDocType string            `json:"erpNextDocType"`
-	ERPNextDocName string            `json:"erpNextDocName"`
-	QuotaUsed      int               `json:"quotaUsed"` // How many quota units used
+	RecorderGTIPID string            `gorm:"column:recorder_gt_ip_id" json:"recorderGtipId"` // Use GTIP ID for recorder
+	RecorderID     *uint             `gorm:"column:recorder_id" json:"recorderId"`           // Kept for backwards compatibility
+	ReviewerGTIPID string            `gorm:"column:reviewer_gt_ip_id" json:"reviewerGtipId"` // Use GTIP ID for reviewer
+	ReviewerID     *uint             `gorm:"column:reviewer_id" json:"reviewerId"`           // Kept for backwards compatibility
+	AssignedAt     *time.Time        `gorm:"column:assigned_at" json:"assignedAt"`
+	RecordedAt     *time.Time        `gorm:"column:recorded_at" json:"recordedAt"`
+	ReviewedAt     *time.Time        `gorm:"column:reviewed_at" json:"reviewedAt"`
+	SubmittedAt    *time.Time        `gorm:"column:submitted_at" json:"submittedAt"`
+	ReviewNotes    string            `gorm:"column:review_notes" json:"reviewNotes"`
+	ERPNextDocType string            `gorm:"column:erp_next_doc_type" json:"erpNextDocType"`
+	ERPNextDocName string            `gorm:"column:erp_next_doc_name" json:"erpNextDocName"`
+	QuotaUsed      int               `gorm:"column:quota_used" json:"quotaUsed"`
 }
 
 // DocumentFile represents a file attached to a transaction
 type DocumentFile struct {
 	Base
-	TransactionID    uint       `json:"transactionId"`
-	FileName         string     `json:"fileName"`
-	FileType         string     `json:"fileType"`
-	FilePath         string     `json:"filePath"`
-	FileSize         int64      `json:"fileSize"`
-	UploadedBy       uint       `json:"uploadedBy"`
-	ProcessedData    string     `json:"processedData"` // JSON string with OCR/extraction results
-	ExtractedData    string     `json:"extractedData"` // JSON string with structured financial data
-	ProcessedAt      *time.Time `json:"processedAt"`
-	ProcessingStatus string     `json:"processingStatus"` // pending, processing, completed, failed
+	TransactionID    uint       `gorm:"column:transaction_id" json:"transactionId"`
+	UploadedByGTIPID string     `gorm:"column:uploaded_by_gt_ip_id;index" json:"uploadedByGtipId"` // Use GTIP ID with index
+	FileName         string     `gorm:"column:file_name" json:"fileName"`
+	FileType         string     `gorm:"column:file_type" json:"fileType"`
+	FilePath         string     `gorm:"column:file_path" json:"filePath"`
+	FileSize         int64      `gorm:"column:file_size" json:"fileSize"`
+	UploadedBy       uint       `gorm:"column:uploaded_by" json:"uploadedBy"`       // Kept for backwards compatibility
+	ProcessedData    string     `gorm:"column:processed_data" json:"processedData"` // JSON string with OCR/extraction results
+	ExtractedData    string     `gorm:"column:extracted_data" json:"extractedData"` // JSON string with structured financial data
+	ProcessedAt      *time.Time `gorm:"column:processed_at" json:"processedAt"`
+	ProcessingStatus string     `gorm:"column:processing_status" json:"processingStatus"` // pending, processing, completed, failed
 }
 
 // Report represents a financial report
 type Report struct {
 	Base
-	UserID      uint      `json:"userId"`
+	UserID      uint      `gorm:"column:user_id" json:"userId"`        // Kept for backwards compatibility
+	GTIPID      string    `gorm:"column:gt_ip_id;index" json:"gtipId"` // Added GTIP ID with index
 	User        User      `json:"-"`
-	ReportType  string    `json:"reportType"`
-	StartDate   time.Time `json:"startDate"`
-	EndDate     time.Time `json:"endDate"`
-	FilePath    string    `json:"filePath"`
-	GeneratedAt time.Time `json:"generatedAt"`
+	ReportType  string    `gorm:"column:report_type" json:"reportType"`
+	StartDate   time.Time `gorm:"column:start_date" json:"startDate"`
+	EndDate     time.Time `gorm:"column:end_date" json:"endDate"`
+	FilePath    string    `gorm:"column:file_path" json:"filePath"`
+	GeneratedAt time.Time `gorm:"column:generated_at" json:"generatedAt"`
 }

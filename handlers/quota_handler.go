@@ -21,11 +21,11 @@ func NewQuotaHandler(quotaService *services.QuotaService) *QuotaHandler {
 
 // GetUserQuota gets the quota of the authenticated user
 func (h *QuotaHandler) GetUserQuota(c *gin.Context) {
-	// Get user ID from context
-	userID := c.GetUint(models.GtipUserPkKey)
+	// Get GTIP ID from context
+	gtipID := c.GetString(models.GtipUserIDKey)
 
-	// Get quota
-	quota, err := h.quotaService.GetUserQuota(userID)
+	// Get quota by GTIP ID
+	quota, err := h.quotaService.GetUserQuotaByGTIPID(gtipID)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
 			http.StatusInternalServerError,
@@ -44,8 +44,8 @@ func (h *QuotaHandler) GetUserQuota(c *gin.Context) {
 // AddQuota adds quota to a user (admin only)
 func (h *QuotaHandler) AddQuota(c *gin.Context) {
 	var input struct {
-		UserID   uint `json:"userId" binding:"required"`
-		Quantity int  `json:"quantity" binding:"required"`
+		GTIPID   string `json:"gtipId" binding:"required"`
+		Quantity int    `json:"quantity" binding:"required"`
 	}
 
 	if err := c.ShouldBindJSON(&input); err != nil {
@@ -57,8 +57,8 @@ func (h *QuotaHandler) AddQuota(c *gin.Context) {
 		return
 	}
 
-	// Add quota
-	if err := h.quotaService.AddQuota(input.UserID, input.Quantity); err != nil {
+	// Add quota by GTIP ID
+	if err := h.quotaService.AddQuotaByGTIPID(input.GTIPID, input.Quantity); err != nil {
 		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
 			http.StatusInternalServerError,
 			"Could not add quota",
@@ -75,11 +75,11 @@ func (h *QuotaHandler) AddQuota(c *gin.Context) {
 
 // GetQuotaHistory gets the quota history of the authenticated user
 func (h *QuotaHandler) GetQuotaHistory(c *gin.Context) {
-	// Get user ID from context
-	userID := c.GetUint(models.GtipUserPkKey)
+	// Get GTIP ID from context
+	gtipID := c.GetString(models.GtipUserIDKey)
 
-	// Get quota history
-	packages, err := h.quotaService.GetQuotaHistory(userID)
+	// Get quota history by GTIP ID
+	packages, err := h.quotaService.GetQuotaHistoryByGTIPID(gtipID)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
 			http.StatusInternalServerError,

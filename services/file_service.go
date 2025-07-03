@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"finance-manager/models"
 	"finance-manager/utils/excel"
-	"finance-manager/utils/ocr"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -19,11 +18,10 @@ import (
 type FileService struct {
 	uploadDir      string
 	apiURLOpenFile string
-	ocrService     *ocr.OCRService
 }
 
 // NewFileService creates a new file service
-func NewFileService(uploadDir, apiURLOpenFile, ocrAPIKey string) *FileService {
+func NewFileService(uploadDir, apiURLOpenFile, _ string) *FileService {
 	// Ensure upload directory exists
 	if _, err := os.Stat(uploadDir); os.IsNotExist(err) {
 		os.MkdirAll(uploadDir, os.ModePerm)
@@ -32,7 +30,6 @@ func NewFileService(uploadDir, apiURLOpenFile, ocrAPIKey string) *FileService {
 	return &FileService{
 		uploadDir:      uploadDir,
 		apiURLOpenFile: apiURLOpenFile,
-		ocrService:     ocr.NewOCRService(ocrAPIKey),
 	}
 }
 
@@ -105,10 +102,10 @@ func (s *FileService) OpenExternalFile(fileID string) ([]byte, error) {
 	return io.ReadAll(resp.Body)
 }
 
-// ProcessImageToText processes an image and extracts text (OCR)
+// ProcessImageToText returns file info for manual input (OCR removed)
 func (s *FileService) ProcessImageToText(filePath string) (string, error) {
-	// Use the OCR service to extract text from the image
-	return s.ocrService.ExtractText(filePath)
+	// Simply return a message that this is an image file for manual processing
+	return fmt.Sprintf("Image file: %s (will be processed manually by recorder)", filepath.Base(filePath)), nil
 }
 
 // ProcessSpreadsheet processes a spreadsheet file and extracts data
@@ -153,7 +150,6 @@ func (s *FileService) ConvertFileToJSON(filePath string) (string, error) {
 
 	var data interface{}
 	var err error
-
 	switch ext {
 	case ".xlsx", ".xls", ".csv":
 		data, err = s.ProcessSpreadsheet(filePath)
@@ -165,28 +161,31 @@ func (s *FileService) ConvertFileToJSON(filePath string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		// Extract financial data from the OCR text
-		financialData := s.ocrService.ExtractFinancialData(text)
 
-		// Include both raw text and extracted financial data
+		// Include file info for manual processing
 		data = map[string]interface{}{
-			"text":           text,
-			"extracted_data": financialData,
+			"text": text,
+			"note": "This image will be processed manually by recorder",
+			"file_info": map[string]string{
+				"name": filepath.Base(filePath),
+				"type": "image",
+			},
 		}
 	case ".pdf":
-		// Use the PDF utility to convert PDF to text via OCR
+		// Get PDF info for manual processing
 		pdfText, err := s.ProcessPDFToText(filePath)
 		if err != nil {
 			return "", err
 		}
 
-		// Extract financial data from the OCR text
-		financialData := ocr.ExtractFinancialData(pdfText)
-
-		// Include both raw text and extracted financial data
+		// Include file info for manual processing
 		data = map[string]interface{}{
-			"text":           pdfText,
-			"extracted_data": financialData,
+			"text": pdfText,
+			"note": "This PDF will be processed manually by recorder",
+			"file_info": map[string]string{
+				"name": filepath.Base(filePath),
+				"type": "pdf",
+			},
 		}
 	default:
 		return "", fmt.Errorf("unsupported file format: %s", ext)
@@ -199,6 +198,52 @@ func (s *FileService) ConvertFileToJSON(filePath string) (string, error) {
 	}
 
 	return string(jsonBytes), nil
+}
+
+// SaveFileWithGTIP saves an uploaded file and returns the file info, using GTIP ID
+func (s *FileService) SaveFileWithGTIP(file *multipart.FileHeader, transactionID uint, userID uint, gtipUserID string) (*models.DocumentFile, error) {
+	// Generate a unique filename
+	ext := filepath.Ext(file.Filename)
+	origName := strings.TrimSuffix(filepath.Base(file.Filename), ext)
+	timestamp := time.Now().UnixNano()
+	filename := fmt.Sprintf("%s_%d%s", origName, timestamp, ext)
+
+	// Create the directory if it doesn't exist
+	dirPath := filepath.Join(s.uploadDir, fmt.Sprintf("transaction_%d", transactionID))
+	if _, err := os.Stat(dirPath); os.IsNotExist(err) {
+		os.MkdirAll(dirPath, os.ModePerm)
+	}
+
+	// Save the file
+	filePath := filepath.Join(dirPath, filename)
+	src, err := file.Open()
+	if err != nil {
+		return nil, err
+	}
+	defer src.Close()
+
+	dst, err := os.Create(filePath)
+	if err != nil {
+		return nil, err
+	}
+	defer dst.Close()
+
+	if _, err = io.Copy(dst, src); err != nil {
+		return nil, err
+	}
+
+	// Create file record
+	docFile := &models.DocumentFile{
+		TransactionID:    transactionID,
+		FileName:         filename,
+		FileType:         file.Header.Get("Content-Type"),
+		FilePath:         filePath,
+		FileSize:         file.Size,
+		UploadedBy:       userID,
+		UploadedByGTIPID: gtipUserID,
+	}
+
+	return docFile, nil
 }
 
 // GetUploadDir returns the upload directory

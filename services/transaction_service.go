@@ -19,8 +19,9 @@ func NewTransactionService(db *gorm.DB, erpNextService *ERPNextService) *Transac
 }
 
 // CreateTransaction creates a new transaction
-func (s *TransactionService) CreateTransaction(tx *models.Transaction) error {
-	return s.db.Create(tx).Error
+func (s *TransactionService) CreateTransaction(transaction *models.Transaction) error {
+	// Tidak perlu lagi memeriksa apakah user ada di database lokal
+	return s.db.Create(transaction).Error
 }
 
 // GetTransactionByID retrieves a transaction by ID
@@ -252,4 +253,133 @@ func (s *TransactionService) UpdateDocumentFileWithProcessedData(fileID uint, pr
 			"processed_at":      now,
 			"processing_status": "completed",
 		}).Error
+}
+
+// GetTransactionsByUserGTIPID gets transactions by GTIP user ID
+func (s *TransactionService) GetTransactionsByUserGTIPID(gtipID string, page, pageSize int) ([]models.Transaction, int64, error) {
+	var transactions []models.Transaction
+	var total int64
+
+	offset := (page - 1) * pageSize
+
+	// Count total
+	if err := s.db.Model(&models.Transaction{}).Where("gt_ip_id = ?", gtipID).Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+
+	// Get transactions with pagination
+	if err := s.db.Where("gt_ip_id = ?", gtipID).
+		Order("created_at DESC").
+		Offset(offset).
+		Limit(pageSize).
+		Preload("DocumentFiles").
+		Find(&transactions).Error; err != nil {
+		return nil, 0, err
+	}
+
+	return transactions, total, nil
+}
+
+// AssignTransactionWithGTIPIDs assigns a transaction to a recorder and reviewer using GTIP IDs
+func (s *TransactionService) AssignTransactionWithGTIPIDs(txID uint, recorderGTIPID, reviewerGTIPID string) error {
+	now := time.Now()
+	return s.db.Model(&models.Transaction{}).
+		Where("id = ?", txID).
+		Updates(map[string]interface{}{
+			"recorder_gt_ip_id": recorderGTIPID,
+			"reviewer_gt_ip_id": reviewerGTIPID,
+			"assigned_at":       now,
+			"status":            models.TransactionStatusAssigned,
+		}).Error
+}
+
+// RecordTransactionWithGTIPID marks a transaction as recorded using recorder's GTIP ID
+func (s *TransactionService) RecordTransactionWithGTIPID(txID uint, recorderGTIPID, erpNextDocType, erpNextDocName string) error {
+	now := time.Now()
+	return s.db.Model(&models.Transaction{}).
+		Where("id = ?", txID).
+		Updates(map[string]interface{}{
+			"recorder_gt_ip_id": recorderGTIPID,
+			"recorded_at":       now,
+			"status":            models.TransactionStatusRecorded,
+			"erp_next_doc_type": erpNextDocType,
+			"erp_next_doc_name": erpNextDocName,
+		}).Error
+}
+
+// ReviewTransactionWithGTIPID reviews a transaction using reviewer's GTIP ID
+func (s *TransactionService) ReviewTransactionWithGTIPID(txID uint, reviewerGTIPID string, status models.TransactionStatus, notes string) error {
+	now := time.Now()
+	updates := map[string]interface{}{
+		"reviewer_gt_ip_id": reviewerGTIPID,
+		"reviewed_at":       now,
+		"status":            status,
+		"review_notes":      notes,
+	}
+
+	// If approved, submit to ERPNext
+	if status == models.TransactionStatusApproved {
+		updates["status"] = models.TransactionStatusSubmitted
+		updates["submitted_at"] = now
+	}
+
+	return s.db.Model(&models.Transaction{}).
+		Where("id = ?", txID).
+		Updates(updates).Error
+}
+
+// GetRecorderAssignmentsByGTIPID gets transactions assigned to a recorder using GTIP ID
+func (s *TransactionService) GetRecorderAssignmentsByGTIPID(recorderGTIPID string, page, pageSize int) ([]models.Transaction, int64, error) {
+	var transactions []models.Transaction
+	var total int64
+
+	offset := (page - 1) * pageSize
+
+	// Count total
+	if err := s.db.Model(&models.Transaction{}).
+		Where("recorder_gt_ip_id = ? AND (status = ? OR status = ?)",
+			recorderGTIPID,
+			models.TransactionStatusAssigned,
+			models.TransactionStatusRevision).
+		Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+
+	// Get paginated transactions
+	err := s.db.Where("recorder_gt_ip_id = ? AND (status = ? OR status = ?)",
+		recorderGTIPID,
+		models.TransactionStatusAssigned,
+		models.TransactionStatusRevision).
+		Preload("DocumentFiles").
+		Order("assigned_at desc").
+		Offset(offset).
+		Limit(pageSize).
+		Find(&transactions).Error
+
+	return transactions, total, err
+}
+
+// GetReviewerAssignmentsByGTIPID gets transactions assigned to a reviewer using GTIP ID
+func (s *TransactionService) GetReviewerAssignmentsByGTIPID(reviewerGTIPID string, page, pageSize int) ([]models.Transaction, int64, error) {
+	var transactions []models.Transaction
+	var total int64
+
+	offset := (page - 1) * pageSize
+
+	// Count total
+	if err := s.db.Model(&models.Transaction{}).
+		Where("reviewer_gt_ip_id = ? AND status = ?", reviewerGTIPID, models.TransactionStatusRecorded).
+		Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+
+	// Get paginated transactions
+	err := s.db.Where("reviewer_gt_ip_id = ? AND status = ?", reviewerGTIPID, models.TransactionStatusRecorded).
+		Preload("DocumentFiles").
+		Order("recorded_at desc").
+		Offset(offset).
+		Limit(pageSize).
+		Find(&transactions).Error
+
+	return transactions, total, err
 }
