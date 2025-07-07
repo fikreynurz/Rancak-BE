@@ -268,7 +268,7 @@ func (h *TransactionHandler) GetRecorderAssignments(c *gin.Context) {
 	))
 }
 
-// RecordTransaction records a transaction
+// RecordTransaction records a transaction with items
 func (h *TransactionHandler) RecordTransaction(c *gin.Context) {
 	idStr := c.Param("id")
 	id, err := strconv.ParseUint(idStr, 10, 64)
@@ -282,8 +282,9 @@ func (h *TransactionHandler) RecordTransaction(c *gin.Context) {
 	}
 
 	var input struct {
-		ERPNextDocType string `json:"erpNextDocType" binding:"required"`
-		ERPNextDocName string `json:"erpNextDocName" binding:"required"`
+		ERPNextDocType string                   `json:"erpNextDocType" binding:"required"`
+		ERPNextDocName string                   `json:"erpNextDocName" binding:"required"`
+		Items          []models.TransactionItem `json:"items" binding:"required"` // Item-item transaksi
 	}
 
 	if err := c.ShouldBindJSON(&input); err != nil {
@@ -291,6 +292,16 @@ func (h *TransactionHandler) RecordTransaction(c *gin.Context) {
 			http.StatusBadRequest,
 			"Invalid input",
 			err.Error(),
+		))
+		return
+	}
+
+	// Validasi item transaksi
+	if len(input.Items) == 0 {
+		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
+			http.StatusBadRequest,
+			"Invalid input",
+			"At least one item is required",
 		))
 		return
 	}
@@ -319,8 +330,14 @@ func (h *TransactionHandler) RecordTransaction(c *gin.Context) {
 		return
 	}
 
-	// Record transaction with GTIP ID
-	if err := h.transactionService.RecordTransactionWithGTIPID(uint(id), gtipID, input.ERPNextDocType, input.ERPNextDocName); err != nil {
+	// Record transaction with items and GTIP ID
+	if err := h.transactionService.RecordTransactionWithItemsAndGTIPID(
+		uint(id),
+		gtipID,
+		input.ERPNextDocType,
+		input.ERPNextDocName,
+		input.Items,
+	); err != nil {
 		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
 			http.StatusInternalServerError,
 			"Could not record transaction",
@@ -329,16 +346,23 @@ func (h *TransactionHandler) RecordTransaction(c *gin.Context) {
 		return
 	}
 
+	// Hitung kuota berdasarkan jumlah item yang direkam
+	quotaToUse := len(input.Items)
+
 	// Use quota with GTIP ID
-	// Use 1 quota unit for each transaction recorded
-	_, err = h.quotaService.UseQuotaByGTIPID(transaction.GTIPID, 1)
+	// Gunakan kuota sebanyak jumlah item yang direkam
+	_, err = h.quotaService.UseQuotaByGTIPID(transaction.GTIPID, quotaToUse)
 	if err != nil {
 		// Log the error but don't stop the process
 		utils.ErrorLogger.Printf("Error using quota for user %s: %v", transaction.GTIPID, err)
 	}
 
 	c.JSON(http.StatusOK, models.NewSuccessResponse(
-		nil,
+		map[string]interface{}{
+			"transactionId": id,
+			"itemCount":     len(input.Items),
+			"quotaUsed":     quotaToUse,
+		},
 		"Transaction recorded successfully",
 	))
 }

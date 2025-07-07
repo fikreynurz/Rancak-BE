@@ -29,13 +29,12 @@ func main() {
 	// Run GTIP migration
 	if err := database.MigrateToGTIPOnly(db); err != nil {
 		log.Fatalf("Failed to migrate database to GTIP-only: %v", err)
-	}
-	// Initialize services
+	} // Initialize services
 	erpNextService := services.NewERPNextService(cfg)
 	transactionService := services.NewTransactionService(db, erpNextService)
 	quotaService := services.NewQuotaService(db)
 	userService := services.NewUserService(db)
-	fileService := services.NewFileService(os.Getenv("UPLOAD_DIR"), os.Getenv("API_URL_OPEN_FILE"), os.Getenv("OCR_API_KEY"))
+	fileService := services.NewFileService(os.Getenv("UPLOAD_DIR"), os.Getenv("API_URL_OPEN_FILE"), os.Getenv("OCR_API_KEY"), transactionService)
 	reportService := services.NewReportService(db, erpNextService)
 
 	// Initialize auth controller from the existing GTIP auth
@@ -51,7 +50,8 @@ func main() {
 	router := gin.Default()
 	// Setup CORS and other middleware
 	router.Use(gin.Recovery())
-	router.Use(middleware.RequestLogger()) // Tambahkan global request logger
+	router.Use(middleware.CORSMiddleware()) // Add CORS support
+	router.Use(middleware.RequestLogger())  // Tambahkan global request logger
 
 	// Health check endpoint (public)
 	router.GET("/health", middleware.APIAccessLogger("GET /health"), healthHandler.TestConnection)
@@ -63,18 +63,23 @@ func main() {
 		api.POST("/login", userHandler.Login)
 		api.GET("/health", middleware.APIAccessLogger("GET /api/health"), healthHandler.TestConnection)
 
+		// Auth routes
+		auth := api.Group("/auth")
+		{
+			auth.POST("/refresh", middleware.APIAccessLogger("POST /api/auth/refresh"), userHandler.RefreshToken)
+		}
+
 		// File routes (for static file serving)
 		api.Static("/uploads", os.Getenv("UPLOAD_DIR"))
-
 		// Protected routes
 		protected := api.Group("")
-		protected.Use(authCtrl.GtipProtectedHandler)
-
-		// User routes
+		protected.Use(authCtrl.GtipProtectedHandler) // User routes
 		userRoutes := protected.Group("/users")
 		{
 			userRoutes.GET("/profile", userHandler.GetProfile)
-			// userRoutes.POST("/role", userHandler.UpdateUserRole) // Admin only
+			userRoutes.PUT("/profile", middleware.APIAccessLogger("PUT /api/users/profile"), userHandler.UpdateProfile)
+			userRoutes.PUT("/profile-picture", middleware.APIAccessLogger("PUT /api/users/profile-picture"), userHandler.UpdateProfilePicture)
+			userRoutes.PUT("/change-password", middleware.APIAccessLogger("PUT /api/users/change-password"), userHandler.ChangePassword)
 		}
 
 		// Transaction routes

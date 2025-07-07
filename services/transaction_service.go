@@ -293,7 +293,23 @@ func (s *TransactionService) AssignTransactionWithGTIPIDs(txID uint, recorderGTI
 		}).Error
 }
 
-// RecordTransactionWithGTIPID marks a transaction as recorded using recorder's GTIP ID
+// SaveTransactionItems saves items for a transaction
+func (s *TransactionService) SaveTransactionItems(transactionID uint, items []models.TransactionItem) error {
+	// Hapus item yang ada (jika ada) untuk mencegah duplikat
+	if err := s.db.Where("transaction_id = ?", transactionID).Delete(&models.TransactionItem{}).Error; err != nil {
+		return err
+	}
+
+	// Set transaction ID untuk semua item
+	for i := range items {
+		items[i].TransactionID = transactionID
+	}
+
+	// Simpan semua item baru
+	return s.db.Create(&items).Error
+}
+
+// RecordTransactionWithGTIPID marks a transaction as recorded using recorder's GTIP ID and saves items
 func (s *TransactionService) RecordTransactionWithGTIPID(txID uint, recorderGTIPID, erpNextDocType, erpNextDocName string) error {
 	now := time.Now()
 	return s.db.Model(&models.Transaction{}).
@@ -305,6 +321,61 @@ func (s *TransactionService) RecordTransactionWithGTIPID(txID uint, recorderGTIP
 			"erp_next_doc_type": erpNextDocType,
 			"erp_next_doc_name": erpNextDocName,
 		}).Error
+}
+
+// RecordTransactionWithItemsAndGTIPID marks a transaction as recorded and saves items
+func (s *TransactionService) RecordTransactionWithItemsAndGTIPID(
+	txID uint,
+	recorderGTIPID,
+	erpNextDocType,
+	erpNextDocName string,
+	items []models.TransactionItem) error {
+
+	// Mulai transaksi database
+	tx := s.db.Begin()
+	if tx.Error != nil {
+		return tx.Error
+	}
+
+	// Simpan status transaksi
+	now := time.Now()
+	quotaUsed := len(items) // Gunakan jumlah item sebagai kuota yang dipakai
+
+	if err := tx.Model(&models.Transaction{}).
+		Where("id = ?", txID).
+		Updates(map[string]interface{}{
+			"recorder_gt_ip_id": recorderGTIPID,
+			"recorded_at":       now,
+			"status":            models.TransactionStatusRecorded,
+			"erp_next_doc_type": erpNextDocType,
+			"erp_next_doc_name": erpNextDocName,
+			"quota_used":        quotaUsed,
+		}).Error; err != nil {
+		tx.Rollback()
+		return err
+	}
+
+	// Hapus item yang ada (jika ada)
+	if err := tx.Where("transaction_id = ?", txID).Delete(&models.TransactionItem{}).Error; err != nil {
+		tx.Rollback()
+		return err
+	}
+
+	// Set transaction ID untuk semua item
+	for i := range items {
+		items[i].TransactionID = txID
+	}
+
+	// Simpan semua item baru
+	if len(items) > 0 {
+		if err := tx.Create(&items).Error; err != nil {
+			tx.Rollback()
+			return err
+		}
+	}
+
+	// Commit transaksi database
+	return tx.Commit().Error
 }
 
 // ReviewTransactionWithGTIPID reviews a transaction using reviewer's GTIP ID

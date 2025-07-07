@@ -10,8 +10,8 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 )
@@ -59,273 +59,410 @@ func (h *UserHandler) Login(c *gin.Context) {
 
 // GetProfile gets the profile of the authenticated user
 func (h *UserHandler) GetProfile(c *gin.Context) {
-	// Get user ID from context
-	userID := c.GetUint(models.GtipUserPkKey)
+	// Mengambil token dari header
+	tokenString := c.Request.Header.Get("Authorization")
+	if tokenString == "" {
+		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
+			http.StatusBadRequest,
+			"No token provided",
+			"Authorization header is required",
+		))
+		return
+	}
 
-	// Get user with company
-	user, err := h.userService.GetUserWithCompany(userID)
+	// Memastikan token dalam format yang benar
+	tokenString = strings.TrimPrefix(tokenString, "Bearer ")
+
+	// Mengambil user agent
+	clientUserAgent := c.Request.UserAgent()
+
+	// Mengambil profil langsung dari GTIP
+	profileResult, err := h.userService.GetProfileFromGTIP(tokenString, clientUserAgent)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
 			http.StatusInternalServerError,
-			"Could not retrieve user profile",
+			"Could not retrieve user profile from GTIP",
 			err.Error(),
 		))
 		return
 	}
 
+	// Memeriksa apakah request berhasil
+	isSuccess, ok := profileResult["isSuccess"].(bool)
+	if !ok || !isSuccess {
+		message := "Unknown error"
+		if msg, ok := profileResult["message"].(string); ok {
+			message = msg
+		}
+
+		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
+			http.StatusInternalServerError,
+			"Failed to get profile from GTIP",
+			message,
+		))
+		return
+	}
+
+	// Mengambil data profil dari response
+	profileData := profileResult["data"]
+
+	// Return data profil
 	c.JSON(http.StatusOK, models.NewSuccessResponse(
-		user,
-		"Profile retrieved successfully",
+		profileData,
+		"Profile retrieved successfully from GTIP",
 	))
 }
 
 // UpdateProfile updates the profile of the authenticated user
 func (h *UserHandler) UpdateProfile(c *gin.Context) {
-	// Get user ID from context
-	userID := c.GetUint(models.GtipUserPkKey)
-
-	// Get existing user
-	user, err := h.userService.GetUserByID(userID)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
-			http.StatusInternalServerError,
-			"Could not retrieve user",
-			err.Error(),
+	// Mengambil token dari header
+	tokenString := c.Request.Header.Get("Authorization")
+	if tokenString == "" {
+		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
+			http.StatusBadRequest,
+			"No token provided",
+			"Authorization header is required",
 		))
 		return
 	}
 
-	// Parse input
+	// Memastikan token dalam format yang benar
+	tokenString = strings.TrimPrefix(tokenString, "Bearer ")
+
+	// Parse input dari request body
 	var input struct {
-		PhoneNumber string `json:"phoneNumber"`
+		FullName string `json:"fullName" binding:"required"`
 	}
 
 	if err := c.ShouldBindJSON(&input); err != nil {
 		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
 			http.StatusBadRequest,
 			"Invalid input",
-			err.Error(),
+			"fullName is required",
 		))
 		return
 	}
 
-	// Update user
-	user.PhoneNumber = input.PhoneNumber
+	log.Printf("UpdateProfile: Updating profile for fullName: %s", input.FullName)
 
-	if err := h.userService.UpdateUser(user); err != nil {
-		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
-			http.StatusInternalServerError,
-			"Could not update profile",
-			err.Error(),
-		))
-		return
+	// Mendapatkan URL auth dari env, default ke 192.168.102.10:3101
+	authURL := os.Getenv("GTIP_AUTH_API_URL")
+	if authURL == "" {
+		authURL = "http://192.168.102.10:3101"
 	}
 
-	c.JSON(http.StatusOK, models.NewSuccessResponse(
-		user,
-		"Profile updated successfully",
-	))
-}
+	// Siapkan request body untuk GTIP
+	requestBody := map[string]string{
+		"fullName": input.FullName,
+	}
 
-// GetAllUsers gets all users (admin only)
-func (h *UserHandler) GetAllUsers(c *gin.Context) {
-	// Parse pagination parameters
-	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
-	pageSize, _ := strconv.Atoi(c.DefaultQuery("pageSize", "10"))
-
-	// Get users
-	users, total, err := h.userService.GetAllUsers(page, pageSize)
+	requestBodyBytes, err := json.Marshal(requestBody)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
 			http.StatusInternalServerError,
-			"Could not retrieve users",
+			"Failed to prepare request",
 			err.Error(),
 		))
 		return
 	}
-	// Create pagination
-	pagination := models.Pagination{
-		Page:       page,
-		PageSize:   pageSize,
-		TotalRows:  int(total),
-		TotalPages: getPageCount(total, int64(pageSize)),
-	}
 
-	c.JSON(http.StatusOK, models.NewSuccessResponse(
-		models.PaginatedResponse{
-			Data:       users,
-			Pagination: pagination,
-		},
-		"Users retrieved successfully",
-	))
-}
-
-// GetUsersByRole gets users by role
-func (h *UserHandler) GetUsersByRole(c *gin.Context) {
-	role := c.Query("role")
-	if role == "" {
-		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
-			http.StatusBadRequest,
-			"Invalid input",
-			"Role parameter is required",
+	// Buat request ke GTIP API
+	client := &http.Client{}
+	req, err := http.NewRequest("PUT", authURL+"/api/auth/profile", strings.NewReader(string(requestBodyBytes)))
+	if err != nil {
+		log.Printf("UpdateProfile: Failed to create request: %v", err)
+		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
+			http.StatusInternalServerError,
+			"Failed to create request",
+			err.Error(),
 		))
 		return
 	}
 
-	// Get users
-	users, err := h.userService.GetUsersByRole(role)
+	// Set headers untuk request ke GTIP
+	req.Header.Set("Authorization", "Bearer "+tokenString)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", c.Request.UserAgent())
+
+	// Forward cookies dari request asli jika ada
+	for _, cookie := range c.Request.Cookies() {
+		req.AddCookie(cookie)
+	}
+
+	log.Printf("UpdateProfile: Making request to: %s", authURL+"/api/auth/profile")
+
+	// Kirim request ke GTIP
+	resp, err := client.Do(req)
+	if err != nil {
+		log.Printf("UpdateProfile: Failed to connect to auth server: %v", err)
+		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
+			http.StatusInternalServerError,
+			"Failed to connect to authentication server",
+			err.Error(),
+		))
+		return
+	}
+	defer resp.Body.Close()
+
+	log.Printf("UpdateProfile: GTIP response status: %d", resp.StatusCode)
+
+	// Baca response body dari GTIP
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		log.Printf("UpdateProfile: Failed to read response: %v", err)
+		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
+			http.StatusInternalServerError,
+			"Failed to read response",
+			err.Error(),
+		))
+		return
+	}
+
+	log.Printf("UpdateProfile: GTIP response body: %s", string(body))
+
+	// Forward cookies dari response GTIP ke client jika ada
+	for _, cookie := range resp.Cookies() {
+		log.Printf("UpdateProfile: Setting cookie from GTIP: %s=%s", cookie.Name, cookie.Value)
+		http.SetCookie(c.Writer, cookie)
+	}
+
+	// Parse response JSON dari GTIP
+	var result map[string]interface{}
+	if err := json.Unmarshal(body, &result); err != nil {
+		log.Printf("UpdateProfile: Failed to parse JSON response: %v", err)
+		// Jika tidak bisa parse JSON, tetap return response sebagai string
+		c.JSON(resp.StatusCode, gin.H{
+			"message": "Response from authentication server",
+			"data":    string(body),
+		})
+		return
+	}
+
+	// Jika berhasil update, sinkronkan dengan database lokal
+	if resp.StatusCode == 200 {
+		log.Printf("UpdateProfile: Successfully updated profile")
+		// Sinkronkan data yang sudah diupdate ke database lokal
+		go h.syncUpdatedProfileToLocal(tokenString, c.Request.UserAgent())
+	}
+
+	// Forward response dari GTIP ke client dengan status code yang sama
+	c.JSON(resp.StatusCode, result)
+}
+
+// syncUpdatedProfileToLocal menyinkronkan profil yang sudah diupdate ke database lokal
+func (h *UserHandler) syncUpdatedProfileToLocal(token string, userAgent string) {
+	// Ambil profil terbaru dari GTIP
+	_, err := h.userService.GetProfileFromGTIP(token, userAgent)
+	if err != nil {
+		log.Printf("UpdateProfile: Failed to sync updated profile to local: %v", err)
+		return
+	}
+
+	// Proses sinkronisasi sudah dihandle di GetProfileFromGTIP
+	log.Printf("UpdateProfile: Successfully synced updated profile to local database")
+}
+
+// UpdateProfilePicture updates the profile picture of the authenticated user
+func (h *UserHandler) UpdateProfilePicture(c *gin.Context) {
+	// Mengambil token dari header
+	tokenString := c.Request.Header.Get("Authorization")
+	if tokenString == "" {
+		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
+			http.StatusBadRequest,
+			"No token provided",
+			"Authorization header is required",
+		))
+		return
+	}
+
+	// Memastikan token dalam format yang benar
+	tokenString = strings.TrimPrefix(tokenString, "Bearer ")
+
+	// Parse multipart form untuk file upload
+	err := c.Request.ParseMultipartForm(10 << 20) // 10 MB max
+	if err != nil {
+		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
+			http.StatusBadRequest,
+			"Failed to parse multipart form",
+			err.Error(),
+		))
+		return
+	}
+
+	// Ambil file dari form data
+	file, fileHeader, err := c.Request.FormFile("profilePicture")
+	if err != nil {
+		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
+			http.StatusBadRequest,
+			"Profile picture file is required",
+			"Please upload a profile picture file with field name 'profilePicture'",
+		))
+		return
+	}
+	defer file.Close()
+
+	// Validasi tipe file
+	allowedTypes := map[string]bool{
+		"image/jpeg": true,
+		"image/jpg":  true,
+		"image/png":  true,
+		"image/gif":  true,
+	}
+
+	// Baca header file untuk detect MIME type
+	fileBytes := make([]byte, 512)
+	_, err = file.Read(fileBytes)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
 			http.StatusInternalServerError,
-			"Could not retrieve users",
+			"Failed to read file",
 			err.Error(),
 		))
 		return
 	}
 
-	c.JSON(http.StatusOK, models.NewSuccessResponse(
-		users,
-		"Users retrieved successfully",
-	))
-}
+	// Reset file pointer ke awal
+	file.Seek(0, 0)
 
-// CreateCompany creates a company for a user
-func (h *UserHandler) CreateCompany(c *gin.Context) {
-	// Get user ID from context
-	userID := c.GetUint(models.GtipUserPkKey)
+	// Detect MIME type
+	mimeType := http.DetectContentType(fileBytes)
+	if !allowedTypes[mimeType] {
+		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
+			http.StatusBadRequest,
+			"Invalid file type",
+			"Only JPEG, PNG, and GIF images are allowed",
+		))
+		return
+	}
 
-	// Get user
-	user, err := h.userService.GetUserByID(userID)
+	// Validasi ukuran file (maksimal 5MB)
+	if fileHeader.Size > 5<<20 {
+		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
+			http.StatusBadRequest,
+			"File too large",
+			"Maximum file size is 5MB",
+		))
+		return
+	}
+
+	// Baca seluruh file content
+	fullFileBytes, err := io.ReadAll(file)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
 			http.StatusInternalServerError,
-			"Could not retrieve user",
+			"Failed to read file content",
 			err.Error(),
 		))
 		return
 	}
 
-	// Parse input
-	var input struct {
-		Name        string `json:"name" binding:"required"`
-		Address     string `json:"address"`
-		PhoneNumber string `json:"phoneNumber"`
+	// Convert ke base64
+	base64String := base64.StdEncoding.EncodeToString(fullFileBytes)
+
+	log.Printf("UpdateProfilePicture: Updating profile picture - File: %s, Size: %d bytes, Type: %s, Base64 length: %d",
+		fileHeader.Filename, fileHeader.Size, mimeType, len(base64String))
+
+	// Mendapatkan URL auth dari env, default ke 192.168.102.10:3101
+	authURL := os.Getenv("GTIP_AUTH_API_URL")
+	if authURL == "" {
+		authURL = "http://192.168.102.10:3101"
+	}
+	// Siapkan request body untuk GTIP
+	requestBody := map[string]string{
+		"imageBytes": base64String,
 	}
 
-	if err := c.ShouldBindJSON(&input); err != nil {
-		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
-			http.StatusBadRequest,
-			"Invalid input",
-			err.Error(),
-		))
-		return
-	}
-
-	// Create company
-	company := models.Company{
-		Name:        input.Name,
-		Address:     input.Address,
-		PhoneNumber: input.PhoneNumber,
-	}
-
-	// Update user with company
-	user.Company = company
-
-	if err := h.userService.UpdateUser(user); err != nil {
+	requestBodyBytes, err := json.Marshal(requestBody)
+	if err != nil {
 		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
 			http.StatusInternalServerError,
-			"Could not create company",
-			err.Error(),
-		))
-		return
-	}
-	c.JSON(http.StatusOK, models.NewSuccessResponse(
-		company,
-		"Company created successfully",
-	))
-}
-
-// UpdateUserRole updates a user's role (admin only)
-func (h *UserHandler) UpdateUserRole(c *gin.Context) {
-	// Hanya admin yang bisa mengakses endpoint ini
-	userRoles := c.GetStringSlice(models.GtipUserRoleKey)
-
-	// Cek apakah user memiliki role admin
-	isAdmin := false
-	for _, role := range userRoles {
-		if role == middleware.RoleAdmin || role == middleware.RoleSuperAdmin {
-			isAdmin = true
-			break
-		}
-	}
-
-	if !isAdmin {
-		c.JSON(http.StatusUnauthorized, models.GetResponseErrorNamed(nil, models.UnauthorizedRoleError))
-		return
-	}
-
-	var input struct {
-		UserID string `json:"userId" binding:"required"`
-		Role   string `json:"role" binding:"required"`
-	}
-
-	if err := c.ShouldBindJSON(&input); err != nil {
-		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
-			http.StatusBadRequest,
-			"Invalid input",
+			"Failed to prepare request",
 			err.Error(),
 		))
 		return
 	}
 
-	// Validasi role
-	validRoles := []string{
-		middleware.RoleClient,
-		middleware.RoleRecorder,
-		middleware.RoleReviewer,
-		middleware.RoleAdmin,
-	}
-
-	isValidRole := false
-	for _, role := range validRoles {
-		if input.Role == role {
-			isValidRole = true
-			break
-		}
-	}
-
-	if !isValidRole {
-		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
-			http.StatusBadRequest,
-			"Invalid role",
-			"The provided role is not valid",
-		))
-		return
-	}
-
-	// Periksa apakah user ada di database lokal
-	_, err := h.userService.GetUserByGTIPID(input.UserID)
+	// Buat request ke GTIP API
+	client := &http.Client{}
+	req, err := http.NewRequest("PUT", authURL+"/api/auth/profile-picture", strings.NewReader(string(requestBodyBytes)))
 	if err != nil {
-		c.JSON(http.StatusNotFound, models.NewErrorResponse(
-			http.StatusNotFound,
-			"User not found",
-			"No user found with the provided ID",
+		log.Printf("UpdateProfilePicture: Failed to create request: %v", err)
+		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
+			http.StatusInternalServerError,
+			"Failed to create request",
+			err.Error(),
 		))
 		return
 	}
 
-	// Karena kita sekarang menggunakan GTIP untuk role,
-	// kita perlu memanggil API GTIP untuk mengubah role user
-	// Ini hanya placeholder, implementasi sebenarnya tergantung pada API GTIP
+	// Set headers untuk request ke GTIP
+	req.Header.Set("Authorization", "Bearer "+tokenString)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", c.Request.UserAgent())
 
-	c.JSON(http.StatusOK, models.NewSuccessResponse(
-		gin.H{
-			"userId":        input.UserID,
-			"message":       "Role management is now handled by GTIP system. Please contact your GTIP administrator to change user roles.",
-			"requestedRole": input.Role,
-		},
-		"Role update information",
-	))
+	// Forward cookies dari request asli jika ada
+	for _, cookie := range c.Request.Cookies() {
+		req.AddCookie(cookie)
+	}
+
+	log.Printf("UpdateProfilePicture: Making request to: %s", authURL+"/api/auth/profile-picture")
+
+	// Kirim request ke GTIP
+	resp, err := client.Do(req)
+	if err != nil {
+		log.Printf("UpdateProfilePicture: Failed to connect to auth server: %v", err)
+		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
+			http.StatusInternalServerError,
+			"Failed to connect to authentication server",
+			err.Error(),
+		))
+		return
+	}
+	defer resp.Body.Close()
+
+	log.Printf("UpdateProfilePicture: GTIP response status: %d", resp.StatusCode)
+
+	// Baca response body dari GTIP
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		log.Printf("UpdateProfilePicture: Failed to read response: %v", err)
+		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
+			http.StatusInternalServerError,
+			"Failed to read response",
+			err.Error(),
+		))
+		return
+	}
+
+	log.Printf("UpdateProfilePicture: GTIP response body: %s", string(body))
+
+	// Forward cookies dari response GTIP ke client jika ada
+	for _, cookie := range resp.Cookies() {
+		log.Printf("UpdateProfilePicture: Setting cookie from GTIP: %s=%s", cookie.Name, cookie.Value)
+		http.SetCookie(c.Writer, cookie)
+	}
+
+	// Parse response JSON dari GTIP
+	var result map[string]interface{}
+	if err := json.Unmarshal(body, &result); err != nil {
+		log.Printf("UpdateProfilePicture: Failed to parse JSON response: %v", err)
+		// Jika tidak bisa parse JSON, tetap return response sebagai string
+		c.JSON(resp.StatusCode, gin.H{
+			"message": "Response from authentication server",
+			"data":    string(body),
+		})
+		return
+	}
+
+	// Jika berhasil update, sinkronkan dengan database lokal
+	if resp.StatusCode == 200 {
+		log.Printf("UpdateProfilePicture: Successfully updated profile picture")
+		// Sinkronkan data yang sudah diupdate ke database lokal
+		go h.syncUpdatedProfileToLocal(tokenString, c.Request.UserAgent())
+	}
+
+	// Forward response dari GTIP ke client dengan status code yang sama
+	c.JSON(resp.StatusCode, result)
 }
 
 // DebugAuth handles debug auth requests
@@ -479,6 +616,274 @@ func (h *UserHandler) DebugUserRoles(c *gin.Context) {
 		"has_reviewer_role": middleware.ContainsRole(userRoles, middleware.RoleReviewer),
 		"context_keys":      c.Keys,
 	})
+}
+
+// ChangePassword handles password change requests and forwards them to GTIP auth system
+func (h *UserHandler) ChangePassword(c *gin.Context) {
+	log.Printf("ChangePassword: Starting password change process")
+
+	// Mengambil token dari header
+	tokenString := c.Request.Header.Get("Authorization")
+	if tokenString == "" {
+		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
+			http.StatusBadRequest,
+			"No token provided",
+			"Authorization header is required",
+		))
+		return
+	}
+
+	// Memastikan token dalam format yang benar
+	tokenString = strings.TrimPrefix(tokenString, "Bearer ")
+
+	// Parse input dari request body
+	var input struct {
+		CurrentPassword string `json:"currentPassword" binding:"required"`
+		NewPassword     string `json:"newPassword" binding:"required"`
+	}
+
+	if err := c.ShouldBindJSON(&input); err != nil {
+		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
+			http.StatusBadRequest,
+			"Invalid input",
+			"Both currentPassword and newPassword are required",
+		))
+		return
+	}
+
+	log.Printf("ChangePassword: Processing password change request")
+
+	// Mendapatkan URL auth dari env, default ke 192.168.102.10:3101
+	authURL := os.Getenv("GTIP_AUTH_API_URL")
+	if authURL == "" {
+		authURL = "http://192.168.102.10:3101"
+	}
+
+	// Siapkan request body untuk GTIP
+	requestBody := map[string]string{
+		"currentPassword": input.CurrentPassword,
+		"newPassword":     input.NewPassword,
+	}
+
+	requestBodyBytes, err := json.Marshal(requestBody)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
+			http.StatusInternalServerError,
+			"Failed to prepare request",
+			err.Error(),
+		))
+		return
+	}
+
+	// Buat request ke GTIP API
+	client := &http.Client{}
+	req, err := http.NewRequest("PUT", authURL+"/api/v2/auth/change-password", strings.NewReader(string(requestBodyBytes)))
+	if err != nil {
+		log.Printf("ChangePassword: Failed to create request: %v", err)
+		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
+			http.StatusInternalServerError,
+			"Failed to create request",
+			err.Error(),
+		))
+		return
+	}
+
+	// Set headers untuk request ke GTIP
+	req.Header.Set("Authorization", "Bearer "+tokenString)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", c.Request.UserAgent())
+
+	// Forward cookies dari request asli jika ada
+	for _, cookie := range c.Request.Cookies() {
+		req.AddCookie(cookie)
+	}
+
+	log.Printf("ChangePassword: Making request to: %s", authURL+"/api/v2/auth/change-password")
+
+	// Kirim request ke GTIP
+	resp, err := client.Do(req)
+	if err != nil {
+		log.Printf("ChangePassword: Failed to connect to auth server: %v", err)
+		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
+			http.StatusInternalServerError,
+			"Failed to connect to authentication server",
+			err.Error(),
+		))
+		return
+	}
+	defer resp.Body.Close()
+
+	log.Printf("ChangePassword: GTIP response status: %d", resp.StatusCode)
+
+	// Baca response body dari GTIP
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		log.Printf("ChangePassword: Failed to read response: %v", err)
+		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
+			http.StatusInternalServerError,
+			"Failed to read response",
+			err.Error(),
+		))
+		return
+	}
+
+	log.Printf("ChangePassword: GTIP response body: %s", string(body))
+
+	// Forward cookies dari response GTIP ke client jika ada
+	for _, cookie := range resp.Cookies() {
+		log.Printf("ChangePassword: Setting cookie from GTIP: %s=%s", cookie.Name, cookie.Value)
+		http.SetCookie(c.Writer, cookie)
+	}
+
+	// Parse response JSON dari GTIP
+	var result map[string]interface{}
+	if err := json.Unmarshal(body, &result); err != nil {
+		log.Printf("ChangePassword: Failed to parse JSON response: %v", err)
+		// Jika tidak bisa parse JSON, tetap return response sebagai string
+		c.JSON(resp.StatusCode, gin.H{
+			"message": "Response from authentication server",
+			"data":    string(body),
+		})
+		return
+	}
+
+	// Forward response dari GTIP ke client dengan status code yang sama
+	c.JSON(resp.StatusCode, result)
+}
+
+// RefreshToken handles the token refresh flow with the GTIP auth system
+func (h *UserHandler) RefreshToken(c *gin.Context) {
+	log.Printf("RefreshToken: Starting token refresh process")
+
+	// Struktur untuk menerima refresh token dari request body
+	var input struct {
+		RefreshToken string `json:"refreshToken" binding:"required"`
+	}
+
+	// Parse request body
+	if err := c.ShouldBindJSON(&input); err != nil {
+		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
+			http.StatusBadRequest,
+			"Invalid input",
+			"RefreshToken is required in request body",
+		))
+		return
+	}
+
+	log.Printf("RefreshToken: Received token length: %d", len(input.RefreshToken))
+
+	// Set refresh token cookie untuk backend golang
+	expiryTime := time.Now().AddDate(0, 0, 30) // 30 hari dari sekarang
+
+	// Mengambil domain cookie dari env, default ke localhost untuk development
+	cookieDomain := os.Getenv("REFRESH_TOKEN_DOMAIN")
+	if cookieDomain == "" {
+		cookieDomain = "localhost" // Default untuk development
+	}
+
+	log.Printf("RefreshToken: Setting cookie for domain: %s", cookieDomain)
+
+	// Set refreshToken cookie di response
+	refreshCookie := &http.Cookie{
+		Name:     "refreshToken",
+		Value:    input.RefreshToken,
+		Domain:   cookieDomain,
+		Path:     "/",
+		HttpOnly: true,
+		Expires:  expiryTime,
+		SameSite: http.SameSiteNoneMode,
+		Secure:   false, // Set ke false untuk development localhost
+	}
+	http.SetCookie(c.Writer, refreshCookie)
+
+	// Mendapatkan URL auth dari env, default ke 192.168.102.10:3101
+	authURL := os.Getenv("GTIP_AUTH_API_URL")
+	if authURL == "" {
+		authURL = "http://192.168.102.10:3101"
+	}
+
+	// Siapkan request ke endpoint GTIP untuk mendapatkan access token
+	client := &http.Client{}
+	req, err := http.NewRequest("GET", authURL+"/api/v2.1/auth/access-token", nil)
+	if err != nil {
+		log.Printf("RefreshToken: Failed to create request: %v", err)
+		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
+			http.StatusInternalServerError,
+			"Failed to create request",
+			err.Error(),
+		))
+		return
+	}
+
+	// Tambahkan cookie refresh token ke request
+	req.AddCookie(refreshCookie)
+
+	// Set headers
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", c.Request.UserAgent())
+
+	log.Printf("RefreshToken: Making request to: %s", authURL+"/api/v2.1/auth/access-token")
+
+	// Kirim request
+	resp, err := client.Do(req)
+	if err != nil {
+		log.Printf("RefreshToken: Failed to connect to auth server: %v", err)
+		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
+			http.StatusInternalServerError,
+			"Failed to connect to authentication server",
+			err.Error(),
+		))
+		return
+	}
+	defer resp.Body.Close()
+
+	log.Printf("RefreshToken: GTIP response status: %d", resp.StatusCode)
+
+	// Baca response body
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		log.Printf("RefreshToken: Failed to read response: %v", err)
+		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
+			http.StatusInternalServerError,
+			"Failed to read response",
+			err.Error(),
+		))
+		return
+	}
+
+	log.Printf("RefreshToken: GTIP response body: %s", string(body))
+
+	// Forward semua cookies dari response GTIP ke client
+	for _, cookie := range resp.Cookies() {
+		log.Printf("RefreshToken: Setting cookie from GTIP: %s=%s", cookie.Name, cookie.Value)
+		// Adjust cookie domain for frontend
+		if cookieDomain != "" {
+			cookie.Domain = cookieDomain
+		}
+		http.SetCookie(c.Writer, cookie)
+	}
+
+	// Parse response JSON
+	var result map[string]interface{}
+	if err := json.Unmarshal(body, &result); err != nil {
+		log.Printf("RefreshToken: Failed to parse JSON response: %v", err)
+		// Jika tidak bisa parse JSON, tetap return response sebagai string
+		c.JSON(resp.StatusCode, gin.H{
+			"message": "Response from authentication server",
+			"data":    string(body),
+		})
+		return
+	}
+
+	// Jika berhasil, tambahkan info tambahan
+	if resp.StatusCode == 200 {
+		log.Printf("RefreshToken: Successfully refreshed token")
+		result["cookies_set"] = true
+		result["timestamp"] = time.Now().Unix()
+	}
+
+	// Forward response dari GTIP ke client dengan status code yang sama
+	c.JSON(resp.StatusCode, result)
 }
 
 // getPageCount calculates the total number of pages

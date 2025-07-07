@@ -1,7 +1,11 @@
 package services
 
 import (
+	"encoding/json"
 	"finance-manager/models"
+	"fmt"
+	"io"
+	"net/http"
 
 	"gorm.io/gorm"
 )
@@ -43,11 +47,116 @@ func (s *UserService) UpdateUser(user *models.User) error {
 	return s.db.Save(user).Error
 }
 
-// GetUserWithCompany gets a user with their company information
-func (s *UserService) GetUserWithCompany(id uint) (*models.User, error) {
+// GetUserWithDetails gets a user with all their details
+func (s *UserService) GetUserWithDetails(id uint) (*models.User, error) {
 	var user models.User
-	err := s.db.Preload("Company").First(&user, id).Error
+	err := s.db.First(&user, id).Error
 	return &user, err
+}
+
+// GetProfileFromGTIP retrieves user profile directly from GTIP account hub
+func (s *UserService) GetProfileFromGTIP(token string, userAgent string) (map[string]interface{}, error) {
+	// Endpoint untuk mengambil profile dari GTIP
+	apiURL := "http://192.168.102.10:3101/api/auth/profile"
+
+	// Membuat request
+	req, err := http.NewRequest("GET", apiURL, nil)
+	if err != nil {
+		return nil, err
+	}
+
+	// Menambahkan headers yang diperlukan
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("User-Agent", userAgent)
+
+	// Mengirim request
+	client := &http.Client{}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	// Membaca response body
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+
+	// Parsing JSON response
+	var result map[string]interface{}
+	if err := json.Unmarshal(body, &result); err != nil {
+		return nil, err
+	}
+
+	// Jika request berhasil, sinkronkan data pengguna
+	isSuccess, ok := result["isSuccess"].(bool)
+	if ok && isSuccess && result["data"] != nil {
+		if userData, ok := result["data"].(map[string]interface{}); ok {
+			go s.syncUserFromGTIP(userData)
+		}
+	}
+
+	return result, nil
+}
+
+// syncUserFromGTIP menyinkronkan data pengguna dari GTIP ke database lokal
+func (s *UserService) syncUserFromGTIP(userData map[string]interface{}) error {
+	gtipID, ok := userData["id"].(string)
+	if !ok || gtipID == "" {
+		return fmt.Errorf("invalid GTIP user ID")
+	}
+
+	// Cari user berdasarkan GTIP ID
+	var user models.User
+	result := s.db.Where("gt_ip_id = ?", gtipID).First(&user)
+
+	if result.Error != nil {
+		if result.Error == gorm.ErrRecordNotFound {
+			// Jika user tidak ditemukan, buat user baru
+			newUser := models.User{
+				GTIPID: gtipID,
+			} // Set data dari GTIP
+			if fullName, ok := userData["fullName"].(string); ok {
+				newUser.FullName = fullName
+			}
+			if email, ok := userData["email"].(string); ok {
+				newUser.Email = email
+			}
+			if phone, ok := userData["phone"].(string); ok {
+				newUser.PhoneNumber = phone
+			}
+			// Tambahkan data tenant
+			if tenant, ok := userData["tenant"].(string); ok {
+				newUser.TenantName = tenant
+			}
+			if tenantId, ok := userData["tenantId"].(string); ok {
+				newUser.TenantID = tenantId
+			}
+
+			return s.db.Create(&newUser).Error
+		}
+		return result.Error
+	}
+	// Update data user yang sudah ada
+	if fullName, ok := userData["fullName"].(string); ok {
+		user.FullName = fullName
+	}
+	if email, ok := userData["email"].(string); ok {
+		user.Email = email
+	}
+	if phone, ok := userData["phone"].(string); ok {
+		user.PhoneNumber = phone
+	}
+	// Update data tenant
+	if tenant, ok := userData["tenant"].(string); ok {
+		user.TenantName = tenant
+	}
+	if tenantId, ok := userData["tenantId"].(string); ok {
+		user.TenantID = tenantId
+	}
+
+	return s.db.Save(&user).Error
 }
 
 // GetAllUsers gets all users with pagination
@@ -61,10 +170,8 @@ func (s *UserService) GetAllUsers(page, pageSize int) ([]models.User, int64, err
 	if err := s.db.Model(&models.User{}).Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
-
 	// Get paginated users
-	err := s.db.Preload("Company").
-		Order("id desc").
+	err := s.db.Order("id desc").
 		Offset(offset).
 		Limit(pageSize).
 		Find(&users).Error

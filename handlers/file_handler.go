@@ -97,9 +97,7 @@ func (h *FileHandler) UploadDocumentFile(c *gin.Context) {
 		return
 	}
 	// Get GTIP user ID from context
-	gtipUserID = c.GetString(models.GtipUserIDKey)
-
-	// Save the file with GTIP ID
+	gtipUserID = c.GetString(models.GtipUserIDKey) // Save the file with GTIP ID - this also saves to database
 	docFile, err := h.fileService.SaveFileWithGTIP(file, uint(transactionID), userID, gtipUserID)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
@@ -130,21 +128,51 @@ func (h *FileHandler) GetDocumentFile(c *gin.Context) {
 		return
 	}
 
-	// In a real implementation, you would:
-	// 1. Get the file record from the database
-	// 2. Check if the user has access to the file
-	// 3. Return the file
+	// Get user ID for permission check
+	userID := c.GetUint(models.GtipUserPkKey)
+	gtipUserID := c.GetString(models.GtipUserIDKey)
 
-	// For now, we'll just return a placeholder response
+	// Get the document file from database
+	docFile, err := h.transactionService.GetDocumentFileByID(uint(fileID))
+	if err != nil {
+		c.JSON(http.StatusNotFound, models.NewErrorResponse(
+			http.StatusNotFound,
+			"Document file not found",
+			err.Error(),
+		))
+		return
+	}
+
+	// Get the associated transaction to check access
+	transaction, err := h.transactionService.GetTransactionByID(docFile.TransactionID)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
+			http.StatusInternalServerError,
+			"Error retrieving transaction",
+			err.Error(),
+		))
+		return
+	}
+
+	// Check if user has access to this file (owner, recorder, reviewer, or admin)
+	userRoles := c.GetStringSlice(models.GtipUserRoleKey)
+	isOwner := transaction.UserID == userID || transaction.GTIPID == gtipUserID
+	isRecorder := transaction.RecorderID != nil && *transaction.RecorderID == userID || transaction.RecorderGTIPID == gtipUserID
+	isReviewer := transaction.ReviewerID != nil && *transaction.ReviewerID == userID || transaction.ReviewerGTIPID == gtipUserID
+	isAdmin := contains(userRoles, "CEK2_ADMI") || contains(userRoles, "CEK2_SADMI")
+
+	if !isOwner && !isRecorder && !isReviewer && !isAdmin {
+		c.JSON(http.StatusForbidden, models.NewErrorResponse(
+			http.StatusForbidden,
+			"Access denied",
+			"You do not have permission to access this file",
+		))
+		return
+	}
+
+	// Return the file information
 	c.JSON(http.StatusOK, models.NewSuccessResponse(
-		map[string]interface{}{
-			"id":         fileID,
-			"fileName":   "document.pdf",
-			"fileType":   "application/pdf",
-			"filePath":   fmt.Sprintf("/uploads/transaction_%d/document.pdf", fileID),
-			"fileSize":   1024,
-			"uploadedBy": 1,
-		},
+		docFile,
 		"File retrieved successfully",
 	))
 }

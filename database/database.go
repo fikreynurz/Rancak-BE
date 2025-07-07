@@ -49,7 +49,6 @@ func autoMigrate(db *gorm.DB) error {
 	// Add models to migrate here
 	return db.AutoMigrate(
 		&models.User{},
-		&models.Company{},
 		&models.Quota{},
 		&models.QuotaPackage{},
 		&models.Transaction{},

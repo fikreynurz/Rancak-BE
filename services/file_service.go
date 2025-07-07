@@ -16,20 +16,22 @@ import (
 
 // FileService handles file operations
 type FileService struct {
-	uploadDir      string
-	apiURLOpenFile string
+	uploadDir          string
+	apiURLOpenFile     string
+	transactionService *TransactionService
 }
 
 // NewFileService creates a new file service
-func NewFileService(uploadDir, apiURLOpenFile, _ string) *FileService {
+func NewFileService(uploadDir, apiURLOpenFile, _ string, transactionService *TransactionService) *FileService {
 	// Ensure upload directory exists
 	if _, err := os.Stat(uploadDir); os.IsNotExist(err) {
 		os.MkdirAll(uploadDir, os.ModePerm)
 	}
 
 	return &FileService{
-		uploadDir:      uploadDir,
-		apiURLOpenFile: apiURLOpenFile,
+		uploadDir:          uploadDir,
+		apiURLOpenFile:     apiURLOpenFile,
+		transactionService: transactionService,
 	}
 }
 
@@ -231,7 +233,6 @@ func (s *FileService) SaveFileWithGTIP(file *multipart.FileHeader, transactionID
 	if _, err = io.Copy(dst, src); err != nil {
 		return nil, err
 	}
-
 	// Create file record
 	docFile := &models.DocumentFile{
 		TransactionID:    transactionID,
@@ -241,6 +242,12 @@ func (s *FileService) SaveFileWithGTIP(file *multipart.FileHeader, transactionID
 		FileSize:         file.Size,
 		UploadedBy:       userID,
 		UploadedByGTIPID: gtipUserID,
+	}
+
+	// Simpan dokumen ke database menggunakan TransactionService
+	err = s.transactionService.SaveDocumentFile(docFile)
+	if err != nil {
+		return nil, fmt.Errorf("failed to save document file to database: %w", err)
 	}
 
 	return docFile, nil

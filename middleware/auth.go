@@ -221,6 +221,12 @@ func (a *AuthMiddleware) syncUserWithDatabase(gtipUser GtipUser) {
 	var user models.User
 	result := a.db.Where("gt_ip_id = ?", gtipUser.ID).First(&user)
 
+	// Get tenant information if available
+	var tenantName, tenantID string
+	if gtipUser.Tenant != "" {
+		tenantName = gtipUser.Tenant
+	}
+
 	// If user doesn't exist in our database, create them
 	if result.Error != nil {
 		newUser := models.User{
@@ -228,6 +234,8 @@ func (a *AuthMiddleware) syncUserWithDatabase(gtipUser GtipUser) {
 			FullName:    gtipUser.FullName,
 			Email:       gtipUser.Email,
 			PhoneNumber: gtipUser.Phone,
+			TenantName:  tenantName,
+			TenantID:    tenantID,
 			// Don't set Role here since we're using GTIP roles
 		}
 		a.db.Create(&newUser)
@@ -236,6 +244,8 @@ func (a *AuthMiddleware) syncUserWithDatabase(gtipUser GtipUser) {
 		user.FullName = gtipUser.FullName
 		user.Email = gtipUser.Email
 		user.PhoneNumber = gtipUser.Phone
+		user.TenantName = tenantName
+		user.TenantID = tenantID
 		a.db.Save(&user)
 	}
 }

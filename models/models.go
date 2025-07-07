@@ -22,8 +22,8 @@ type User struct {
 	FullName    string `gorm:"column:full_name" json:"fullName"`
 	PhoneNumber string `gorm:"column:phone_number" json:"phoneNumber"`
 	Role        string `json:"role"`
-	CompanyID   uint   `gorm:"column:company_id" json:"companyId"`
-	Company     Company
+	TenantName  string `gorm:"column:tenant_name" json:"tenantName"` // Tenant name from GTIP
+	TenantID    string `gorm:"column:tenant_id" json:"tenantId"`     // Tenant ID from GTIP
 	Quota       Quota
 }
 
@@ -99,7 +99,8 @@ type Transaction struct {
 	Status         TransactionStatus `json:"status"`
 	Description    string            `json:"description"`
 	DocumentDate   time.Time         `gorm:"column:document_date" json:"documentDate"`
-	DocumentFiles  []DocumentFile    `json:"documentFiles"`
+	DocumentFiles  []DocumentFile    `gorm:"foreignKey:TransactionID" json:"documentFiles"`
+	Items          []TransactionItem `gorm:"foreignKey:TransactionID" json:"items"`          // Item-item dalam transaksi
 	RecorderGTIPID string            `gorm:"column:recorder_gt_ip_id" json:"recorderGtipId"` // Use GTIP ID for recorder
 	RecorderID     *uint             `gorm:"column:recorder_id" json:"recorderId"`           // Kept for backwards compatibility
 	ReviewerGTIPID string            `gorm:"column:reviewer_gt_ip_id" json:"reviewerGtipId"` // Use GTIP ID for reviewer
@@ -128,6 +129,21 @@ type DocumentFile struct {
 	ExtractedData    string     `gorm:"column:extracted_data" json:"extractedData"` // JSON string with structured financial data
 	ProcessedAt      *time.Time `gorm:"column:processed_at" json:"processedAt"`
 	ProcessingStatus string     `gorm:"column:processing_status" json:"processingStatus"` // pending, processing, completed, failed
+}
+
+// TransactionItem represents an item in a transaction
+type TransactionItem struct {
+	Base
+	TransactionID uint    `gorm:"column:transaction_id" json:"transactionId"`
+	Name          string  `json:"name"`        // Nama barang/jasa
+	Quantity      float64 `json:"quantity"`    // Jumlah barang
+	Unit          string  `json:"unit"`        // Satuan (pcs, kg, dll)
+	Price         float64 `json:"price"`       // Harga per unit
+	Discount      float64 `json:"discount"`    // Diskon (jika ada)
+	Tax           float64 `json:"tax"`         // Pajak (jika ada)
+	Total         float64 `json:"total"`       // Total harga (setelah diskon dan pajak)
+	Description   string  `json:"description"` // Deskripsi tambahan
+	ItemCode      string  `json:"itemCode"`    // Kode barang di ERPNext (opsional)
 }
 
 // Report represents a financial report

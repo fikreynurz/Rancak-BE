@@ -28,10 +28,9 @@ func (s *ReportService) GenerateFinancialReport(userID uint, reportType string, 
 		EndDate:     endDate,
 		GeneratedAt: time.Now(),
 	}
-
-	// Get user's company information for filtering
+	// Get user information for filtering
 	var user models.User
-	if err := s.db.Preload("Company").First(&user, userID).Error; err != nil {
+	if err := s.db.First(&user, userID).Error; err != nil {
 		return nil, err
 	}
 
@@ -47,9 +46,9 @@ func (s *ReportService) GenerateFinancialReport(userID uint, reportType string, 
 	// Generate the actual report based on type
 	switch reportType {
 	case "general_ledger":
-		// Build filters based on user's company
+		// Build filters based on user's tenant
 		filters := map[string]interface{}{
-			"company": user.Company.Name,
+			"company": user.TenantName, // Gunakan tenant name sebagai pengganti company
 		}
 
 		// Call ERPNext service
