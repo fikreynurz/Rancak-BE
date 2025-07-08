@@ -54,13 +54,22 @@ func (h *FileHandler) UploadDocumentFile(c *gin.Context) {
 		))
 		return
 	}
-
 	// Check if user is owner of the transaction
 	if transaction.UserID != userID {
 		c.JSON(http.StatusForbidden, models.NewErrorResponse(
 			http.StatusForbidden,
 			"Access denied",
 			"You do not have permission to upload files for this transaction",
+		))
+		return
+	}
+
+	// Check if transaction has already been assigned
+	if transaction.Status != models.TransactionStatusPending {
+		c.JSON(http.StatusForbidden, models.NewErrorResponse(
+			http.StatusForbidden,
+			"Transaction locked",
+			"Files cannot be uploaded after a transaction has been assigned or processed",
 		))
 		return
 	}

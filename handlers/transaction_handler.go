@@ -29,9 +29,8 @@ func NewTransactionHandler(transactionService *services.TransactionService, quot
 // CreateTransaction handles the creation of a new transaction
 func (h *TransactionHandler) CreateTransaction(c *gin.Context) {
 	var input struct {
-		Type         models.TransactionType `json:"type" binding:"required"`
-		Description  string                 `json:"description" binding:"required"`
-		DocumentDate string                 `json:"documentDate" binding:"required"`
+		Type        models.TransactionType `json:"type" binding:"required"`
+		Description string                 `json:"description" binding:"required"`
 	}
 
 	if err := c.ShouldBindJSON(&input); err != nil {
@@ -43,22 +42,13 @@ func (h *TransactionHandler) CreateTransaction(c *gin.Context) {
 		return
 	}
 
-	// Parse documentDate
-	documentDate, err := time.Parse(time.RFC3339, input.DocumentDate)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
-			http.StatusBadRequest,
-			"Invalid document date",
-			"Document date must be in RFC3339 format (e.g., 2025-07-01T12:00:00Z)",
-		))
-		return
-	}
+	// Use current time for documentDate
+	documentDate := time.Now()
 
 	// Get GTIP ID from context
 	gtipUserID := c.GetString(models.GtipUserIDKey)
 	// Get GTIP PK from context (untuk backward compatibility)
 	gtipUserPk := c.GetUint(models.GtipUserPkKey)
-
 	// Create transaction with GTIP ID
 	transaction := &models.Transaction{
 		GTIPID:       gtipUserID, // Gunakan GTIP ID
@@ -67,6 +57,7 @@ func (h *TransactionHandler) CreateTransaction(c *gin.Context) {
 		Description:  input.Description,
 		Status:       models.TransactionStatusPending,
 		DocumentDate: documentDate,
+		IsReady:      false, // Default to not ready for assignment
 	}
 
 	// Save transaction
@@ -483,6 +474,70 @@ func (h *TransactionHandler) ReviewTransaction(c *gin.Context) {
 	))
 }
 
+// MarkTransactionReady marks a transaction as ready for assignment
+func (h *TransactionHandler) MarkTransactionReady(c *gin.Context) {
+	idStr := c.Param("id")
+	id, err := strconv.ParseUint(idStr, 10, 64)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
+			http.StatusBadRequest,
+			"Invalid ID",
+			"ID must be a number",
+		))
+		return
+	}
+
+	// Get transaction to check if user is owner
+	transaction, err := h.transactionService.GetTransactionByID(uint(id))
+	if err != nil {
+		c.JSON(http.StatusNotFound, models.NewErrorResponse(
+			http.StatusNotFound,
+			"Transaction not found",
+			err.Error(),
+		))
+		return
+	}
+
+	// Get GTIP ID and user ID from context
+	gtipID := c.GetString(models.GtipUserIDKey)
+	userID := c.GetUint(models.GtipUserPkKey)
+
+	// Check if user is the owner of the transaction
+	if transaction.GTIPID != gtipID || transaction.UserID != userID {
+		c.JSON(http.StatusForbidden, models.NewErrorResponse(
+			http.StatusForbidden,
+			"Access denied",
+			"You do not have permission to modify this transaction",
+		))
+		return
+	}
+
+	// Check if transaction is already assigned
+	if transaction.Status != models.TransactionStatusPending {
+		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
+			http.StatusBadRequest,
+			"Invalid transaction status",
+			"Only pending transactions can be marked as ready",
+		))
+		return
+	}
+
+	// Mark transaction as ready
+	if err := h.transactionService.MarkTransactionReady(uint(id)); err != nil {
+		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
+			http.StatusInternalServerError,
+			"Could not update transaction",
+			err.Error(),
+		))
+		return
+	}
+
+	c.JSON(http.StatusOK, models.NewSuccessResponse(
+		nil,
+		"Transaction marked as ready for assignment",
+	))
+}
+
 // AssignTransaction assigns a transaction to recorder and reviewer
 func (h *TransactionHandler) AssignTransaction(c *gin.Context) {
 	var input struct {
@@ -496,6 +551,26 @@ func (h *TransactionHandler) AssignTransaction(c *gin.Context) {
 			http.StatusBadRequest,
 			"Invalid input",
 			err.Error(),
+		))
+		return
+	}
+
+	// Check if transaction is ready for assignment
+	transaction, err := h.transactionService.GetTransactionByID(input.TransactionID)
+	if err != nil {
+		c.JSON(http.StatusNotFound, models.NewErrorResponse(
+			http.StatusNotFound,
+			"Transaction not found",
+			err.Error(),
+		))
+		return
+	}
+
+	if !transaction.IsReady {
+		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
+			http.StatusBadRequest,
+			"Transaction not ready",
+			"This transaction is not ready for assignment. The client must mark it as ready first.",
 		))
 		return
 	}

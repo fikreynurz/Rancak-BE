@@ -430,6 +430,15 @@ func (s *TransactionService) GetRecorderAssignmentsByGTIPID(recorderGTIPID strin
 	return transactions, total, err
 }
 
+// MarkTransactionReady marks a transaction as ready for assignment
+func (s *TransactionService) MarkTransactionReady(txID uint) error {
+	return s.db.Model(&models.Transaction{}).
+		Where("id = ?", txID).
+		Updates(map[string]interface{}{
+			"is_ready": true,
+		}).Error
+}
+
 // GetReviewerAssignmentsByGTIPID gets transactions assigned to a reviewer using GTIP ID
 func (s *TransactionService) GetReviewerAssignmentsByGTIPID(reviewerGTIPID string, page, pageSize int) ([]models.Transaction, int64, error) {
 	var transactions []models.Transaction
