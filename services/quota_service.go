@@ -22,12 +22,13 @@ func (s *QuotaService) GetUserQuota(userID uint) (*models.Quota, error) {
 	var quota models.Quota
 	err := s.db.Where("user_id = ?", userID).First(&quota).Error
 
-	// If quota not found, create a default one with 0 units
+	// If quota not found, create a default one with 50 units
 	if err == gorm.ErrRecordNotFound {
 		quota = models.Quota{
 			UserID: userID,
-			Total:  0,
+			Total:  50, // Default 50 quota units for each client
 			Used:   0,
+			Limit:  0, // Default limit is 0 (unlimited)
 		}
 		err = s.db.Create(&quota).Error
 	}
@@ -138,12 +139,13 @@ func (s *QuotaService) GetUserQuotaByGTIPID(gtipID string) (*models.Quota, error
 	var quota models.Quota
 	err := s.db.Where("gt_ip_id = ?", gtipID).First(&quota).Error
 
-	// If quota not found, create a default one with 0 units
+	// If quota not found, create a default one with 50 units and 0 limit
 	if err == gorm.ErrRecordNotFound {
 		quota = models.Quota{
 			GTIPID: gtipID,
-			Total:  0,
+			Total:  50, // Default 50 quota units for each client
 			Used:   0,
+			Limit:  0, // Default limit is 0 (unlimited)
 		}
 		err = s.db.Create(&quota).Error
 	}
@@ -247,4 +249,86 @@ func (s *QuotaService) GetQuotaHistoryByGTIPID(gtipID string) ([]models.QuotaPac
 		Find(&packages).Error
 
 	return packages, err
+}
+
+// SetQuotaLimit sets the quota limit for a user by GTIP ID
+func (s *QuotaService) SetQuotaLimit(gtipID string, limit int) error {
+	// Start a transaction
+	tx := s.db.Begin()
+	if tx.Error != nil {
+		return tx.Error
+	}
+
+	// Get current quota
+	var quota models.Quota
+	if err := tx.Where("gt_ip_id = ?", gtipID).First(&quota).Error; err != nil {
+		if err == gorm.ErrRecordNotFound {
+			// Create a new quota with the specified limit
+			quota = models.Quota{
+				GTIPID: gtipID,
+				Total:  50, // Default 50 quota units for each client
+				Used:   0,
+				Limit:  limit,
+			}
+			if err := tx.Create(&quota).Error; err != nil {
+				tx.Rollback()
+				return err
+			}
+		} else {
+			tx.Rollback()
+			return err
+		}
+	} else {
+		// Update existing quota limit
+		if err := tx.Model(&quota).Update("limit", limit).Error; err != nil {
+			tx.Rollback()
+			return err
+		}
+	}
+
+	return tx.Commit().Error
+}
+
+// CheckQuotaLimitByGTIPID checks if adding the given amount would exceed the user's quota limit
+// or if the user has already used up their quota limit
+// Returns:
+// - true if the operation is allowed (either no limit set or not exceeding the limit)
+// - false if the operation would exceed the limit or if used quota has reached the limit
+// - error if there was a database error
+func (s *QuotaService) CheckQuotaLimitByGTIPID(gtipID string, amountToAdd int) (bool, error) {
+	var quota models.Quota
+	if err := s.db.Where("gt_ip_id = ?", gtipID).First(&quota).Error; err != nil {
+		if err == gorm.ErrRecordNotFound {
+			// If quota doesn't exist yet, create it with default values
+			quota = models.Quota{
+				GTIPID: gtipID,
+				Total:  50, // Default 50 quota units for each client
+				Used:   0,
+				Limit:  0, // Default limit is 0 (unlimited)
+			}
+			if err := s.db.Create(&quota).Error; err != nil {
+				return false, err
+			}
+		} else {
+			return false, err
+		}
+	}
+
+	// If limit is 0, there's no limit set
+	if quota.Limit == 0 {
+		return true, nil
+	}
+
+	// Check if user has already reached or exceeded their quota limit
+	if quota.Used >= quota.Limit {
+		return false, nil
+	}
+
+	// Check if adding the amount would exceed the limit
+	// This is for when admin is adding more quota, to ensure they don't exceed the limit
+	if quota.Total+amountToAdd > quota.Limit {
+		return false, nil
+	}
+
+	return true, nil
 }

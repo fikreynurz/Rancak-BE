@@ -1,0 +1,37 @@
+{
+  "items": [
+    {
+      "name": "Office Chair",
+      "quantity": 2,
+      "unit": "pcs",
+      "price": 1500000,
+      "discount": 100000,
+      "tax": 330000,
+      "total": 3230000,
+      "description": "Ergonomic office chair",
+      "itemCode": "FUR-001"
+    },
+    {
+      "name": "Desk Lamp",
+      "quantity": 5,
+      "unit": "pcs",
+      "price": 250000,
+      "discount": 0,
+      "tax": 137500,
+      "total": 1387500,
+      "description": "LED desk lamp",
+      "itemCode": "LIT-005"
+    },
+    {
+      "name": "Notebook",
+      "quantity": 10,
+      "unit": "pcs",
+      "price": 25000,
+      "discount": 0,
+      "tax": 0,
+      "total": 250000,
+      "description": "A5 size notebook",
+      "itemCode": "STA-022"
+    }
+  ]
+}

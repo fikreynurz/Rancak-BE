@@ -1,0 +1,59 @@
+package services
+
+import (
+	"finance-manager/models"
+
+	"gorm.io/gorm"
+)
+
+// UserInfoService provides methods to get user information
+type UserInfoService struct {
+	db *gorm.DB
+}
+
+// NewUserInfoService creates a new UserInfoService
+func NewUserInfoService(db *gorm.DB) *UserInfoService {
+	return &UserInfoService{
+		db: db,
+	}
+}
+
+// GetFullNameByGTIPID retrieves a user's full name by GTIP ID
+func (s *UserInfoService) GetFullNameByGTIPID(gtipID string) (string, error) {
+	var user models.User
+	if err := s.db.Where("gt_ip_id = ?", gtipID).First(&user).Error; err != nil {
+		if err == gorm.ErrRecordNotFound {
+			return gtipID, nil // Jika user tidak ditemukan, kembalikan GTIP ID sebagai fallback
+		}
+		return "", err
+	}
+	return user.FullName, nil
+}
+
+// GetUserMapByGTIPIDs retrieves multiple users' full names by their GTIP IDs
+// Returns a map of GTIP ID -> Full Name
+func (s *UserInfoService) GetUserMapByGTIPIDs(gtipIDs []string) (map[string]string, error) {
+	var users []models.User
+	userMap := make(map[string]string)
+
+	if len(gtipIDs) == 0 {
+		return userMap, nil
+	}
+
+	if err := s.db.Where("gt_ip_id IN ?", gtipIDs).Find(&users).Error; err != nil {
+		return nil, err
+	}
+
+	for _, user := range users {
+		userMap[user.GTIPID] = user.FullName
+	}
+
+	// Untuk GTIP ID yang tidak ditemukan, gunakan ID-nya sendiri sebagai nama
+	for _, id := range gtipIDs {
+		if _, exists := userMap[id]; !exists {
+			userMap[id] = id
+		}
+	}
+
+	return userMap, nil
+}

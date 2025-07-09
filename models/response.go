@@ -87,3 +87,29 @@ func GetResponseErrorNamed(data interface{}, code ErrorCode) ResponseBody {
 		Error:   string(code),
 	}
 }
+
+// NewSuccessPaginatedResponse creates a new paginated success response
+func NewSuccessPaginatedResponse(data interface{}, message string, page, pageSize int, totalRows int64) ResponseBody {
+	totalPages := int(totalRows) / pageSize
+	if int(totalRows)%pageSize > 0 {
+		totalPages++
+	}
+
+	pagination := Pagination{
+		Page:       page,
+		PageSize:   pageSize,
+		TotalRows:  int(totalRows),
+		TotalPages: totalPages,
+	}
+
+	paginatedResponse := PaginatedResponse{
+		Data:       data,
+		Pagination: pagination,
+	}
+
+	return ResponseBody{
+		Code:    200,
+		Message: message,
+		Data:    paginatedResponse,
+	}
+}

@@ -1,0 +1,230 @@
+package services
+
+import (
+	"finance-manager/models"
+
+	"gorm.io/gorm"
+)
+
+// TransactionWithNamesService extends TransactionService to include user names
+type TransactionWithNamesService struct {
+	db                 *gorm.DB
+	userInfoService    *UserInfoService
+	transactionService *TransactionService
+}
+
+// NewTransactionWithNamesService creates a new TransactionWithNamesService
+func NewTransactionWithNamesService(db *gorm.DB, userInfoService *UserInfoService, transactionService *TransactionService) *TransactionWithNamesService {
+	return &TransactionWithNamesService{
+		db:                 db,
+		userInfoService:    userInfoService,
+		transactionService: transactionService,
+	}
+}
+
+// GetTransactionWithNamesByID gets a transaction by ID with user full names
+func (s *TransactionWithNamesService) GetTransactionWithNamesByID(txID uint) (*models.TransactionDTO, error) {
+	// Get the transaction from the original service
+	tx, err := s.transactionService.GetTransactionByID(txID)
+	if err != nil {
+		return nil, err
+	}
+
+	// Collect GTIP IDs
+	gtipIDs := []string{tx.GTIPID}
+	if tx.RecorderGTIPID != "" {
+		gtipIDs = append(gtipIDs, tx.RecorderGTIPID)
+	}
+	if tx.ReviewerGTIPID != "" {
+		gtipIDs = append(gtipIDs, tx.ReviewerGTIPID)
+	}
+
+	// Add document file uploader GTIP IDs
+	for _, file := range tx.DocumentFiles {
+		if file.UploadedByGTIPID != "" {
+			gtipIDs = append(gtipIDs, file.UploadedByGTIPID)
+		}
+	}
+
+	// Get user names
+	userNames, err := s.userInfoService.GetUserMapByGTIPIDs(gtipIDs)
+	if err != nil {
+		return nil, err
+	}
+
+	// Convert to DTO
+	dto := models.TransactionDTOFromTransaction(*tx, userNames)
+	return &dto, nil
+}
+
+// GetTransactionsByUserGTIPIDWithNames gets transactions for a user with user full names
+func (s *TransactionWithNamesService) GetTransactionsByUserGTIPIDWithNames(gtipID string, page, pageSize int) ([]models.TransactionDTO, int64, error) {
+	// Get transactions from the original service
+	txs, total, err := s.transactionService.GetTransactionsByUserGTIPID(gtipID, page, pageSize)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	// Collect all GTIP IDs
+	gtipIDSet := make(map[string]bool)
+	for _, tx := range txs {
+		gtipIDSet[tx.GTIPID] = true
+		if tx.RecorderGTIPID != "" {
+			gtipIDSet[tx.RecorderGTIPID] = true
+		}
+		if tx.ReviewerGTIPID != "" {
+			gtipIDSet[tx.ReviewerGTIPID] = true
+		}
+
+		// Add document file uploader GTIP IDs
+		for _, file := range tx.DocumentFiles {
+			if file.UploadedByGTIPID != "" {
+				gtipIDSet[file.UploadedByGTIPID] = true
+			}
+		}
+	}
+
+	// Convert set to slice
+	var gtipIDs []string
+	for id := range gtipIDSet {
+		gtipIDs = append(gtipIDs, id)
+	}
+
+	// Get user names
+	userNames, err := s.userInfoService.GetUserMapByGTIPIDs(gtipIDs)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	// Convert to DTOs
+	dtos := models.TransactionDTOsFromTransactions(txs, userNames)
+	return dtos, total, nil
+}
+
+// GetRecorderAssignmentsByGTIPIDWithNames gets transactions assigned to a recorder with user names
+func (s *TransactionWithNamesService) GetRecorderAssignmentsByGTIPIDWithNames(recorderGTIPID string, page, pageSize int) ([]models.TransactionDTO, int64, error) {
+	// Get assignments from the original service
+	txs, total, err := s.transactionService.GetRecorderAssignmentsByGTIPID(recorderGTIPID, page, pageSize)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	// Collect all GTIP IDs
+	gtipIDSet := make(map[string]bool)
+	for _, tx := range txs {
+		gtipIDSet[tx.GTIPID] = true
+		gtipIDSet[tx.RecorderGTIPID] = true
+		if tx.ReviewerGTIPID != "" {
+			gtipIDSet[tx.ReviewerGTIPID] = true
+		}
+
+		// Add document file uploader GTIP IDs
+		for _, file := range tx.DocumentFiles {
+			if file.UploadedByGTIPID != "" {
+				gtipIDSet[file.UploadedByGTIPID] = true
+			}
+		}
+	}
+
+	// Convert set to slice
+	var gtipIDs []string
+	for id := range gtipIDSet {
+		gtipIDs = append(gtipIDs, id)
+	}
+
+	// Get user names
+	userNames, err := s.userInfoService.GetUserMapByGTIPIDs(gtipIDs)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	// Convert to DTOs
+	dtos := models.TransactionDTOsFromTransactions(txs, userNames)
+	return dtos, total, nil
+}
+
+// GetReviewerAssignmentsByGTIPIDWithNames gets transactions assigned to a reviewer with user names
+func (s *TransactionWithNamesService) GetReviewerAssignmentsByGTIPIDWithNames(reviewerGTIPID string, page, pageSize int) ([]models.TransactionDTO, int64, error) {
+	// Get assignments from the original service
+	txs, total, err := s.transactionService.GetReviewerAssignmentsByGTIPID(reviewerGTIPID, page, pageSize)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	// Collect all GTIP IDs
+	gtipIDSet := make(map[string]bool)
+	for _, tx := range txs {
+		gtipIDSet[tx.GTIPID] = true
+		if tx.RecorderGTIPID != "" {
+			gtipIDSet[tx.RecorderGTIPID] = true
+		}
+		gtipIDSet[tx.ReviewerGTIPID] = true
+
+		// Add document file uploader GTIP IDs
+		for _, file := range tx.DocumentFiles {
+			if file.UploadedByGTIPID != "" {
+				gtipIDSet[file.UploadedByGTIPID] = true
+			}
+		}
+	}
+
+	// Convert set to slice
+	var gtipIDs []string
+	for id := range gtipIDSet {
+		gtipIDs = append(gtipIDs, id)
+	}
+
+	// Get user names
+	userNames, err := s.userInfoService.GetUserMapByGTIPIDs(gtipIDs)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	// Convert to DTOs
+	dtos := models.TransactionDTOsFromTransactions(txs, userNames)
+	return dtos, total, nil
+}
+
+// GetAllTransactionsWithNames gets all transactions with user names
+func (s *TransactionWithNamesService) GetAllTransactionsWithNames(status string, page, pageSize int) ([]models.TransactionDTO, int64, error) {
+	// Get all transactions from the original service
+	txs, total, err := s.transactionService.GetAllTransactions(status, page, pageSize)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	// Collect all GTIP IDs
+	gtipIDSet := make(map[string]bool)
+	for _, tx := range txs {
+		gtipIDSet[tx.GTIPID] = true
+		if tx.RecorderGTIPID != "" {
+			gtipIDSet[tx.RecorderGTIPID] = true
+		}
+		if tx.ReviewerGTIPID != "" {
+			gtipIDSet[tx.ReviewerGTIPID] = true
+		}
+
+		// Add document file uploader GTIP IDs
+		for _, file := range tx.DocumentFiles {
+			if file.UploadedByGTIPID != "" {
+				gtipIDSet[file.UploadedByGTIPID] = true
+			}
+		}
+	}
+
+	// Convert set to slice
+	var gtipIDs []string
+	for id := range gtipIDSet {
+		gtipIDs = append(gtipIDs, id)
+	}
+
+	// Get user names
+	userNames, err := s.userInfoService.GetUserMapByGTIPIDs(gtipIDs)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	// Convert to DTOs
+	dtos := models.TransactionDTOsFromTransactions(txs, userNames)
+	return dtos, total, nil
+}

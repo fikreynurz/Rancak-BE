@@ -5,6 +5,7 @@ import (
 	"finance-manager/models"
 	"finance-manager/services"
 	"finance-manager/utils"
+	"fmt"
 	"net/http"
 	"strconv"
 	"time"
@@ -49,6 +50,28 @@ func (h *TransactionHandler) CreateTransaction(c *gin.Context) {
 	gtipUserID := c.GetString(models.GtipUserIDKey)
 	// Get GTIP PK from context (untuk backward compatibility)
 	gtipUserPk := c.GetUint(models.GtipUserPkKey)
+
+	// Check if user has available quota (check current quota vs limit)
+	quota, err := h.quotaService.GetUserQuotaByGTIPID(gtipUserID)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
+			http.StatusInternalServerError,
+			"Could not retrieve quota information",
+			err.Error(),
+		))
+		return
+	}
+
+	// If limit is set (not 0) and used quota has reached the limit, block the transaction
+	if quota.Limit > 0 && quota.Used >= quota.Limit {
+		c.JSON(http.StatusForbidden, models.NewErrorResponse(
+			http.StatusForbidden,
+			"Quota limit exceeded",
+			"You have reached your quota limit. Please contact an administrator to increase your quota.",
+		))
+		return
+	}
+
 	// Create transaction with GTIP ID
 	transaction := &models.Transaction{
 		GTIPID:       gtipUserID, // Gunakan GTIP ID
@@ -57,7 +80,6 @@ func (h *TransactionHandler) CreateTransaction(c *gin.Context) {
 		Description:  input.Description,
 		Status:       models.TransactionStatusPending,
 		DocumentDate: documentDate,
-		IsReady:      false, // Default to not ready for assignment
 	}
 
 	// Save transaction
@@ -125,11 +147,69 @@ func (h *TransactionHandler) GetTransaction(c *gin.Context) {
 	))
 }
 
+// GetTransactionWithNames gets a transaction by ID with full names
+func (h *TransactionHandler) GetTransactionWithNames(c *gin.Context) {
+	idStr := c.Param("id")
+	id, err := strconv.ParseUint(idStr, 10, 64)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
+			http.StatusBadRequest,
+			"Invalid ID",
+			"ID must be a number",
+		))
+		return
+	}
+
+	// Get transaction with full names
+	transaction, err := h.transactionService.GetTransactionDTOByID(uint(id))
+	if err != nil {
+		c.JSON(http.StatusNotFound, models.NewErrorResponse(
+			http.StatusNotFound,
+			"Transaction not found",
+			err.Error(),
+		))
+		return
+	}
+
+	// Check if user has access to this transaction
+	userRoles := c.GetStringSlice(models.GtipUserRoleKey)
+	gtipID := c.GetString(models.GtipUserIDKey)
+
+	// Check if user is owner, admin, recorder, or reviewer of this transaction
+	isOwner := transaction.GTIPID == gtipID
+	isAdmin := contains(userRoles, "FINANCIAL_ADMIN")
+	isRecorder := transaction.RecorderGTIPID == gtipID
+	isReviewer := transaction.ReviewerGTIPID == gtipID
+
+	if !isOwner && !isAdmin && !isRecorder && !isReviewer {
+		c.JSON(http.StatusForbidden, models.NewErrorResponse(
+			http.StatusForbidden,
+			"Access denied",
+			"You do not have permission to view this transaction",
+		))
+		return
+	}
+
+	c.JSON(http.StatusOK, models.NewSuccessResponse(
+		transaction,
+		"Transaction retrieved successfully",
+	))
+}
+
 // GetUserTransactions gets transactions for the authenticated user
 func (h *TransactionHandler) GetUserTransactions(c *gin.Context) {
 	// Parse pagination parameters
 	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
 	pageSize, _ := strconv.Atoi(c.DefaultQuery("pageSize", "10"))
+
+	// Parse optional filters
+	status := c.Query("status")
+
+	// Parse optional date range
+	startDate, endDate, ok := parseDateQueryParams(c)
+	if !ok {
+		return
+	}
 
 	// Get GTIP ID from context
 	gtipUserID := c.GetString(models.GtipUserIDKey)
@@ -145,8 +225,8 @@ func (h *TransactionHandler) GetUserTransactions(c *gin.Context) {
 		[]string{middleware.RoleClient},
 	)
 
-	// Get transactions using GTIP ID
-	transactions, total, err := h.transactionService.GetTransactionsByUserGTIPID(gtipUserID, page, pageSize)
+	// Get transactions using GTIP ID with filters
+	transactions, total, err := h.transactionService.GetTransactionsByUserGTIPID(gtipUserID, page, pageSize, status, startDate, endDate)
 	if err != nil {
 		utils.ErrorLogger.Printf("Failed to get transactions for user %s: %v", gtipUserID, err)
 		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
@@ -175,6 +255,43 @@ func (h *TransactionHandler) GetUserTransactions(c *gin.Context) {
 			Pagination: pagination,
 		},
 		"Transactions retrieved successfully",
+	))
+}
+
+// GetUserTransactionsWithNames gets transactions for the authenticated user with full names
+func (h *TransactionHandler) GetUserTransactionsWithNames(c *gin.Context) {
+	// Parse pagination parameters
+	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
+	pageSize, _ := strconv.Atoi(c.DefaultQuery("pageSize", "10"))
+
+	// Parse optional filters
+	status := c.Query("status")
+
+	// Parse optional date range
+	startDate, endDate, ok := parseDateQueryParams(c)
+	if !ok {
+		return
+	}
+
+	// Get GTIP ID from context
+	gtipUserID := c.GetString(models.GtipUserIDKey)
+	// Get transactions using GTIP ID with full names and filters
+	transactions, total, err := h.transactionService.GetTransactionsDTOByUserGTIPID(gtipUserID, page, pageSize, status, startDate, endDate)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
+			http.StatusInternalServerError,
+			"Could not retrieve transactions",
+			err.Error(),
+		))
+		return
+	}
+
+	c.JSON(http.StatusOK, models.NewSuccessPaginatedResponse(
+		transactions,
+		"Transactions retrieved successfully",
+		page,
+		pageSize,
+		total,
 	))
 }
 
@@ -228,11 +345,20 @@ func (h *TransactionHandler) GetRecorderAssignments(c *gin.Context) {
 	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
 	pageSize, _ := strconv.Atoi(c.DefaultQuery("pageSize", "10"))
 
+	// Parse optional filters
+	status := c.Query("status")
+
+	// Parse optional date range
+	startDate, endDate, ok := parseDateQueryParams(c)
+	if !ok {
+		return
+	}
+
 	// Get GTIP ID from context
 	gtipID := c.GetString(models.GtipUserIDKey)
 
-	// Get assignments using GTIP ID
-	transactions, total, err := h.transactionService.GetRecorderAssignmentsByGTIPID(gtipID, page, pageSize)
+	// Get assignments using GTIP ID with filters
+	transactions, total, err := h.transactionService.GetRecorderAssignmentsByGTIPID(gtipID, page, pageSize, status, startDate, endDate)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
 			http.StatusInternalServerError,
@@ -256,6 +382,44 @@ func (h *TransactionHandler) GetRecorderAssignments(c *gin.Context) {
 			Pagination: pagination,
 		},
 		"Recorder assignments retrieved successfully",
+	))
+}
+
+// GetRecorderAssignmentsWithNames gets transactions assigned to the recorder with full names
+func (h *TransactionHandler) GetRecorderAssignmentsWithNames(c *gin.Context) {
+	// Parse pagination parameters
+	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
+	pageSize, _ := strconv.Atoi(c.DefaultQuery("pageSize", "10"))
+
+	// Parse optional filters
+	status := c.Query("status")
+
+	// Parse optional date range
+	startDate, endDate, ok := parseDateQueryParams(c)
+	if !ok {
+		return
+	}
+
+	// Get GTIP ID from context
+	gtipUserID := c.GetString(models.GtipUserIDKey)
+
+	// Get assignments with full names and filters
+	transactions, total, err := h.transactionService.GetRecorderAssignmentsDTOByGTIPID(gtipUserID, page, pageSize, status, startDate, endDate)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
+			http.StatusInternalServerError,
+			"Could not retrieve assignments",
+			err.Error(),
+		))
+		return
+	}
+
+	c.JSON(http.StatusOK, models.NewSuccessPaginatedResponse(
+		transactions,
+		"Assignments retrieved successfully",
+		page,
+		pageSize,
+		total,
 	))
 }
 
@@ -364,11 +528,20 @@ func (h *TransactionHandler) GetReviewerAssignments(c *gin.Context) {
 	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
 	pageSize, _ := strconv.Atoi(c.DefaultQuery("pageSize", "10"))
 
+	// Parse optional filters
+	status := c.Query("status")
+
+	// Parse optional date range
+	startDate, endDate, ok := parseDateQueryParams(c)
+	if !ok {
+		return
+	}
+
 	// Get GTIP ID from context
 	gtipID := c.GetString(models.GtipUserIDKey)
 
-	// Get assignments using GTIP ID
-	transactions, total, err := h.transactionService.GetReviewerAssignmentsByGTIPID(gtipID, page, pageSize)
+	// Get assignments using GTIP ID with filters
+	transactions, total, err := h.transactionService.GetReviewerAssignmentsByGTIPID(gtipID, page, pageSize, status, startDate, endDate)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
 			http.StatusInternalServerError,
@@ -392,6 +565,44 @@ func (h *TransactionHandler) GetReviewerAssignments(c *gin.Context) {
 			Pagination: pagination,
 		},
 		"Reviewer assignments retrieved successfully",
+	))
+}
+
+// GetReviewerAssignmentsWithNames gets transactions assigned to the reviewer with full names
+func (h *TransactionHandler) GetReviewerAssignmentsWithNames(c *gin.Context) {
+	// Parse pagination parameters
+	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
+	pageSize, _ := strconv.Atoi(c.DefaultQuery("pageSize", "10"))
+
+	// Parse optional filters
+	status := c.Query("status")
+
+	// Parse optional date range
+	startDate, endDate, ok := parseDateQueryParams(c)
+	if !ok {
+		return
+	}
+
+	// Get GTIP ID from context
+	gtipUserID := c.GetString(models.GtipUserIDKey)
+
+	// Get assignments with full names and filters
+	transactions, total, err := h.transactionService.GetReviewerAssignmentsDTOByGTIPID(gtipUserID, page, pageSize, status, startDate, endDate)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
+			http.StatusInternalServerError,
+			"Could not retrieve assignments",
+			err.Error(),
+		))
+		return
+	}
+
+	c.JSON(http.StatusOK, models.NewSuccessPaginatedResponse(
+		transactions,
+		"Assignments retrieved successfully",
+		page,
+		pageSize,
+		total,
 	))
 }
 
@@ -474,70 +685,6 @@ func (h *TransactionHandler) ReviewTransaction(c *gin.Context) {
 	))
 }
 
-// MarkTransactionReady marks a transaction as ready for assignment
-func (h *TransactionHandler) MarkTransactionReady(c *gin.Context) {
-	idStr := c.Param("id")
-	id, err := strconv.ParseUint(idStr, 10, 64)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
-			http.StatusBadRequest,
-			"Invalid ID",
-			"ID must be a number",
-		))
-		return
-	}
-
-	// Get transaction to check if user is owner
-	transaction, err := h.transactionService.GetTransactionByID(uint(id))
-	if err != nil {
-		c.JSON(http.StatusNotFound, models.NewErrorResponse(
-			http.StatusNotFound,
-			"Transaction not found",
-			err.Error(),
-		))
-		return
-	}
-
-	// Get GTIP ID and user ID from context
-	gtipID := c.GetString(models.GtipUserIDKey)
-	userID := c.GetUint(models.GtipUserPkKey)
-
-	// Check if user is the owner of the transaction
-	if transaction.GTIPID != gtipID || transaction.UserID != userID {
-		c.JSON(http.StatusForbidden, models.NewErrorResponse(
-			http.StatusForbidden,
-			"Access denied",
-			"You do not have permission to modify this transaction",
-		))
-		return
-	}
-
-	// Check if transaction is already assigned
-	if transaction.Status != models.TransactionStatusPending {
-		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
-			http.StatusBadRequest,
-			"Invalid transaction status",
-			"Only pending transactions can be marked as ready",
-		))
-		return
-	}
-
-	// Mark transaction as ready
-	if err := h.transactionService.MarkTransactionReady(uint(id)); err != nil {
-		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
-			http.StatusInternalServerError,
-			"Could not update transaction",
-			err.Error(),
-		))
-		return
-	}
-
-	c.JSON(http.StatusOK, models.NewSuccessResponse(
-		nil,
-		"Transaction marked as ready for assignment",
-	))
-}
-
 // AssignTransaction assigns a transaction to recorder and reviewer
 func (h *TransactionHandler) AssignTransaction(c *gin.Context) {
 	var input struct {
@@ -553,24 +700,13 @@ func (h *TransactionHandler) AssignTransaction(c *gin.Context) {
 			err.Error(),
 		))
 		return
-	}
-
-	// Check if transaction is ready for assignment
-	transaction, err := h.transactionService.GetTransactionByID(input.TransactionID)
+	} // Check if transaction exists
+	_, err := h.transactionService.GetTransactionByID(input.TransactionID)
 	if err != nil {
 		c.JSON(http.StatusNotFound, models.NewErrorResponse(
 			http.StatusNotFound,
 			"Transaction not found",
 			err.Error(),
-		))
-		return
-	}
-
-	if !transaction.IsReady {
-		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
-			http.StatusBadRequest,
-			"Transaction not ready",
-			"This transaction is not ready for assignment. The client must mark it as ready first.",
 		))
 		return
 	}
@@ -598,8 +734,14 @@ func (h *TransactionHandler) GetAllTransactions(c *gin.Context) {
 	pageSize, _ := strconv.Atoi(c.DefaultQuery("pageSize", "10"))
 	status := c.Query("status")
 
-	// Get transactions
-	transactions, total, err := h.transactionService.GetAllTransactions(status, page, pageSize)
+	// Parse optional date range
+	startDate, endDate, ok := parseDateQueryParams(c)
+	if !ok {
+		return
+	}
+
+	// Get transactions with filters
+	transactions, total, err := h.transactionService.GetAllTransactions(status, page, pageSize, startDate, endDate)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
 			http.StatusInternalServerError,
@@ -626,7 +768,40 @@ func (h *TransactionHandler) GetAllTransactions(c *gin.Context) {
 	))
 }
 
-// Helper function to check if a slice contains a string
+// GetAllTransactionsWithNames gets all transactions with full names (admin only)
+func (h *TransactionHandler) GetAllTransactionsWithNames(c *gin.Context) {
+	// Parse pagination parameters
+	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
+	pageSize, _ := strconv.Atoi(c.DefaultQuery("pageSize", "10"))
+	status := c.DefaultQuery("status", "")
+
+	// Parse optional date range
+	startDate, endDate, ok := parseDateQueryParams(c)
+	if !ok {
+		return
+	}
+
+	// Get all transactions with full names and filters
+	transactions, total, err := h.transactionService.GetAllTransactionsDTOs(status, page, pageSize, startDate, endDate)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
+			http.StatusInternalServerError,
+			"Could not retrieve transactions",
+			err.Error(),
+		))
+		return
+	}
+
+	c.JSON(http.StatusOK, models.NewSuccessPaginatedResponse(
+		transactions,
+		"All transactions retrieved successfully",
+		page,
+		pageSize,
+		total,
+	))
+}
+
+// contains checks if a string is present in a slice
 func contains(slice []string, item string) bool {
 	for _, s := range slice {
 		if s == item {
@@ -636,6 +811,41 @@ func contains(slice []string, item string) bool {
 	return false
 }
 
+// parseDateQueryParams parses date query parameters with flexible formats
+func parseDateQueryParams(c *gin.Context) (*time.Time, *time.Time, bool) {
+	var startDate, endDate *time.Time
+	startDateStr := c.Query("startDate")
+	endDateStr := c.Query("endDate")
+
+	if startDateStr != "" {
+		parsedDate, err := parseDateWithMultipleFormats(startDateStr)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, models.NewErrorResponse(
+				http.StatusBadRequest,
+				"Invalid startDate",
+				"Date format should be RFC3339 or YYYY-MM-DD",
+			))
+			return nil, nil, false
+		}
+		startDate = &parsedDate
+	}
+
+	if endDateStr != "" {
+		parsedDate, err := parseDateWithMultipleFormats(endDateStr)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, models.NewErrorResponse(
+				http.StatusBadRequest,
+				"Invalid endDate",
+				"Date format should be RFC3339 or YYYY-MM-DD",
+			))
+			return nil, nil, false
+		}
+		endDate = &parsedDate
+	}
+
+	return startDate, endDate, true
+}
+
 // Helper function to calculate total pages
 func calculateTotalPages(total int64, pageSize int) int {
 	pages := int(total) / pageSize
@@ -643,4 +853,23 @@ func calculateTotalPages(total int64, pageSize int) int {
 		pages++
 	}
 	return pages
+}
+
+// Helper function to parse dates with multiple possible formats
+func parseDateWithMultipleFormats(dateStr string) (time.Time, error) {
+	// Try formats in order from most specific to least specific
+	formats := []string{
+		time.RFC3339,
+		"2006-01-02T15:04:05.000",
+		"2006-01-02T15:04:05",
+		"2006-01-02",
+	}
+
+	for _, format := range formats {
+		if parsedDate, err := time.Parse(format, dateStr); err == nil {
+			return parsedDate, nil
+		}
+	}
+
+	return time.Time{}, fmt.Errorf("failed to parse date: %s", dateStr)
 }

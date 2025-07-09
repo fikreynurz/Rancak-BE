@@ -24,18 +24,23 @@ func main() {
 	db, err := database.SetupDatabase(cfg)
 	if err != nil {
 		log.Fatalf("Failed to connect to database: %v", err)
-	}
-
-	// Run GTIP migration
-	if err := database.MigrateToGTIPOnly(db); err != nil {
-		log.Fatalf("Failed to migrate database to GTIP-only: %v", err)
+	} // Run all migrations
+	if err := database.RunAllMigrations(db); err != nil {
+		log.Fatalf("Failed to migrate database: %v", err)
 	} // Initialize services
 	erpNextService := services.NewERPNextService(cfg)
-	transactionService := services.NewTransactionService(db, erpNextService)
+	userInfoService := services.NewUserInfoService(db)
+	transactionService := services.NewTransactionService(db, erpNextService, userInfoService)
 	quotaService := services.NewQuotaService(db)
 	userService := services.NewUserService(db)
 	fileService := services.NewFileService(os.Getenv("UPLOAD_DIR"), os.Getenv("API_URL_OPEN_FILE"), os.Getenv("OCR_API_KEY"), transactionService)
 	reportService := services.NewReportService(db, erpNextService)
+
+	// Initialize default quota values
+	quotaInitializer := services.NewQuotaDefaultInitializer(db)
+	if err := quotaInitializer.InitializeDefaultQuotas(); err != nil {
+		log.Printf("Warning: failed to initialize default quotas: %v", err)
+	}
 
 	// Initialize auth controller from the existing GTIP auth
 	authCtrl := middleware.NewAuthMiddleware(db) // Initialize handlers
@@ -80,18 +85,21 @@ func main() {
 			userRoutes.PUT("/profile", middleware.APIAccessLogger("PUT /api/users/profile"), userHandler.UpdateProfile)
 			userRoutes.PUT("/profile-picture", middleware.APIAccessLogger("PUT /api/users/profile-picture"), userHandler.UpdateProfilePicture)
 			userRoutes.PUT("/change-password", middleware.APIAccessLogger("PUT /api/users/change-password"), userHandler.ChangePassword)
-		}
-
-		// Transaction routes
+		} // Transaction routes
 		txRoutes := protected.Group("/transactions")
 		{ // Client routes
 			clientTx := txRoutes.Group("")
 			clientTx.Use(authCtrl.GtipRolesGuard(middleware.RoleClient))
 			{
 				clientTx.POST("", middleware.APIAccessLogger("POST /api/transactions"), transactionHandler.CreateTransaction)
-				clientTx.GET("", middleware.APIAccessLogger("GET /api/transactions"), transactionHandler.GetUserTransactions)
-				clientTx.GET("/:id", middleware.APIAccessLogger("GET /api/transactions/:id"), transactionHandler.GetTransaction)
-				clientTx.GET("/status", middleware.APIAccessLogger("GET /api/transactions/status"), transactionHandler.GetTransactionStatus)
+				clientTx.GET("", middleware.APIAccessLogger("GET /api/transactions"), transactionHandler.GetUserTransactionsWithNames)
+				clientTx.GET("/:id", middleware.APIAccessLogger("GET /api/transactions/:id"), transactionHandler.GetTransactionWithNames)
+				clientTx.GET("/status", middleware.APIAccessLogger("GET /api/transactions/status"), transactionHandler.GetTransactionStatus) // Transaction items routes below
+
+				// Transaction items routes
+				clientTx.POST("/:id/items", middleware.APIAccessLogger("POST /api/transactions/:id/items"), transactionHandler.AddTransactionItems)
+				clientTx.PUT("/:id/items", middleware.APIAccessLogger("PUT /api/transactions/:id/items"), transactionHandler.UpdateTransactionItems)
+				clientTx.DELETE("/:id/items/:itemId", middleware.APIAccessLogger("DELETE /api/transactions/:id/items/:itemId"), transactionHandler.DeleteTransactionItem)
 
 				// File routes for transactions
 				clientTx.POST("/:id/files", fileHandler.UploadDocumentFile)
@@ -104,7 +112,7 @@ func main() {
 			recorderTx := txRoutes.Group("/record")
 			recorderTx.Use(authCtrl.GtipRolesGuard(middleware.RoleRecorder))
 			{
-				recorderTx.GET("/assignments", transactionHandler.GetRecorderAssignments)
+				recorderTx.GET("/assignments", middleware.APIAccessLogger("GET /api/transactions/record/assignments"), transactionHandler.GetRecorderAssignmentsWithNames)
 				recorderTx.POST("/:id", transactionHandler.RecordTransaction)
 			}
 
@@ -112,7 +120,7 @@ func main() {
 			reviewerTx := txRoutes.Group("/review")
 			reviewerTx.Use(authCtrl.GtipRolesGuard(middleware.RoleReviewer))
 			{
-				reviewerTx.GET("/assignments", transactionHandler.GetReviewerAssignments)
+				reviewerTx.GET("/assignments", middleware.APIAccessLogger("GET /api/transactions/review/assignments"), transactionHandler.GetReviewerAssignmentsWithNames)
 				reviewerTx.PUT("/:id", transactionHandler.ReviewTransaction)
 			}
 
@@ -121,7 +129,7 @@ func main() {
 			adminTx.Use(authCtrl.GtipRolesGuard(middleware.RoleAdmin))
 			{
 				adminTx.POST("/assign", transactionHandler.AssignTransaction)
-				adminTx.GET("/all", transactionHandler.GetAllTransactions)
+				adminTx.GET("/all", middleware.APIAccessLogger("GET /api/transactions/admin/all"), transactionHandler.GetAllTransactionsWithNames)
 			}
 		}
 
@@ -134,15 +142,16 @@ func main() {
 		// Quota routes
 		quotaRoutes := protected.Group("/quota")
 		{
-			quotaRoutes.GET("", quotaHandler.GetUserQuota)
-			quotaRoutes.GET("/history", quotaHandler.GetQuotaHistory)
+			// Client routes - available to all authenticated users
+			quotaRoutes.GET("/me", quotaHandler.GetUserOwnQuota)
 
 			// Admin routes
 			adminQuota := quotaRoutes.Group("/admin")
 			adminQuota.Use(authCtrl.GtipRolesGuard(middleware.RoleAdmin))
 			{
 				adminQuota.POST("/add", quotaHandler.AddQuota)
-				adminQuota.GET("/user/:id", quotaHandler.GetUserQuotaByID)
+				adminQuota.POST("/set-limit", quotaHandler.SetQuotaLimit)
+				adminQuota.POST("/check-limit", quotaHandler.CheckQuotaLimit)
 			}
 		}
 	}

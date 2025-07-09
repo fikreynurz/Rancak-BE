@@ -1,0 +1,78 @@
+package models
+
+import (
+	"time"
+)
+
+// TransactionDTO adalah Data Transfer Object untuk transaksi yang menyertakan nama lengkap pengguna
+type TransactionDTO struct {
+	ID               uint              `json:"id"`
+	GTIPID           string            `json:"gtipId"`
+	UserFullName     string            `json:"userFullName"` // Nama lengkap pemilik transaksi
+	Type             TransactionType   `json:"type"`
+	Status           TransactionStatus `json:"status"`
+	Description      string            `json:"description"`
+	DocumentDate     time.Time         `json:"documentDate"`
+	DocumentFiles    []DocumentFileDTO `json:"documentFiles"`
+	Items            []TransactionItem `json:"items"`
+	RecorderGTIPID   string            `json:"recorderGtipId"`
+	RecorderID       *uint             `json:"recorderId"`
+	RecorderFullName string            `json:"recorderFullName"` // Nama lengkap recorder
+	ReviewerGTIPID   string            `json:"reviewerGtipId"`
+	ReviewerID       *uint             `json:"reviewerId"`
+	ReviewerFullName string            `json:"reviewerFullName"` // Nama lengkap reviewer
+	AssignedAt       *time.Time        `json:"assignedAt"`
+	RecordedAt       *time.Time        `json:"recordedAt"`
+	ReviewedAt       *time.Time        `json:"reviewedAt"`
+	SubmittedAt      *time.Time        `json:"submittedAt"`
+	ReviewNotes      string            `json:"reviewNotes"`
+	ERPNextDocType   string            `json:"erpNextDocType"`
+	ERPNextDocName   string            `json:"erpNextDocName"`
+	QuotaUsed        int               `json:"quotaUsed"`
+	CreatedAt        time.Time         `json:"createdAt"`
+	UpdatedAt        time.Time         `json:"updatedAt"`
+}
+
+// TransactionDTOFromTransaction converts a Transaction model to a TransactionDTO
+func TransactionDTOFromTransaction(tx Transaction, userNames map[string]string) TransactionDTO {
+	// Convert DocumentFiles to DocumentFileDTOs
+	documentFileDTOs := DocumentFileDTOsFromDocumentFiles(tx.DocumentFiles, userNames)
+
+	dto := TransactionDTO{
+		ID:               tx.ID,
+		GTIPID:           tx.GTIPID,
+		UserFullName:     userNames[tx.GTIPID],
+		Type:             tx.Type,
+		Status:           tx.Status,
+		Description:      tx.Description,
+		DocumentDate:     tx.DocumentDate,
+		DocumentFiles:    documentFileDTOs,
+		Items:            tx.Items,
+		RecorderGTIPID:   tx.RecorderGTIPID,
+		RecorderID:       tx.RecorderID,
+		RecorderFullName: userNames[tx.RecorderGTIPID],
+		ReviewerGTIPID:   tx.ReviewerGTIPID,
+		ReviewerID:       tx.ReviewerID,
+		ReviewerFullName: userNames[tx.ReviewerGTIPID],
+		AssignedAt:       tx.AssignedAt,
+		RecordedAt:       tx.RecordedAt,
+		ReviewedAt:       tx.ReviewedAt,
+		SubmittedAt:      tx.SubmittedAt,
+		ReviewNotes:      tx.ReviewNotes,
+		ERPNextDocType:   tx.ERPNextDocType,
+		ERPNextDocName:   tx.ERPNextDocName,
+		QuotaUsed:        tx.QuotaUsed,
+		CreatedAt:        tx.CreatedAt,
+		UpdatedAt:        tx.UpdatedAt,
+	}
+	return dto
+}
+
+// TransactionDTOsFromTransactions converts a slice of Transaction models to TransactionDTOs
+func TransactionDTOsFromTransactions(transactions []Transaction, userNames map[string]string) []TransactionDTO {
+	dtos := make([]TransactionDTO, len(transactions))
+	for i, tx := range transactions {
+		dtos[i] = TransactionDTOFromTransaction(tx, userNames)
+	}
+	return dtos
+}

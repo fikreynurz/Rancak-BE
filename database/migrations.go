@@ -6,6 +6,29 @@ import (
 	"gorm.io/gorm"
 )
 
+// RunAllMigrations runs all migrations in the correct order
+func RunAllMigrations(db *gorm.DB) error {
+	// First run the GTIP migration
+	if err := MigrateToGTIPOnly(db); err != nil {
+		return err
+	} // Remove the is_ready column since we're now assuming clients are committed when they upload transactions
+	if err := MigrateDropIsReadyColumn(db); err != nil {
+		return err
+	}
+
+	// Create the transaction_items table
+	if err := MigrateTransactionItemsTable(db); err != nil {
+		return err
+	}
+
+	// Add quota limit column
+	if err := MigrateAddQuotaLimit(db); err != nil {
+		return err
+	}
+
+	return nil
+}
+
 // MigrateToGTIPOnly updates the database schema to support GTIP IDs
 func MigrateToGTIPOnly(db *gorm.DB) error {
 	// Check if the GTIP ID column already exists using a count-based approach

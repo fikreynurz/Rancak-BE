@@ -1,0 +1,226 @@
+package handlers
+
+import (
+	"finance-manager/models"
+	"finance-manager/services"
+	"net/http"
+	"strconv"
+
+	"github.com/gin-gonic/gin"
+)
+
+// TransactionWithNamesHandler handles transaction-related requests with full names
+type TransactionWithNamesHandler struct {
+	transactionWithNamesService *services.TransactionWithNamesService
+	transactionService          *services.TransactionService
+	quotaService                *services.QuotaService
+}
+
+// NewTransactionWithNamesHandler creates a new transaction handler with names
+func NewTransactionWithNamesHandler(
+	transactionWithNamesService *services.TransactionWithNamesService,
+	transactionService *services.TransactionService,
+	quotaService *services.QuotaService,
+) *TransactionWithNamesHandler {
+	return &TransactionWithNamesHandler{
+		transactionWithNamesService: transactionWithNamesService,
+		transactionService:          transactionService,
+		quotaService:                quotaService,
+	}
+}
+
+// GetTransactionWithNames gets a transaction by ID with full names
+func (h *TransactionWithNamesHandler) GetTransactionWithNames(c *gin.Context) {
+	idStr := c.Param("id")
+	id, err := strconv.ParseUint(idStr, 10, 64)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
+			http.StatusBadRequest,
+			"Invalid ID",
+			"ID must be a number",
+		))
+		return
+	}
+
+	// Get transaction with full names
+	transaction, err := h.transactionWithNamesService.GetTransactionWithNamesByID(uint(id))
+	if err != nil {
+		c.JSON(http.StatusNotFound, models.NewErrorResponse(
+			http.StatusNotFound,
+			"Transaction not found",
+			err.Error(),
+		))
+		return
+	}
+
+	// Check if user has access to this transaction
+	// userID := c.GetUint(models.GtipUserPkKey)
+	userRoles := c.GetStringSlice(models.GtipUserRoleKey)
+	gtipID := c.GetString(models.GtipUserIDKey)
+
+	// Check if user is owner, admin, recorder, or reviewer of this transaction
+	isOwner := transaction.GTIPID == gtipID
+	isAdmin := contains(userRoles, "FINANCIAL_ADMIN")
+	isRecorder := transaction.RecorderGTIPID == gtipID
+	isReviewer := transaction.ReviewerGTIPID == gtipID
+
+	if !isOwner && !isAdmin && !isRecorder && !isReviewer {
+		c.JSON(http.StatusForbidden, models.NewErrorResponse(
+			http.StatusForbidden,
+			"Access denied",
+			"You do not have permission to view this transaction",
+		))
+		return
+	}
+
+	c.JSON(http.StatusOK, models.NewSuccessResponse(
+		transaction,
+		"Transaction retrieved successfully",
+	))
+}
+
+// GetUserTransactionsWithNames gets transactions for the authenticated user with full names
+func (h *TransactionWithNamesHandler) GetUserTransactionsWithNames(c *gin.Context) {
+	// Parse pagination parameters
+	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
+	pageSize, _ := strconv.Atoi(c.DefaultQuery("pageSize", "10"))
+
+	// Get GTIP ID from context
+	gtipUserID := c.GetString(models.GtipUserIDKey)
+
+	// Get transactions using GTIP ID with full names
+	transactions, total, err := h.transactionWithNamesService.GetTransactionsByUserGTIPIDWithNames(gtipUserID, page, pageSize)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
+			http.StatusInternalServerError,
+			"Could not retrieve transactions",
+			err.Error(),
+		))
+		return
+	}
+
+	// Create pagination
+	pagination := models.Pagination{
+		Page:       page,
+		PageSize:   pageSize,
+		TotalRows:  int(total),
+		TotalPages: calculateTotalPages(total, pageSize),
+	}
+
+	c.JSON(http.StatusOK, models.NewSuccessResponse(
+		models.PaginatedResponse{
+			Data:       transactions,
+			Pagination: pagination,
+		},
+		"Transactions retrieved successfully",
+	))
+}
+
+// GetRecorderAssignmentsWithNames gets transactions assigned to the recorder with full names
+func (h *TransactionWithNamesHandler) GetRecorderAssignmentsWithNames(c *gin.Context) {
+	// Parse pagination parameters
+	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
+	pageSize, _ := strconv.Atoi(c.DefaultQuery("pageSize", "10"))
+
+	// Get GTIP ID from context
+	gtipID := c.GetString(models.GtipUserIDKey)
+
+	// Get assignments using GTIP ID with full names
+	transactions, total, err := h.transactionWithNamesService.GetRecorderAssignmentsByGTIPIDWithNames(gtipID, page, pageSize)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
+			http.StatusInternalServerError,
+			"Could not retrieve assignments",
+			err.Error(),
+		))
+		return
+	}
+
+	// Create pagination
+	pagination := models.Pagination{
+		Page:       page,
+		PageSize:   pageSize,
+		TotalRows:  int(total),
+		TotalPages: calculateTotalPages(total, pageSize),
+	}
+
+	c.JSON(http.StatusOK, models.NewSuccessResponse(
+		models.PaginatedResponse{
+			Data:       transactions,
+			Pagination: pagination,
+		},
+		"Recorder assignments retrieved successfully",
+	))
+}
+
+// GetReviewerAssignmentsWithNames gets transactions assigned to the reviewer with full names
+func (h *TransactionWithNamesHandler) GetReviewerAssignmentsWithNames(c *gin.Context) {
+	// Parse pagination parameters
+	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
+	pageSize, _ := strconv.Atoi(c.DefaultQuery("pageSize", "10"))
+
+	// Get GTIP ID from context
+	gtipID := c.GetString(models.GtipUserIDKey)
+
+	// Get assignments using GTIP ID with full names
+	transactions, total, err := h.transactionWithNamesService.GetReviewerAssignmentsByGTIPIDWithNames(gtipID, page, pageSize)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
+			http.StatusInternalServerError,
+			"Could not retrieve assignments",
+			err.Error(),
+		))
+		return
+	}
+
+	// Create pagination
+	pagination := models.Pagination{
+		Page:       page,
+		PageSize:   pageSize,
+		TotalRows:  int(total),
+		TotalPages: calculateTotalPages(total, pageSize),
+	}
+
+	c.JSON(http.StatusOK, models.NewSuccessResponse(
+		models.PaginatedResponse{
+			Data:       transactions,
+			Pagination: pagination,
+		},
+		"Reviewer assignments retrieved successfully",
+	))
+}
+
+// GetAllTransactionsWithNames gets all transactions with full names (admin only)
+func (h *TransactionWithNamesHandler) GetAllTransactionsWithNames(c *gin.Context) {
+	// Parse pagination parameters
+	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
+	pageSize, _ := strconv.Atoi(c.DefaultQuery("pageSize", "10"))
+	status := c.Query("status")
+
+	// Get transactions with full names
+	transactions, total, err := h.transactionWithNamesService.GetAllTransactionsWithNames(status, page, pageSize)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
+			http.StatusInternalServerError,
+			"Could not retrieve transactions",
+			err.Error(),
+		))
+		return
+	}
+
+	// Create pagination
+	pagination := models.Pagination{
+		Page:       page,
+		PageSize:   pageSize,
+		TotalRows:  int(total),
+		TotalPages: calculateTotalPages(total, pageSize),
+	}
+
+	c.JSON(http.StatusOK, models.NewSuccessResponse(
+		models.PaginatedResponse{
+			Data:       transactions,
+			Pagination: pagination,
+		},
+		"All transactions retrieved successfully",
+	))
+}

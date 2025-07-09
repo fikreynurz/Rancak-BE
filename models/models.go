@@ -43,6 +43,7 @@ type Quota struct {
 	UserID    uint   `gorm:"column:user_id" json:"userId"`        // Kept for backwards compatibility
 	Total     int    `json:"total"`
 	Used      int    `json:"used"`
+	Limit     int    `json:"limit"` // Maximum quota allowed for this user
 	Remaining int    `gorm:"-" json:"remaining"`
 	Packages  []QuotaPackage
 }
@@ -113,7 +114,6 @@ type Transaction struct {
 	ERPNextDocType string            `gorm:"column:erp_next_doc_type" json:"erpNextDocType"`
 	ERPNextDocName string            `gorm:"column:erp_next_doc_name" json:"erpNextDocName"`
 	QuotaUsed      int               `gorm:"column:quota_used" json:"quotaUsed"`
-	IsReady        bool              `gorm:"column:is_ready;default:false" json:"isReady"` // Indicates if transaction is ready for assignment
 }
 
 // DocumentFile represents a file attached to a transaction
