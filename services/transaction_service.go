@@ -1,7 +1,10 @@
 package services
 
 import (
+	"errors"
 	"finance-manager/models"
+	"fmt"
+	"log"
 	"time"
 
 	"gorm.io/gorm"
@@ -219,6 +222,15 @@ func (s *TransactionService) GetTransactionsByStatus(status models.TransactionSt
 	return transactions, total, err
 }
 
+// GetUserByGTIPID retrieves a user by GTIP ID
+func (s *TransactionService) GetUserByGTIPID(gtipID string) (*models.User, error) {
+	var user models.User
+	if err := s.db.Where("gt_ip_id = ?", gtipID).First(&user).Error; err != nil {
+		return nil, err
+	}
+	return &user, nil
+}
+
 // GetDocumentFileByID retrieves a document file by ID
 func (s *TransactionService) GetDocumentFileByID(fileID uint) (*models.DocumentFile, error) {
 	var file models.DocumentFile
@@ -255,6 +267,16 @@ func (s *TransactionService) UpdateDocumentFileWithProcessedData(fileID uint, pr
 			"processed_at":      now,
 			"processing_status": "completed",
 		}).Error
+}
+
+// GetDocumentFilesByTransactionID retrieves all document files for a transaction
+func (s *TransactionService) GetDocumentFilesByTransactionID(transactionID uint) ([]models.DocumentFile, error) {
+	var files []models.DocumentFile
+	result := s.db.Where("transaction_id = ?", transactionID).Find(&files)
+	if result.Error != nil {
+		return nil, result.Error
+	}
+	return files, nil
 }
 
 // GetTransactionsByUserGTIPID gets transactions by GTIP user ID with optional filters
@@ -407,263 +429,40 @@ func (s *TransactionService) ReviewTransactionWithGTIPID(txID uint, reviewerGTIP
 		"review_notes":      notes,
 	}
 
-	// If approved, submit to ERPNext
+	// If approved, get full transaction data and submit to ERPNext
 	if status == models.TransactionStatusApproved {
-		updates["status"] = models.TransactionStatusSubmitted
-		updates["submitted_at"] = now
+		// Get full transaction data including items
+		var fullTx models.Transaction
+		if err := s.db.Preload("Items").First(&fullTx, txID).Error; err != nil {
+			return err
+		}
+
+		// Submit to ERPNext
+		log.Printf("Attempting to submit transaction %d to ERPNext...", txID)
+		docType, docName, err := s.submitToERPNext(&fullTx)
+
+		// Always update ERPNext document references if available, even on partial failure
+		if docType != "" && docName != "" {
+			log.Printf("ERPNext document created with type=%s, name=%s", docType, docName)
+			updates["erp_next_doc_type"] = docType
+			updates["erp_next_doc_name"] = docName
+		}
+
+		if err != nil {
+			// Log error but continue with approval status
+			log.Printf("ERROR: Failed to submit transaction %d to ERPNext: %v", txID, err)
+			// Set as approved without changing to submitted - but preserving any ERPNext doc info
+		} else {
+			// Successfully submitted to ERPNext, update status
+			log.Printf("SUCCESS: Transaction %d submitted to ERPNext successfully", txID)
+			updates["status"] = models.TransactionStatusSubmitted
+			updates["submitted_at"] = now
+		}
 	}
 
 	return s.db.Model(&models.Transaction{}).
 		Where("id = ?", txID).
 		Updates(updates).Error
-}
-
-// GetRecorderAssignmentsByGTIPID gets transactions assigned to a recorder using GTIP ID with optional filters
-func (s *TransactionService) GetRecorderAssignmentsByGTIPID(recorderGTIPID string, page, pageSize int, status string, startDate, endDate *time.Time) ([]models.Transaction, int64, error) {
-	var transactions []models.Transaction
-	var total int64
-
-	offset := (page - 1) * pageSize
-
-	// Base query
-	query := s.db.Model(&models.Transaction{}).Where("recorder_gt_ip_id = ?", recorderGTIPID)
-
-	// Apply status filter - default to assigned or revision if not specified
-	if status != "" {
-		query = query.Where("status = ?", status)
-	} else {
-		query = query.Where("(status = ? OR status = ?)",
-			models.TransactionStatusAssigned,
-			models.TransactionStatusRevision)
-	}
-
-	// Apply date range filters if provided
-	if startDate != nil {
-		query = query.Where("document_date >= ?", startDate)
-	}
-
-	if endDate != nil {
-		query = query.Where("document_date <= ?", endDate)
-	}
-
-	// Count total
-	if err := query.Count(&total).Error; err != nil {
-		return nil, 0, err
-	}
-	// Get paginated transactions
-	err := query.
-		Preload("DocumentFiles").
-		Order("assigned_at desc").
-		Offset(offset).
-		Limit(pageSize).
-		Find(&transactions).Error
-
-	return transactions, total, err
-}
-
-// GetReviewerAssignmentsByGTIPID gets transactions assigned to a reviewer using GTIP ID with optional filters
-func (s *TransactionService) GetReviewerAssignmentsByGTIPID(reviewerGTIPID string, page, pageSize int, status string, startDate, endDate *time.Time) ([]models.Transaction, int64, error) {
-	var transactions []models.Transaction
-	var total int64
-
-	offset := (page - 1) * pageSize
-
-	// Base query
-	query := s.db.Model(&models.Transaction{}).Where("reviewer_gt_ip_id = ?", reviewerGTIPID)
-
-	// Apply status filter - default to recorded if not specified
-	if status != "" {
-		query = query.Where("status = ?", status)
-	} else {
-		query = query.Where("status = ?", models.TransactionStatusRecorded)
-	}
-
-	// Apply date range filters if provided
-	if startDate != nil {
-		query = query.Where("document_date >= ?", startDate)
-	}
-
-	if endDate != nil {
-		query = query.Where("document_date <= ?", endDate)
-	}
-
-	// Count total
-	if err := query.Count(&total).Error; err != nil {
-		return nil, 0, err
-	}
-	// Get paginated transactions
-	err := query.
-		Preload("DocumentFiles").
-		Order("recorded_at desc").
-		Offset(offset).
-		Limit(pageSize).
-		Find(&transactions).Error
-
-	return transactions, total, err
-}
-
-// GetTransactionDTOByID retrieves a transaction by ID and includes user full names
-func (s *TransactionService) GetTransactionDTOByID(id uint) (*models.TransactionDTO, error) {
-	// Get the transaction
-	tx, err := s.GetTransactionByID(id)
-	if err != nil {
-		return nil, err
-	}
-
-	// Collect all GTIP IDs
-	gtipIDs := []string{tx.GTIPID}
-	if tx.RecorderGTIPID != "" {
-		gtipIDs = append(gtipIDs, tx.RecorderGTIPID)
-	}
-	if tx.ReviewerGTIPID != "" {
-		gtipIDs = append(gtipIDs, tx.ReviewerGTIPID)
-	}
-
-	// Add uploader GTIPIDs from document files
-	for _, file := range tx.DocumentFiles {
-		if file.UploadedByGTIPID != "" {
-			gtipIDs = append(gtipIDs, file.UploadedByGTIPID)
-		}
-	}
-
-	// Get user names
-	userNames, err := s.userInfoService.GetUserMapByGTIPIDs(gtipIDs)
-	if err != nil {
-		return nil, err
-	}
-
-	// Convert to DTO with document files
-	dto := models.TransactionDTOFromTransaction(*tx, userNames)
-
-	return &dto, nil
-}
-
-// GetTransactionsDTOByUserGTIPID gets transactions for a user including user full names with optional filters
-func (s *TransactionService) GetTransactionsDTOByUserGTIPID(gtipID string, page, pageSize int, status string, startDate, endDate *time.Time) ([]models.TransactionDTO, int64, error) {
-	// Get transactions with filters
-	txs, total, err := s.GetTransactionsByUserGTIPID(gtipID, page, pageSize, status, startDate, endDate)
-	if err != nil {
-		return nil, 0, err
-	}
-
-	// Collect all GTIP IDs
-	gtipIDSet := make(map[string]bool)
-	for _, tx := range txs {
-		gtipIDSet[tx.GTIPID] = true
-		if tx.RecorderGTIPID != "" {
-			gtipIDSet[tx.RecorderGTIPID] = true
-		}
-		if tx.ReviewerGTIPID != "" {
-			gtipIDSet[tx.ReviewerGTIPID] = true
-		}
-
-		// Add uploader GTIPIDs from document files
-		for _, file := range tx.DocumentFiles {
-			if file.UploadedByGTIPID != "" {
-				gtipIDSet[file.UploadedByGTIPID] = true
-			}
-		}
-	}
-
-	// Convert set to slice
-	var gtipIDs []string
-	for id := range gtipIDSet {
-		gtipIDs = append(gtipIDs, id)
-	}
-
-	// Get user names
-	userNames, err := s.userInfoService.GetUserMapByGTIPIDs(gtipIDs)
-	if err != nil {
-		return nil, 0, err
-	}
-
-	// Convert to DTOs
-	txDTOs := models.TransactionDTOsFromTransactions(txs, userNames)
-	return txDTOs, total, nil
-}
-
-// GetRecorderAssignmentsDTOByGTIPID gets transactions assigned to a recorder with user names and optional filters
-func (s *TransactionService) GetRecorderAssignmentsDTOByGTIPID(recorderGTIPID string, page, pageSize int, status string, startDate, endDate *time.Time) ([]models.TransactionDTO, int64, error) {
-	// Get assignments with filters
-	txs, total, err := s.GetRecorderAssignmentsByGTIPID(recorderGTIPID, page, pageSize, status, startDate, endDate)
-	if err != nil {
-		return nil, 0, err
-	}
-
-	// Collect all GTIP IDs
-	gtipIDSet := make(map[string]bool)
-	for _, tx := range txs {
-		gtipIDSet[tx.GTIPID] = true
-		gtipIDSet[tx.RecorderGTIPID] = true
-		if tx.ReviewerGTIPID != "" {
-			gtipIDSet[tx.ReviewerGTIPID] = true
-		}
-
-		// Add uploader GTIPIDs from document files
-		for _, file := range tx.DocumentFiles {
-			if file.UploadedByGTIPID != "" {
-				gtipIDSet[file.UploadedByGTIPID] = true
-			}
-		}
-	}
-
-	// Convert set to slice
-	var gtipIDs []string
-	for id := range gtipIDSet {
-		gtipIDs = append(gtipIDs, id)
-	}
-
-	// Get user names
-	userNames, err := s.userInfoService.GetUserMapByGTIPIDs(gtipIDs)
-	if err != nil {
-		return nil, 0, err
-	}
-
-	// Convert to DTOs
-	txDTOs := models.TransactionDTOsFromTransactions(txs, userNames)
-	return txDTOs, total, nil
-}
-
-// GetReviewerAssignmentsDTOByGTIPID gets transactions assigned to a reviewer with user names and optional filters
-func (s *TransactionService) GetReviewerAssignmentsDTOByGTIPID(reviewerGTIPID string, page, pageSize int, status string, startDate, endDate *time.Time) ([]models.TransactionDTO, int64, error) {
-	// Get assignments with filters
-	txs, total, err := s.GetReviewerAssignmentsByGTIPID(reviewerGTIPID, page, pageSize, status, startDate, endDate)
-	if err != nil {
-		return nil, 0, err
-	}
-
-	// Collect all GTIP IDs
-	gtipIDSet := make(map[string]bool)
-	for _, tx := range txs {
-		gtipIDSet[tx.GTIPID] = true
-		if tx.RecorderGTIPID != "" {
-			gtipIDSet[tx.RecorderGTIPID] = true
-		}
-		gtipIDSet[tx.ReviewerGTIPID] = true
-
-		// Add uploader GTIPIDs from document files
-		for _, file := range tx.DocumentFiles {
-			if file.UploadedByGTIPID != "" {
-				gtipIDSet[file.UploadedByGTIPID] = true
-			}
-		}
-	}
-
-	// Convert set to slice
-	var gtipIDs []string
-	for id := range gtipIDSet {
-		gtipIDs = append(gtipIDs, id)
-	}
-
-	// Get user names
-	userNames, err := s.userInfoService.GetUserMapByGTIPIDs(gtipIDs)
-	if err != nil {
-		return nil, 0, err
-	}
-
-	// Convert to DTOs
-	txDTOs := models.TransactionDTOsFromTransactions(txs, userNames)
-	return txDTOs, total, nil
 }
 
 // GetAllTransactionsDTOs gets all transactions with user names and optional filters
@@ -708,4 +507,410 @@ func (s *TransactionService) GetAllTransactionsDTOs(status string, page, pageSiz
 	// Convert to DTOs
 	txDTOs := models.TransactionDTOsFromTransactions(txs, userNames)
 	return txDTOs, total, nil
+}
+
+// GetTransactionDTOByID retrieves a transaction by ID and converts it to a DTO with user names
+func (s *TransactionService) GetTransactionDTOByID(id uint) (*models.TransactionDTO, error) {
+	transaction, err := s.GetTransactionByID(id)
+	if err != nil {
+		return nil, err
+	}
+
+	// Get user names for all parties involved in the transaction
+	gtipIDs := []string{transaction.GTIPID}
+	if transaction.RecorderGTIPID != "" {
+		gtipIDs = append(gtipIDs, transaction.RecorderGTIPID)
+	}
+	if transaction.ReviewerGTIPID != "" {
+		gtipIDs = append(gtipIDs, transaction.ReviewerGTIPID)
+	}
+
+	// Get user names
+	userNames, err := s.userInfoService.GetUserNamesMap(gtipIDs)
+	if err != nil {
+		// Log the error but continue with empty names
+		log.Printf("Error getting user names: %v", err)
+		userNames = make(map[string]string)
+	}
+
+	dto := models.TransactionDTOFromTransaction(*transaction, userNames)
+	return &dto, nil
+}
+
+// GetTransactionsDTOByUserGTIPID retrieves transactions for a user by GTIP ID with filtering and converts to DTOs
+func (s *TransactionService) GetTransactionsDTOByUserGTIPID(gtipID string, page, pageSize int, status string, startDate, endDate *time.Time) ([]models.TransactionDTO, int64, error) {
+	var transactions []models.Transaction
+	var total int64
+
+	offset := (page - 1) * pageSize
+	query := s.db.Model(&models.Transaction{}).Where("gt_ip_id = ?", gtipID)
+
+	// Apply status filter if provided
+	if status != "" {
+		query = query.Where("status = ?", status)
+	}
+
+	// Apply date range filters if provided
+	if startDate != nil {
+		query = query.Where("document_date >= ?", startDate)
+	}
+
+	if endDate != nil {
+		query = query.Where("document_date <= ?", endDate)
+	}
+
+	// Count total
+	if err := query.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+
+	// Get paginated transactions
+	err := query.
+		Preload("DocumentFiles").
+		Preload("Items").
+		Order("created_at desc").
+		Offset(offset).
+		Limit(pageSize).
+		Find(&transactions).Error
+	if err != nil {
+		return nil, 0, err
+	}
+
+	// Get user names for all parties involved in the transactions
+	var gtipIDs []string
+	for _, tx := range transactions {
+		gtipIDs = append(gtipIDs, tx.GTIPID)
+		if tx.RecorderGTIPID != "" {
+			gtipIDs = append(gtipIDs, tx.RecorderGTIPID)
+		}
+		if tx.ReviewerGTIPID != "" {
+			gtipIDs = append(gtipIDs, tx.ReviewerGTIPID)
+		}
+	}
+
+	// Get user names
+	userNames, err := s.userInfoService.GetUserNamesMap(gtipIDs)
+	if err != nil {
+		// Log the error but continue with empty names
+		log.Printf("Error getting user names: %v", err)
+		userNames = make(map[string]string)
+	}
+
+	dtos := models.TransactionDTOsFromTransactions(transactions, userNames)
+	return dtos, total, nil
+}
+
+// GetRecorderAssignmentsByGTIPID gets transactions assigned to a recorder by GTIP ID
+func (s *TransactionService) GetRecorderAssignmentsByGTIPID(recorderGTIPID string, page, pageSize int, status string, startDate, endDate *time.Time) ([]models.Transaction, int64, error) {
+	var transactions []models.Transaction
+	var total int64
+
+	offset := (page - 1) * pageSize
+	query := s.db.Model(&models.Transaction{}).Where("recorder_gt_ip_id = ?", recorderGTIPID)
+
+	// Only show assigned and revision status transactions
+	if status != "" {
+		// If status filter is provided, use it (but verify it's valid)
+		query = query.Where("status = ?", status)
+	} else {
+		// Otherwise show only assigned and revision
+		query = query.Where("status IN ?", []models.TransactionStatus{models.TransactionStatusAssigned, models.TransactionStatusRevision})
+	}
+
+	// Apply date range filters if provided
+	if startDate != nil {
+		query = query.Where("document_date >= ?", startDate)
+	}
+
+	if endDate != nil {
+		query = query.Where("document_date <= ?", endDate)
+	}
+
+	// Count total
+	if err := query.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+
+	// Get paginated transactions
+	err := query.
+		Preload("DocumentFiles").
+		Preload("Items").
+		Order("created_at desc").
+		Offset(offset).
+		Limit(pageSize).
+		Find(&transactions).Error
+
+	return transactions, total, err
+}
+
+// GetRecorderAssignmentsDTOByGTIPID gets transactions assigned to a recorder by GTIP ID with user names
+func (s *TransactionService) GetRecorderAssignmentsDTOByGTIPID(recorderGTIPID string, page, pageSize int, status string, startDate, endDate *time.Time) ([]models.TransactionDTO, int64, error) {
+	transactions, total, err := s.GetRecorderAssignmentsByGTIPID(recorderGTIPID, page, pageSize, status, startDate, endDate)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	// Get user names for all parties involved in the transactions
+	var gtipIDs []string
+	for _, tx := range transactions {
+		gtipIDs = append(gtipIDs, tx.GTIPID)
+		if tx.RecorderGTIPID != "" {
+			gtipIDs = append(gtipIDs, tx.RecorderGTIPID)
+		}
+		if tx.ReviewerGTIPID != "" {
+			gtipIDs = append(gtipIDs, tx.ReviewerGTIPID)
+		}
+	}
+
+	// Get user names
+	userNames, err := s.userInfoService.GetUserNamesMap(gtipIDs)
+	if err != nil {
+		// Log the error but continue with empty names
+		log.Printf("Error getting user names: %v", err)
+		userNames = make(map[string]string)
+	}
+
+	dtos := models.TransactionDTOsFromTransactions(transactions, userNames)
+	return dtos, total, nil
+}
+
+// GetReviewerAssignmentsByGTIPID gets transactions assigned to a reviewer by GTIP ID
+func (s *TransactionService) GetReviewerAssignmentsByGTIPID(reviewerGTIPID string, page, pageSize int, status string, startDate, endDate *time.Time) ([]models.Transaction, int64, error) {
+	var transactions []models.Transaction
+	var total int64
+
+	offset := (page - 1) * pageSize
+	query := s.db.Model(&models.Transaction{}).Where("reviewer_gt_ip_id = ?", reviewerGTIPID)
+
+	// Only show assigned and revision status transactions
+	if status != "" {
+		// If status filter is provided, use it (but verify it's valid)
+		query = query.Where("status = ?", status)
+	} else {
+		// Otherwise show only assigned and revision
+		query = query.Where("status IN ?", []models.TransactionStatus{models.TransactionStatusAssigned, models.TransactionStatusRevision})
+	}
+
+	// Apply date range filters if provided
+	if startDate != nil {
+		query = query.Where("document_date >= ?", startDate)
+	}
+
+	if endDate != nil {
+		query = query.Where("document_date <= ?", endDate)
+	}
+
+	// Count total
+	if err := query.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+
+	// Get paginated transactions
+	err := query.
+		Preload("DocumentFiles").
+		Preload("Items").
+		Order("created_at desc").
+		Offset(offset).
+		Limit(pageSize).
+		Find(&transactions).Error
+
+	return transactions, total, err
+}
+
+// GetReviewerAssignmentsDTOByGTIPID gets transactions assigned to a reviewer by GTIP ID with user names
+func (s *TransactionService) GetReviewerAssignmentsDTOByGTIPID(reviewerGTIPID string, page, pageSize int, status string, startDate, endDate *time.Time) ([]models.TransactionDTO, int64, error) {
+	transactions, total, err := s.GetReviewerAssignmentsByGTIPID(reviewerGTIPID, page, pageSize, status, startDate, endDate)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	// Get user names for all parties involved in the transactions
+	var gtipIDs []string
+	for _, tx := range transactions {
+		gtipIDs = append(gtipIDs, tx.GTIPID)
+		if tx.RecorderGTIPID != "" {
+			gtipIDs = append(gtipIDs, tx.RecorderGTIPID)
+		}
+		if tx.ReviewerGTIPID != "" {
+			gtipIDs = append(gtipIDs, tx.ReviewerGTIPID)
+		}
+	}
+
+	// Get user names
+	userNames, err := s.userInfoService.GetUserNamesMap(gtipIDs)
+	if err != nil {
+		// Log the error but continue with empty names
+		log.Printf("Error getting user names: %v", err)
+		userNames = make(map[string]string)
+	}
+
+	dtos := models.TransactionDTOsFromTransactions(transactions, userNames)
+	return dtos, total, nil
+}
+
+// submitToERPNext submits transaction data to ERPNext
+func (s *TransactionService) submitToERPNext(tx *models.Transaction) (string, string, error) {
+	// Validasi transaksi sebelum submit
+	if len(tx.Items) == 0 {
+		return "", "", errors.New("cannot submit transaction without items")
+	}
+
+	// Konversi transaksi ke format yang dibutuhkan ERPNext
+	docType := getERPNextDocType(tx.Type)
+
+	// Base fields for all document types
+	erpData := map[string]interface{}{
+		"doctype":      docType,
+		"title":        fmt.Sprintf("Transaction #%d", tx.ID),
+		"posting_date": tx.DocumentDate.Format("2006-01-02"),
+		"items":        s.convertItemsToERPNextFormat(tx.Items),
+		"company":      "PT. GTI",
+	}
+
+	// Calculate total amount
+	var totalAmount float64
+	for _, item := range tx.Items {
+		totalAmount += item.Total
+	}
+
+	// Tambahkan data spesifik berdasarkan tipe transaksi
+	switch tx.Type {
+	case models.TransactionTypeSales:
+		erpData["customer"] = "PT. Perangkat Lunak Nusantara"                   // Menggunakan customer yang sudah dikonfigurasi
+		erpData["due_date"] = time.Now().AddDate(0, 0, 30).Format("2006-01-02") // 30 hari dari sekarang
+		erpData["debit_to"] = "Debtors - GTI"                                   // Updated CoA account name
+		erpData["is_pos"] = 0
+		erpData["update_stock"] = 1 // Update inventory
+		erpData["total"] = totalAmount
+
+	case models.TransactionTypePurchase:
+		erpData["supplier"] = "Toko Roni"                                       // Menggunakan supplier yang sudah dikonfigurasi
+		erpData["due_date"] = time.Now().AddDate(0, 0, 30).Format("2006-01-02") // 30 hari dari sekarang
+		erpData["credit_to"] = "Creditors - GTI"                                // Updated CoA account name
+		erpData["update_stock"] = 1                                             // Update inventory
+		erpData["total"] = totalAmount
+		// For purchase invoice, we might need to specify the stock account
+		erpData["stock_received_but_not_billed"] = "Stock Received But Not Billed - GTI" // Added standard account
+
+	case models.TransactionTypePayment:
+		erpData["payment_type"] = "Receive"                // atau "Pay" tergantung konteks
+		erpData["party_type"] = "Customer"                 // atau "Supplier" tergantung konteks
+		erpData["party"] = "PT. Perangkat Lunak Nusantara" // Sesuaikan
+		erpData["paid_amount"] = totalAmount
+		erpData["received_amount"] = totalAmount
+
+	case models.TransactionTypeExpense:
+		erpData["approval_status"] = "Approved"
+		erpData["total_claimed_amount"] = totalAmount
+	}
+
+	// Log data yang akan dikirim ke ERPNext untuk debugging
+	log.Printf("Sending document to ERPNext (type: %s): %+v", docType, erpData)
+
+	// For better debugging, log specific account information
+	log.Printf("Using accounts: company=%s", erpData["company"])
+	if tx.Type == models.TransactionTypeSales {
+		log.Printf("Sales transaction: customer=%s, debit_to=%s",
+			erpData["customer"], erpData["debit_to"])
+	} else if tx.Type == models.TransactionTypePurchase {
+		log.Printf("Purchase transaction: supplier=%s, credit_to=%s",
+			erpData["supplier"], erpData["credit_to"])
+		if stockAccount, ok := erpData["stock_received_but_not_billed"].(string); ok {
+			log.Printf("Stock account: %s", stockAccount)
+		}
+	}
+
+	// Log item accounts
+	if items, ok := erpData["items"].([]map[string]interface{}); ok && len(items) > 0 {
+		log.Printf("First item uses income_account=%s, expense_account=%s",
+			items[0]["income_account"], items[0]["expense_account"])
+	}
+
+	// Kirim ke ERPNext menggunakan ERPNextService
+	log.Printf("Creating %s document in ERPNext for transaction ID %d", docType, tx.ID)
+	docName, err := s.erpNextService.CreateDocument(docType, erpData)
+	if err != nil {
+		log.Printf("Failed to create document in ERPNext: %v", err)
+		return "", "", fmt.Errorf("failed to create document in ERPNext: %w", err)
+	}
+	log.Printf("Successfully created %s document in ERPNext with name: %s", docType, docName)
+
+	// Submit dokumen di ERPNext
+	log.Printf("Submitting document %s: %s to ERPNext", docType, docName)
+	if err := s.erpNextService.SubmitDocument(docType, docName); err != nil {
+		log.Printf("Document created but failed to submit: %v", err)
+
+		// Attempt to get more information about the document
+		log.Printf("Trying to get more information about why submission failed...")
+
+		// Here we could add more detailed error diagnostics if needed
+
+		return docType, docName, fmt.Errorf("document created but failed to submit: %w", err)
+	}
+
+	log.Printf("Successfully submitted transaction %d to ERPNext as %s: %s", tx.ID, docType, docName)
+	return docType, docName, nil
+}
+
+// getERPNextDocType menentukan jenis dokumen ERPNext berdasarkan tipe transaksi
+func getERPNextDocType(txType models.TransactionType) string {
+	switch txType {
+	case models.TransactionTypePurchase:
+		return "Purchase Invoice"
+	case models.TransactionTypeSales:
+		return "Sales Invoice"
+	case models.TransactionTypePayment:
+		return "Payment Entry"
+	case models.TransactionTypeExpense:
+		return "Expense Claim"
+	case models.TransactionTypeInventory:
+		return "Stock Entry"
+	default:
+		return "Journal Entry"
+	}
+}
+
+// getDefaultIfEmpty returns default value if str is empty
+func getDefaultIfEmpty(str string, defaultVal string) string {
+	if str == "" {
+		return defaultVal
+	}
+	return str
+}
+
+// convertItemsToERPNextFormat mengkonversi item transaksi ke format ERPNext
+func (s *TransactionService) convertItemsToERPNextFormat(items []models.TransactionItem) []map[string]interface{} {
+	result := make([]map[string]interface{}, len(items))
+
+	for i, item := range items {
+		// Jika item code kosong, gunakan default
+		itemCode := item.ItemCode
+		if itemCode == "" {
+			itemCode = "DEFAULT-ITEM-001"
+		}
+
+		// Get UOM (Unit of Measure)
+		uom := getDefaultIfEmpty(item.Unit, "Nos") // Default UOM jika kosong
+
+		result[i] = map[string]interface{}{
+			"item_code":         itemCode,
+			"item_name":         item.Name,
+			"description":       item.Description,
+			"qty":               item.Quantity,
+			"rate":              item.Price,
+			"uom":               uom,
+			"stock_uom":         uom, // Sama dengan UOM untuk kasus sederhana
+			"conversion_factor": 1.0, // Default conversion factor
+			"discount_amount":   item.Discount,
+			"amount":            item.Total,
+			"income_account":    "Sales - GTI",              // Updated to match CoA in ERPNext
+			"expense_account":   "Cost of Goods Sold - GTI", // Updated to match CoA in ERPNext
+		}
+
+		// Add stock received but not billed account for purchase items
+		// Will be ignored by ERPNext for sales items
+		result[i]["stock_received_but_not_billed"] = "Stock Received But Not Billed - GTI"
+	}
+
+	return result
 }

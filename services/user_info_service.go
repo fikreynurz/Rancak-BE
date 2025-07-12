@@ -57,3 +57,10 @@ func (s *UserInfoService) GetUserMapByGTIPIDs(gtipIDs []string) (map[string]stri
 
 	return userMap, nil
 }
+
+// GetUserNamesMap is an alias for GetUserMapByGTIPIDs
+// It retrieves multiple users' full names by their GTIP IDs
+// Returns a map of GTIP ID -> Full Name
+func (s *UserInfoService) GetUserNamesMap(gtipIDs []string) (map[string]string, error) {
+	return s.GetUserMapByGTIPIDs(gtipIDs)
+}

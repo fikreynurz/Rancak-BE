@@ -325,3 +325,159 @@ func (h *FileHandler) ProcessDocument(c *gin.Context) {
 		"File queued for manual processing",
 	))
 }
+
+// ListTransactionFiles lists all document files for a transaction
+func (h *FileHandler) ListTransactionFiles(c *gin.Context) {
+	// Parse transaction ID
+	transactionIDStr := c.Param("id")
+	transactionID, err := strconv.ParseUint(transactionIDStr, 10, 64)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
+			http.StatusBadRequest,
+			"Invalid transaction ID",
+			"Transaction ID must be a number",
+		))
+		return
+	}
+
+	// Get user IDs from context
+	userID := c.GetUint(models.GtipUserPkKey)
+	gtipUserID := c.GetString(models.GtipUserIDKey)
+	userRoles := c.GetStringSlice(models.GtipUserRoleKey)
+
+	// Get transaction to check if user has access
+	transaction, err := h.transactionService.GetTransactionByID(uint(transactionID))
+	if err != nil {
+		c.JSON(http.StatusNotFound, models.NewErrorResponse(
+			http.StatusNotFound,
+			"Transaction not found",
+			err.Error(),
+		))
+		return
+	}
+
+	// Check if user has access to this transaction (owner, recorder, reviewer, or admin)
+	isOwner := transaction.UserID == userID || transaction.GTIPID == gtipUserID
+	isRecorder := transaction.RecorderID != nil && *transaction.RecorderID == userID || transaction.RecorderGTIPID == gtipUserID
+	isReviewer := transaction.ReviewerID != nil && *transaction.ReviewerID == userID || transaction.ReviewerGTIPID == gtipUserID
+	isAdmin := contains(userRoles, "CEK2_ADMI") || contains(userRoles, "CEK2_SADMI")
+
+	if !isOwner && !isRecorder && !isReviewer && !isAdmin {
+		c.JSON(http.StatusForbidden, models.NewErrorResponse(
+			http.StatusForbidden,
+			"Access denied",
+			"You do not have permission to access files for this transaction",
+		))
+		return
+	}
+
+	// Get all document files for the transaction
+	files, err := h.transactionService.GetDocumentFilesByTransactionID(uint(transactionID))
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
+			http.StatusInternalServerError,
+			"Error retrieving document files",
+			err.Error(),
+		))
+		return
+	}
+
+	// Get user names for the files
+	userNames := make(map[string]string)
+	for _, file := range files {
+		if file.UploadedByGTIPID != "" && userNames[file.UploadedByGTIPID] == "" {
+			userInfo, err := h.transactionService.GetUserByGTIPID(file.UploadedByGTIPID)
+			if err == nil && userInfo != nil {
+				userNames[file.UploadedByGTIPID] = userInfo.FullName
+			} else {
+				userNames[file.UploadedByGTIPID] = "Unknown User"
+			}
+		}
+	}
+
+	// Convert files to DTOs with user names
+	fileDTOs := models.DocumentFileDTOsFromDocumentFiles(files, userNames)
+
+	// Return the files
+	c.JSON(http.StatusOK, models.NewSuccessResponse(
+		fileDTOs,
+		"Files retrieved successfully",
+	))
+}
+
+// DownloadDocumentFile downloads a document file
+func (h *FileHandler) DownloadDocumentFile(c *gin.Context) {
+	// Parse file ID
+	fileIDStr := c.Param("id")
+	fileID, err := strconv.ParseUint(fileIDStr, 10, 64)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
+			http.StatusBadRequest,
+			"Invalid file ID",
+			"File ID must be a number",
+		))
+		return
+	}
+
+	// Get user ID for permission check
+	userID := c.GetUint(models.GtipUserPkKey)
+	gtipUserID := c.GetString(models.GtipUserIDKey)
+	userRoles := c.GetStringSlice(models.GtipUserRoleKey)
+
+	// Get the document file from database
+	docFile, err := h.transactionService.GetDocumentFileByID(uint(fileID))
+	if err != nil {
+		c.JSON(http.StatusNotFound, models.NewErrorResponse(
+			http.StatusNotFound,
+			"Document file not found",
+			err.Error(),
+		))
+		return
+	}
+
+	// Get the associated transaction to check access
+	transaction, err := h.transactionService.GetTransactionByID(docFile.TransactionID)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
+			http.StatusInternalServerError,
+			"Error retrieving transaction",
+			err.Error(),
+		))
+		return
+	}
+
+	// Check if user has access to this file (owner, recorder, reviewer, or admin)
+	isOwner := transaction.UserID == userID || transaction.GTIPID == gtipUserID
+	isRecorder := transaction.RecorderID != nil && *transaction.RecorderID == userID || transaction.RecorderGTIPID == gtipUserID
+	isReviewer := transaction.ReviewerID != nil && *transaction.ReviewerID == userID || transaction.ReviewerGTIPID == gtipUserID
+	isAdmin := contains(userRoles, "CEK2_ADMI") || contains(userRoles, "CEK2_SADMI")
+
+	if !isOwner && !isRecorder && !isReviewer && !isAdmin {
+		c.JSON(http.StatusForbidden, models.NewErrorResponse(
+			http.StatusForbidden,
+			"Access denied",
+			"You do not have permission to download this file",
+		))
+		return
+	}
+
+	// Check if file exists on disk
+	if _, err := os.Stat(docFile.FilePath); os.IsNotExist(err) {
+		c.JSON(http.StatusNotFound, models.NewErrorResponse(
+			http.StatusNotFound,
+			"File not found",
+			"The physical file could not be found on the server",
+		))
+		return
+	}
+
+	// Serve the file for download
+	c.Header("Content-Description", "File Transfer")
+	c.Header("Content-Disposition", fmt.Sprintf("attachment; filename=%s", docFile.FileName))
+	c.Header("Content-Type", docFile.FileType)
+	c.Header("Content-Transfer-Encoding", "binary")
+	c.Header("Expires", "0")
+	c.Header("Cache-Control", "must-revalidate")
+	c.Header("Pragma", "public")
+	c.File(docFile.FilePath)
+}

@@ -679,9 +679,35 @@ func (h *TransactionHandler) ReviewTransaction(c *gin.Context) {
 		return
 	}
 
+	// Get updated transaction to check if it was submitted
+	updatedTx, err := h.transactionService.GetTransactionByID(uint(id))
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
+			http.StatusInternalServerError,
+			"Could not get updated transaction status",
+			err.Error(),
+		))
+		return
+	}
+
+	message := "Transaction reviewed successfully"
+	if input.Status == models.TransactionStatusApproved {
+		if updatedTx.Status == models.TransactionStatusSubmitted {
+			message = "Transaction approved and successfully submitted to ERPNext"
+		} else if updatedTx.ERPNextDocType != "" && updatedTx.ERPNextDocName != "" {
+			message = "Transaction approved and document created in ERPNext, but document submission failed"
+		} else {
+			message = "Transaction approved, but could not be submitted to ERPNext automatically"
+		}
+	}
+
 	c.JSON(http.StatusOK, models.NewSuccessResponse(
-		nil,
-		"Transaction reviewed successfully",
+		map[string]interface{}{
+			"status":         updatedTx.Status,
+			"erpNextDocType": updatedTx.ERPNextDocType,
+			"erpNextDocName": updatedTx.ERPNextDocName,
+		},
+		message,
 	))
 }
 

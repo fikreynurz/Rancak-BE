@@ -853,9 +853,19 @@ func (h *UserHandler) RefreshToken(c *gin.Context) {
 
 	log.Printf("RefreshToken: GTIP response body: %s", string(body))
 
+	// Variabel untuk menyimpan access token
+	var accessToken string
+
 	// Forward semua cookies dari response GTIP ke client
 	for _, cookie := range resp.Cookies() {
-		log.Printf("RefreshToken: Setting cookie from GTIP: %s=%s", cookie.Name, cookie.Value)
+		log.Printf("RefreshToken: Setting cookie from GTIP: %s", cookie.Name)
+
+		// Simpan nilai access token dari cookies jika ditemukan
+		if cookie.Name == "accessToken" {
+			accessToken = cookie.Value
+			log.Printf("RefreshToken: Found accessToken in cookies (length: %d)", len(accessToken))
+		}
+
 		// Adjust cookie domain for frontend
 		if cookieDomain != "" {
 			cookie.Domain = cookieDomain
@@ -880,6 +890,22 @@ func (h *UserHandler) RefreshToken(c *gin.Context) {
 		log.Printf("RefreshToken: Successfully refreshed token")
 		result["cookies_set"] = true
 		result["timestamp"] = time.Now().Unix()
+
+		// Tambahkan access token ke response body
+		if accessToken != "" {
+			result["accessToken"] = accessToken
+			log.Printf("RefreshToken: Added accessToken to response body")
+		} else {
+			log.Printf("RefreshToken: Warning - accessToken not found in cookies")
+
+			// Jika tidak ada dalam cookies, coba cari dalam response body
+			if tokenData, ok := result["data"].(map[string]interface{}); ok {
+				if token, exists := tokenData["accessToken"].(string); exists && token != "" {
+					result["accessToken"] = token
+					log.Printf("RefreshToken: Found and added accessToken from response body")
+				}
+			}
+		}
 	}
 
 	// Forward response dari GTIP ke client dengan status code yang sama

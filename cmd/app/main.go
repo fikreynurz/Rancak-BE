@@ -49,7 +49,7 @@ func main() {
 	reportHandler := handlers.NewReportHandler(erpNextService, reportService)
 	quotaHandler := handlers.NewQuotaHandler(quotaService)
 	fileHandler := handlers.NewFileHandler(fileService, transactionService)
-	healthHandler := handlers.NewHealthHandler() // Health check handler
+	healthHandler := handlers.NewHealthHandler(erpNextService) // Health check handler with ERPNext service
 
 	// Initialize router
 	router := gin.Default()
@@ -67,6 +67,14 @@ func main() {
 		// Public routes
 		api.POST("/login", userHandler.Login)
 		api.GET("/health", middleware.APIAccessLogger("GET /api/health"), healthHandler.TestConnection)
+
+		// ERPNext health check routes
+		api.GET("/health/erpnext", middleware.APIAccessLogger("GET /api/health/erpnext"), healthHandler.TestERPNextConnection)
+		api.GET("/health/erpnext/doctypes", middleware.APIAccessLogger("GET /api/health/erpnext/doctypes"), healthHandler.TestERPNextDocTypes)
+		api.GET("/health/erpnext/docfields", middleware.APIAccessLogger("GET /api/health/erpnext/docfields"), healthHandler.TestERPNextDocumentFields)
+		api.GET("/health/erpnext/create", middleware.APIAccessLogger("GET /api/health/erpnext/create"), healthHandler.TestERPNextCreateDocument)
+		api.POST("/health/erpnext/document/submit", middleware.APIAccessLogger("POST /api/health/erpnext/document/submit"), healthHandler.TestSubmitDocument)
+		api.POST("/health/erpnext/document/workflow-submit", middleware.APIAccessLogger("POST /api/health/erpnext/document/workflow-submit"), healthHandler.TestWorkflowSubmitDocument)
 
 		// Auth routes
 		auth := api.Group("/auth")
@@ -103,7 +111,9 @@ func main() {
 
 				// File routes for transactions
 				clientTx.POST("/:id/files", fileHandler.UploadDocumentFile)
-				clientTx.GET("/files/:id", fileHandler.GetDocumentFile)
+				clientTx.GET("/:id/files", fileHandler.ListTransactionFiles) // id adalah transactions ID
+				clientTx.GET("/files/:id", fileHandler.GetDocumentFile)      // id adalah file ID
+				clientTx.GET("/files/:id/download", fileHandler.DownloadDocumentFile)
 				clientTx.DELETE("/files/:id", fileHandler.DeleteDocumentFile)
 				clientTx.POST("/files/:id/process", fileHandler.ProcessDocument)
 			}
