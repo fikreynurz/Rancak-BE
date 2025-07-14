@@ -142,12 +142,23 @@ func (s *FileService) SaveFile(file *multipart.FileHeader, transactionID uint, u
 		return nil, fmt.Errorf("storage API reported failure")
 	}
 
+	// Format the file URL correctly by replacing the placeholder or adding the base URL
+	filePath := apiResponse.Data.ImageUrl
+	if strings.HasPrefix(filePath, "{API_URL_OPEN_FILE}") {
+		// Replace placeholder with actual URL from environment
+		fileName := strings.TrimPrefix(filePath, "{API_URL_OPEN_FILE}")
+		filePath = s.apiURLOpenFile + fileName
+	} else if !strings.HasPrefix(filePath, "http://") && !strings.HasPrefix(filePath, "https://") {
+		// If it's just a relative path, add the base URL
+		filePath = s.apiURLOpenFile + "/" + filePath
+	}
+
 	// Create file record with the URL returned from the API
 	docFile := &models.DocumentFile{
 		TransactionID: transactionID,
 		FileName:      filename,
 		FileType:      file.Header.Get("Content-Type"),
-		FilePath:      apiResponse.Data.ImageUrl, // Store the URL instead of a local file path
+		FilePath:      filePath, // Store the complete URL
 		FileSize:      file.Size,
 		UploadedBy:    userID,
 	}
@@ -398,12 +409,23 @@ func (s *FileService) SaveFileWithGTIP(file *multipart.FileHeader, transactionID
 		return nil, fmt.Errorf("storage API reported failure")
 	}
 
+	// Format the file URL correctly by replacing the placeholder or adding the base URL
+	filePath := apiResponse.Data.ImageUrl
+	if strings.HasPrefix(filePath, "{API_URL_OPEN_FILE}") {
+		// Replace placeholder with actual URL from environment
+		fileName := strings.TrimPrefix(filePath, "{API_URL_OPEN_FILE}")
+		filePath = s.apiURLOpenFile + fileName
+	} else if !strings.HasPrefix(filePath, "http://") && !strings.HasPrefix(filePath, "https://") {
+		// If it's just a relative path, add the base URL
+		filePath = s.apiURLOpenFile + "/" + filePath
+	}
+
 	// Create file record with the URL returned from the API
 	docFile := &models.DocumentFile{
 		TransactionID:    transactionID,
 		FileName:         filename,
 		FileType:         file.Header.Get("Content-Type"),
-		FilePath:         apiResponse.Data.ImageUrl, // Store the URL instead of a local file path
+		FilePath:         filePath, // Store the complete URL
 		FileSize:         file.Size,
 		UploadedBy:       userID,
 		UploadedByGTIPID: gtipUserID,
