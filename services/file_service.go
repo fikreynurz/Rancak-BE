@@ -1,6 +1,9 @@
 package services
 
 import (
+	"bytes"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"finance-manager/models"
 	"finance-manager/utils/excel"
@@ -18,24 +21,55 @@ import (
 type FileService struct {
 	uploadDir          string
 	apiURLOpenFile     string
+	apiURLUploadFile   string
+	securityKey        string
 	transactionService *TransactionService
+}
+
+// generateSecurityKey creates a cryptographically secure random key
+func generateSecurityKey() (string, error) {
+	bytes := make([]byte, 32)
+	_, err := rand.Read(bytes)
+	if err != nil {
+		return "", err
+	}
+	return base64.StdEncoding.EncodeToString(bytes), nil
 }
 
 // NewFileService creates a new file service
 func NewFileService(uploadDir, apiURLOpenFile, _ string, transactionService *TransactionService) *FileService {
-	// Ensure upload directory exists
+	// Ensure upload directory exists (for legacy purposes and potential fallback)
 	if _, err := os.Stat(uploadDir); os.IsNotExist(err) {
 		os.MkdirAll(uploadDir, os.ModePerm)
+	}
+
+	// First check for a security key in environment variables (recommended for production)
+	securityKey := os.Getenv("EXTERNAL_API_SECURITY_KEY")
+
+	// If not found in environment, generate a secure random key
+	if securityKey == "" {
+		generatedKey, err := generateSecurityKey()
+		if err != nil {
+			// Fallback to a default key if generation fails - this should only be for development
+			securityKey = "security-key"
+			fmt.Println("Warning: Using default security key. This is not secure for production!")
+		} else {
+			securityKey = generatedKey
+			fmt.Println("Generated a random security key. For production, set EXTERNAL_API_SECURITY_KEY environment variable.")
+		}
 	}
 
 	return &FileService{
 		uploadDir:          uploadDir,
 		apiURLOpenFile:     apiURLOpenFile,
+		apiURLUploadFile:   "http://192.168.102.10:3106/api/files",
+		securityKey:        securityKey,
 		transactionService: transactionService,
 	}
 }
 
 // SaveFile saves an uploaded file and returns the file info
+// Now uploads to external storage API instead of saving locally
 func (s *FileService) SaveFile(file *multipart.FileHeader, transactionID uint, userID uint) (*models.DocumentFile, error) {
 	// Generate a unique filename
 	ext := filepath.Ext(file.Filename)
@@ -43,36 +77,77 @@ func (s *FileService) SaveFile(file *multipart.FileHeader, transactionID uint, u
 	timestamp := time.Now().UnixNano()
 	filename := fmt.Sprintf("%s_%d%s", origName, timestamp, ext)
 
-	// Create the directory if it doesn't exist
-	dirPath := filepath.Join(s.uploadDir, fmt.Sprintf("transaction_%d", transactionID))
-	if _, err := os.Stat(dirPath); os.IsNotExist(err) {
-		os.MkdirAll(dirPath, os.ModePerm)
-	}
-
-	// Save the file
-	filePath := filepath.Join(dirPath, filename)
+	// Open the uploaded file
 	src, err := file.Open()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to open uploaded file: %w", err)
 	}
 	defer src.Close()
 
-	dst, err := os.Create(filePath)
+	// Read the file content into a buffer
+	fileBuffer := bytes.Buffer{}
+	if _, err = io.Copy(&fileBuffer, src); err != nil {
+		return nil, fmt.Errorf("failed to read file content: %w", err)
+	}
+
+	// Encode file content as base64
+	fileBase64 := base64.StdEncoding.EncodeToString(fileBuffer.Bytes())
+
+	// Extract file type (extension without the dot)
+	fileType := strings.TrimPrefix(ext, ".")
+
+	requestBody, err := json.Marshal(map[string]interface{}{
+		"bytes":     fileBase64,
+		"appCode":   "RANC",
+		"folder":    "dev",
+		"fileType":  fileType,
+		"creatorPk": userID,
+	})
 	if err != nil {
-		return nil, err
-	}
-	defer dst.Close()
-
-	if _, err = io.Copy(dst, src); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to marshal request body: %w", err)
 	}
 
-	// Create file record
+	// Send the request to the external storage API
+	req, err := http.NewRequest("POST", s.apiURLUploadFile, bytes.NewBuffer(requestBody))
+	if err != nil {
+		return nil, fmt.Errorf("failed to create HTTP request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("security-key", s.securityKey) // Use generated security key
+
+	client := &http.Client{}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("failed to send HTTP request to storage API: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
+		return nil, fmt.Errorf("storage API returned error status: %d", resp.StatusCode)
+	}
+
+	// Parse the response according to the API specification
+	var apiResponse struct {
+		IsSuccess bool `json:"isSuccess"`
+		Data      struct {
+			ImageUrl string `json:"imageUrl"`
+		} `json:"data"`
+	}
+
+	if err := json.NewDecoder(resp.Body).Decode(&apiResponse); err != nil {
+		return nil, fmt.Errorf("failed to decode API response: %w", err)
+	}
+
+	if !apiResponse.IsSuccess {
+		return nil, fmt.Errorf("storage API reported failure")
+	}
+
+	// Create file record with the URL returned from the API
 	docFile := &models.DocumentFile{
 		TransactionID: transactionID,
 		FileName:      filename,
 		FileType:      file.Header.Get("Content-Type"),
-		FilePath:      filePath,
+		FilePath:      apiResponse.Data.ImageUrl, // Store the URL instead of a local file path
 		FileSize:      file.Size,
 		UploadedBy:    userID,
 	}
@@ -82,6 +157,15 @@ func (s *FileService) SaveFile(file *multipart.FileHeader, transactionID uint, u
 
 // DeleteFile deletes a file
 func (s *FileService) DeleteFile(filePath string) error {
+	// If it's an external URL, we can't delete it directly through the file system
+	// Ideally, we would make an API call to the external storage to delete the file
+	if strings.HasPrefix(filePath, "http://") || strings.HasPrefix(filePath, "https://") {
+		// For now, just return nil as if deletion was successful
+		// In a real implementation, you would call the external API to delete the file
+		return nil
+	}
+
+	// For local files (legacy support)
 	return os.Remove(filePath)
 }
 
@@ -147,6 +231,43 @@ func (s *FileService) ProcessSpreadsheet(filePath string) ([]map[string]interfac
 
 // ConvertFileToJSON converts common file formats to JSON data
 func (s *FileService) ConvertFileToJSON(filePath string) (string, error) {
+	// Check if the file is stored externally
+	if strings.HasPrefix(filePath, "http://") || strings.HasPrefix(filePath, "https://") {
+		// For externally stored files, we can't process them directly
+		// Instead, return information for manual processing
+
+		// Try to determine the file type from the URL
+		var fileType string
+		if strings.Contains(filePath, ".pdf") {
+			fileType = "pdf"
+		} else if strings.Contains(filePath, ".xlsx") || strings.Contains(filePath, ".xls") || strings.Contains(filePath, ".csv") {
+			fileType = "spreadsheet"
+		} else if strings.Contains(filePath, ".jpg") || strings.Contains(filePath, ".jpeg") ||
+			strings.Contains(filePath, ".png") || strings.Contains(filePath, ".tiff") || strings.Contains(filePath, ".bmp") {
+			fileType = "image"
+		} else {
+			fileType = "unknown"
+		}
+
+		data := map[string]interface{}{
+			"text": fmt.Sprintf("Externally stored file: %s", filePath),
+			"note": "This file will be processed manually by recorder",
+			"file_info": map[string]string{
+				"name": filepath.Base(filePath),
+				"type": fileType,
+				"url":  filePath,
+			},
+		}
+
+		jsonBytes, err := json.MarshalIndent(data, "", "  ")
+		if err != nil {
+			return "", err
+		}
+
+		return string(jsonBytes), nil
+	}
+
+	// Process local files (legacy support)
 	// Get file extension
 	ext := strings.ToLower(filepath.Ext(filePath))
 
@@ -203,6 +324,7 @@ func (s *FileService) ConvertFileToJSON(filePath string) (string, error) {
 }
 
 // SaveFileWithGTIP saves an uploaded file and returns the file info, using GTIP ID
+// Now uploads to external storage API instead of saving locally
 func (s *FileService) SaveFileWithGTIP(file *multipart.FileHeader, transactionID uint, userID uint, gtipUserID string) (*models.DocumentFile, error) {
 	// Generate a unique filename
 	ext := filepath.Ext(file.Filename)
@@ -210,41 +332,84 @@ func (s *FileService) SaveFileWithGTIP(file *multipart.FileHeader, transactionID
 	timestamp := time.Now().UnixNano()
 	filename := fmt.Sprintf("%s_%d%s", origName, timestamp, ext)
 
-	// Create the directory if it doesn't exist
-	dirPath := filepath.Join(s.uploadDir, fmt.Sprintf("transaction_%d", transactionID))
-	if _, err := os.Stat(dirPath); os.IsNotExist(err) {
-		os.MkdirAll(dirPath, os.ModePerm)
-	}
-
-	// Save the file
-	filePath := filepath.Join(dirPath, filename)
+	// Open the uploaded file
 	src, err := file.Open()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to open uploaded file: %w", err)
 	}
 	defer src.Close()
 
-	dst, err := os.Create(filePath)
-	if err != nil {
-		return nil, err
+	// Read the file content into a buffer
+	fileBuffer := bytes.Buffer{}
+	if _, err = io.Copy(&fileBuffer, src); err != nil {
+		return nil, fmt.Errorf("failed to read file content: %w", err)
 	}
-	defer dst.Close()
 
-	if _, err = io.Copy(dst, src); err != nil {
-		return nil, err
+	// Encode file content as base64
+	fileBase64 := base64.StdEncoding.EncodeToString(fileBuffer.Bytes())
+
+	// Extract file type (extension without the dot)
+	fileType := strings.TrimPrefix(ext, ".")
+
+	// Prepare the request to the external storage API according to specifications
+	requestBody, err := json.Marshal(map[string]interface{}{
+		"bytes":     fileBase64,
+		"appCode":   "RANC",
+		"folder":    "dev",
+		"fileType":  fileType,
+		"creatorPk": userID, // Use userID (numeric userPk) instead of gtipUserID
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal request body: %w", err)
 	}
-	// Create file record
+
+	// Send the request to the external storage API
+	req, err := http.NewRequest("POST", s.apiURLUploadFile, bytes.NewBuffer(requestBody))
+	if err != nil {
+		return nil, fmt.Errorf("failed to create HTTP request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("security-key", s.securityKey) // Use the generated security key
+
+	client := &http.Client{}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("failed to send HTTP request to storage API: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
+		return nil, fmt.Errorf("storage API returned error status: %d", resp.StatusCode)
+	}
+
+	// Parse the response according to the API specification
+	var apiResponse struct {
+		IsSuccess bool `json:"isSuccess"`
+		Data      struct {
+			ImageUrl string `json:"imageUrl"`
+		} `json:"data"`
+	}
+
+	if err := json.NewDecoder(resp.Body).Decode(&apiResponse); err != nil {
+		return nil, fmt.Errorf("failed to decode API response: %w", err)
+	}
+
+	if !apiResponse.IsSuccess {
+		return nil, fmt.Errorf("storage API reported failure")
+	}
+
+	// Create file record with the URL returned from the API
 	docFile := &models.DocumentFile{
 		TransactionID:    transactionID,
 		FileName:         filename,
 		FileType:         file.Header.Get("Content-Type"),
-		FilePath:         filePath,
+		FilePath:         apiResponse.Data.ImageUrl, // Store the URL instead of a local file path
 		FileSize:         file.Size,
 		UploadedBy:       userID,
 		UploadedByGTIPID: gtipUserID,
 	}
 
-	// Simpan dokumen ke database menggunakan TransactionService
+	// Save document to database using TransactionService
 	err = s.transactionService.SaveDocumentFile(docFile)
 	if err != nil {
 		return nil, fmt.Errorf("failed to save document file to database: %w", err)

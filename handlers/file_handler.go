@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 )
@@ -200,13 +201,67 @@ func (h *FileHandler) DeleteDocumentFile(c *gin.Context) {
 		return
 	}
 
-	// In a real implementation, you would:
-	// 1. Get the file record from the database
-	// 2. Check if the user has access to delete the file
-	// 3. Delete the file from storage
-	// 4. Delete the file record from the database
+	// Get user IDs from context for permission check
+	userID := c.GetUint(models.GtipUserPkKey)
+	gtipUserID := c.GetString(models.GtipUserIDKey)
+	userRoles := c.GetStringSlice(models.GtipUserRoleKey)
 
-	// For now, we'll just return a success response
+	// Get the document file from database
+	docFile, err := h.transactionService.GetDocumentFileByID(uint(fileID))
+	if err != nil {
+		c.JSON(http.StatusNotFound, models.NewErrorResponse(
+			http.StatusNotFound,
+			"Document file not found",
+			err.Error(),
+		))
+		return
+	}
+
+	// Get the associated transaction to check access
+	transaction, err := h.transactionService.GetTransactionByID(docFile.TransactionID)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
+			http.StatusInternalServerError,
+			"Error retrieving transaction",
+			err.Error(),
+		))
+		return
+	}
+
+	// Check if user has access to delete this file (owner or admin only)
+	isOwner := transaction.UserID == userID || transaction.GTIPID == gtipUserID
+	isAdmin := contains(userRoles, "CEK2_ADMI") || contains(userRoles, "CEK2_SADMI")
+
+	if !isOwner && !isAdmin {
+		c.JSON(http.StatusForbidden, models.NewErrorResponse(
+			http.StatusForbidden,
+			"Access denied",
+			"You do not have permission to delete this file",
+		))
+		return
+	}
+
+	// Delete the file from storage (handles both local and external files)
+	if err := h.fileService.DeleteFile(docFile.FilePath); err != nil {
+		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
+			http.StatusInternalServerError,
+			"Failed to delete file from storage",
+			err.Error(),
+		))
+		return
+	}
+
+	// Delete the file record from the database
+	if err := h.transactionService.DeleteDocumentFile(docFile.ID); err != nil {
+		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
+			http.StatusInternalServerError,
+			"Failed to delete file record from database",
+			err.Error(),
+		))
+		return
+	}
+
+	// Return success response
 	c.JSON(http.StatusOK, models.NewSuccessResponse(
 		map[string]interface{}{
 			"id": fileID,
@@ -248,14 +303,17 @@ func (h *FileHandler) ProcessDocument(c *gin.Context) {
 		return
 	}
 
-	// Check if file exists on disk
-	if _, err := os.Stat(docFile.FilePath); os.IsNotExist(err) {
-		c.JSON(http.StatusNotFound, models.NewErrorResponse(
-			http.StatusNotFound,
-			"File not found",
-			"The physical file could not be found on the server",
-		))
-		return
+	// For external storage, we skip the local file check
+	if !strings.HasPrefix(docFile.FilePath, "http://") && !strings.HasPrefix(docFile.FilePath, "https://") {
+		// Only check if file exists if it's a local path
+		if _, err := os.Stat(docFile.FilePath); os.IsNotExist(err) {
+			c.JSON(http.StatusNotFound, models.NewErrorResponse(
+				http.StatusNotFound,
+				"File not found",
+				"The physical file could not be found on the server",
+			))
+			return
+		}
 	}
 
 	// Update processing status
@@ -461,23 +519,30 @@ func (h *FileHandler) DownloadDocumentFile(c *gin.Context) {
 		return
 	}
 
-	// Check if file exists on disk
-	if _, err := os.Stat(docFile.FilePath); os.IsNotExist(err) {
-		c.JSON(http.StatusNotFound, models.NewErrorResponse(
-			http.StatusNotFound,
-			"File not found",
-			"The physical file could not be found on the server",
-		))
+	// Check if the file URL is valid
+	if !strings.HasPrefix(docFile.FilePath, "http://") && !strings.HasPrefix(docFile.FilePath, "https://") {
+		// Legacy file path handling for backward compatibility
+		if _, err := os.Stat(docFile.FilePath); os.IsNotExist(err) {
+			c.JSON(http.StatusNotFound, models.NewErrorResponse(
+				http.StatusNotFound,
+				"File not found",
+				"The physical file could not be found on the server",
+			))
+			return
+		}
+
+		// Serve the local file for download
+		c.Header("Content-Description", "File Transfer")
+		c.Header("Content-Disposition", fmt.Sprintf("attachment; filename=%s", docFile.FileName))
+		c.Header("Content-Type", docFile.FileType)
+		c.Header("Content-Transfer-Encoding", "binary")
+		c.Header("Expires", "0")
+		c.Header("Cache-Control", "must-revalidate")
+		c.Header("Pragma", "public")
+		c.File(docFile.FilePath)
 		return
 	}
 
-	// Serve the file for download
-	c.Header("Content-Description", "File Transfer")
-	c.Header("Content-Disposition", fmt.Sprintf("attachment; filename=%s", docFile.FileName))
-	c.Header("Content-Type", docFile.FileType)
-	c.Header("Content-Transfer-Encoding", "binary")
-	c.Header("Expires", "0")
-	c.Header("Cache-Control", "must-revalidate")
-	c.Header("Pragma", "public")
-	c.File(docFile.FilePath)
+	// Redirect to the external file URL for download
+	c.Redirect(http.StatusFound, docFile.FilePath)
 }

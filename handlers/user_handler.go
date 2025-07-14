@@ -104,7 +104,22 @@ func (h *UserHandler) GetProfile(c *gin.Context) {
 	}
 
 	// Mengambil data profil dari response
-	profileData := profileResult["data"]
+	profileData, ok := profileResult["data"].(map[string]interface{})
+	if !ok {
+		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
+			http.StatusInternalServerError,
+			"Failed to parse profile data",
+			"Profile data is not in the expected format",
+		))
+		return
+	}
+
+	// Get the userPk from the context set by the auth middleware
+	userPk, exists := c.Get(models.GtipUserPkKey)
+	if exists {
+		// Add userPk to the profile data
+		profileData["userPk"] = userPk
+	}
 
 	// Return data profil
 	c.JSON(http.StatusOK, models.NewSuccessResponse(
