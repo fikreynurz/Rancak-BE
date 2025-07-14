@@ -93,6 +93,18 @@ func main() {
 			userRoutes.PUT("/profile", middleware.APIAccessLogger("PUT /api/users/profile"), userHandler.UpdateProfile)
 			userRoutes.PUT("/profile-picture", middleware.APIAccessLogger("PUT /api/users/profile-picture"), userHandler.UpdateProfilePicture)
 			userRoutes.PUT("/change-password", middleware.APIAccessLogger("PUT /api/users/change-password"), userHandler.ChangePassword)
+
+			// Admin user management routes
+			adminUsers := userRoutes.Group("/admin")
+			adminUsers.Use(authCtrl.GtipRolesGuard(middleware.RoleAdmin))
+			{
+				adminUsers.GET("/clients", middleware.APIAccessLogger("GET /api/users/admin/clients"), userHandler.GetAllClients)
+				adminUsers.GET("/recorders", middleware.APIAccessLogger("GET /api/users/admin/recorders"), userHandler.GetAllRecorders)
+				adminUsers.GET("/reviewers", middleware.APIAccessLogger("GET /api/users/admin/reviewers"), userHandler.GetAllReviewers)
+				adminUsers.GET("/admins", middleware.APIAccessLogger("GET /api/users/admin/admins"), userHandler.GetAllAdmins)
+				adminUsers.GET("", middleware.APIAccessLogger("GET /api/users/admin"), userHandler.GetAllUsers)
+				adminUsers.GET("/:id", middleware.APIAccessLogger("GET /api/users/admin/:id"), userHandler.GetUserByID)
+			}
 		} // Transaction routes
 		txRoutes := protected.Group("/transactions")
 		{ // Client routes

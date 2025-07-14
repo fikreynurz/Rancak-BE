@@ -134,6 +134,27 @@ func (s *UserService) syncUserFromGTIP(userData map[string]interface{}) error {
 				newUser.TenantID = tenantId
 			}
 
+			// Tambahkan data role
+			if roles, ok := userData["roles"].([]interface{}); ok && len(roles) > 0 {
+				// Gunakan role pertama atau jika ada role spesifik (seperti "USER", "ADMIN", dll.)
+				if len(roles) > 0 {
+					if roleStr, ok := roles[0].(string); ok {
+						newUser.Role = roleStr
+					}
+				}
+
+				// Cek untuk role yang lebih spesifik yang mungkin dibutuhkan
+				for _, role := range roles {
+					if roleStr, ok := role.(string); ok {
+						// Prioritaskan role yang lebih spesifik seperti ADMIN, RECORDER, REVIEWER
+						if roleStr == "ADMIN" || roleStr == "RECORDER" || roleStr == "REVIEWER" || roleStr == "CLIENT" {
+							newUser.Role = roleStr
+							break
+						}
+					}
+				}
+			}
+
 			return s.db.Create(&newUser).Error
 		}
 		return result.Error
@@ -154,6 +175,27 @@ func (s *UserService) syncUserFromGTIP(userData map[string]interface{}) error {
 	}
 	if tenantId, ok := userData["tenantId"].(string); ok {
 		user.TenantID = tenantId
+	}
+
+	// Update data role
+	if roles, ok := userData["roles"].([]interface{}); ok && len(roles) > 0 {
+		// Default menggunakan role pertama
+		if len(roles) > 0 {
+			if roleStr, ok := roles[0].(string); ok {
+				user.Role = roleStr
+			}
+		}
+
+		// Cek untuk role yang lebih spesifik
+		for _, role := range roles {
+			if roleStr, ok := role.(string); ok {
+				// Prioritaskan role yang lebih spesifik seperti ADMIN, RECORDER, REVIEWER
+				if roleStr == "ADMIN" || roleStr == "RECORDER" || roleStr == "REVIEWER" || roleStr == "CLIENT" {
+					user.Role = roleStr
+					break
+				}
+			}
+		}
 	}
 
 	return s.db.Save(&user).Error
@@ -184,4 +226,31 @@ func (s *UserService) GetUsersByRole(role string) ([]models.User, error) {
 	var users []models.User
 	err := s.db.Where("role = ?", role).Find(&users).Error
 	return users, err
+}
+
+// GetUserWithRoles gets a single user by ID with all their roles
+func (s *UserService) GetUserWithRoles(id uint) (*models.User, error) {
+	var user models.User
+	err := s.db.First(&user, id).Error
+	return &user, err
+}
+
+// GetAllClients gets all users with CLIENT role
+func (s *UserService) GetAllClients() ([]models.User, error) {
+	return s.GetUsersByRole("CEKK_USER")
+}
+
+// GetAllRecorders gets all users with RECORDER role
+func (s *UserService) GetAllRecorders() ([]models.User, error) {
+	return s.GetUsersByRole("CEK2_RECO")
+}
+
+// GetAllReviewers gets all users with REVIEWER role
+func (s *UserService) GetAllReviewers() ([]models.User, error) {
+	return s.GetUsersByRole("CEK2_REVI")
+}
+
+// GetAllAdmins gets all users with ADMIN role
+func (s *UserService) GetAllAdmins() ([]models.User, error) {
+	return s.GetUsersByRole("CEK2_ADMI")
 }

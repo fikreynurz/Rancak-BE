@@ -36,6 +36,20 @@ func generateSecurityKey() (string, error) {
 	return base64.StdEncoding.EncodeToString(bytes), nil
 }
 
+// processFileURL processes a file URL to ensure it has the correct format
+// - Replaces {API_URL_OPEN_FILE} placeholder with the actual URL from environment
+// - Adds the base URL for relative paths
+func (s *FileService) processFileURL(fileURL string) string {
+	if strings.Contains(fileURL, "{API_URL_OPEN_FILE}") {
+		// Replace placeholder with actual URL from environment
+		return strings.ReplaceAll(fileURL, "{API_URL_OPEN_FILE}", s.apiURLOpenFile)
+	} else if !strings.HasPrefix(fileURL, "http://") && !strings.HasPrefix(fileURL, "https://") {
+		// If it's just a relative path, add the base URL
+		return s.apiURLOpenFile + "/" + fileURL
+	}
+	return fileURL
+}
+
 // NewFileService creates a new file service
 func NewFileService(uploadDir, apiURLOpenFile, _ string, transactionService *TransactionService) *FileService {
 	// Ensure upload directory exists (for legacy purposes and potential fallback)
@@ -96,10 +110,13 @@ func (s *FileService) SaveFile(file *multipart.FileHeader, transactionID uint, u
 	// Extract file type (extension without the dot)
 	fileType := strings.TrimPrefix(ext, ".")
 
+	// Use userID (userPk) as creatorPk - it should be a number, not a string
+
+	// Prepare the request to the external storage API according to specifications
 	requestBody, err := json.Marshal(map[string]interface{}{
 		"bytes":     fileBase64,
 		"appCode":   "RANC",
-		"folder":    "dev",
+		"folder":    "rancak/dev",
 		"fileType":  fileType,
 		"creatorPk": userID,
 	})
@@ -142,16 +159,8 @@ func (s *FileService) SaveFile(file *multipart.FileHeader, transactionID uint, u
 		return nil, fmt.Errorf("storage API reported failure")
 	}
 
-	// Format the file URL correctly by replacing the placeholder or adding the base URL
-	filePath := apiResponse.Data.ImageUrl
-	if strings.HasPrefix(filePath, "{API_URL_OPEN_FILE}") {
-		// Replace placeholder with actual URL from environment
-		fileName := strings.TrimPrefix(filePath, "{API_URL_OPEN_FILE}")
-		filePath = s.apiURLOpenFile + fileName
-	} else if !strings.HasPrefix(filePath, "http://") && !strings.HasPrefix(filePath, "https://") {
-		// If it's just a relative path, add the base URL
-		filePath = s.apiURLOpenFile + "/" + filePath
-	}
+	// Process the file URL to ensure it has the correct format
+	filePath := s.processFileURL(apiResponse.Data.ImageUrl)
 
 	// Create file record with the URL returned from the API
 	docFile := &models.DocumentFile{
@@ -409,16 +418,8 @@ func (s *FileService) SaveFileWithGTIP(file *multipart.FileHeader, transactionID
 		return nil, fmt.Errorf("storage API reported failure")
 	}
 
-	// Format the file URL correctly by replacing the placeholder or adding the base URL
-	filePath := apiResponse.Data.ImageUrl
-	if strings.HasPrefix(filePath, "{API_URL_OPEN_FILE}") {
-		// Replace placeholder with actual URL from environment
-		fileName := strings.TrimPrefix(filePath, "{API_URL_OPEN_FILE}")
-		filePath = s.apiURLOpenFile + fileName
-	} else if !strings.HasPrefix(filePath, "http://") && !strings.HasPrefix(filePath, "https://") {
-		// If it's just a relative path, add the base URL
-		filePath = s.apiURLOpenFile + "/" + filePath
-	}
+	// Process the file URL to ensure it has the correct format
+	filePath := s.processFileURL(apiResponse.Data.ImageUrl)
 
 	// Create file record with the URL returned from the API
 	docFile := &models.DocumentFile{

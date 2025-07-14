@@ -156,3 +156,12 @@ Authentication is handled by the GTIP Authentication system. All protected route
 - `GET /api/quota/history` - Get user's quota history
 - `POST /api/quota/admin/add` - Add quota to a user (admin only)
 - `GET /api/quota/admin/user/:id` - Get a user's quota (admin only)
+
+### User Management
+
+- `GET /api/users/admin` - Get all users (paginated, admin only)
+- `GET /api/users/admin/:id` - Get a specific user by ID (admin only)
+- `GET /api/users/admin/clients` - Get all users with CEKK_USER role (admin only)
+- `GET /api/users/admin/recorders` - Get all users with CEK2_RECO role (admin only)
+- `GET /api/users/admin/reviewers` - Get all users with CEK2_REVI role (admin only)
+- `GET /api/users/admin/admins` - Get all users with CEK2_ADMI role (admin only)

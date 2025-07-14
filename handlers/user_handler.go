@@ -10,6 +10,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -925,6 +926,165 @@ func (h *UserHandler) RefreshToken(c *gin.Context) {
 
 	// Forward response dari GTIP ke client dengan status code yang sama
 	c.JSON(resp.StatusCode, result)
+}
+
+// GetAllUsers gets all users with pagination
+func (h *UserHandler) GetAllUsers(c *gin.Context) {
+	// Get pagination parameters from query
+	page, err := strconv.Atoi(c.DefaultQuery("page", "1"))
+	if err != nil || page < 1 {
+		page = 1
+	}
+
+	pageSize, err := strconv.Atoi(c.DefaultQuery("pageSize", "10"))
+	if err != nil || pageSize < 1 {
+		pageSize = 10
+	}
+
+	// Maximum page size to prevent overloading
+	if pageSize > 100 {
+		pageSize = 100
+	}
+
+	// Get users from service
+	users, total, err := h.userService.GetAllUsers(page, pageSize)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
+			http.StatusInternalServerError,
+			"Failed to retrieve users",
+			err.Error(),
+		))
+		return
+	}
+
+	// Return users with pagination info
+	c.JSON(http.StatusOK, models.NewSuccessResponse(
+		map[string]interface{}{
+			"users":       users,
+			"total":       total,
+			"page":        page,
+			"pageSize":    pageSize,
+			"totalPages":  (total + int64(pageSize) - 1) / int64(pageSize),
+			"currentPage": page,
+		},
+		"Users retrieved successfully",
+	))
+}
+
+// GetUserByID gets a specific user by ID
+func (h *UserHandler) GetUserByID(c *gin.Context) {
+	// Get user ID from path
+	idStr := c.Param("id")
+	id, err := strconv.Atoi(idStr)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
+			http.StatusBadRequest,
+			"Invalid user ID",
+			err.Error(),
+		))
+		return
+	}
+
+	// Get user from service
+	user, err := h.userService.GetUserWithRoles(uint(id))
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
+			http.StatusInternalServerError,
+			"Failed to retrieve user",
+			err.Error(),
+		))
+		return
+	}
+
+	// Return user
+	c.JSON(http.StatusOK, models.NewSuccessResponse(
+		user,
+		"User retrieved successfully",
+	))
+}
+
+// GetAllClients gets all users with CLIENT role
+func (h *UserHandler) GetAllClients(c *gin.Context) {
+	users, err := h.userService.GetAllClients()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
+			http.StatusInternalServerError,
+			"Failed to retrieve clients",
+			err.Error(),
+		))
+		return
+	}
+
+	c.JSON(http.StatusOK, models.NewSuccessResponse(
+		map[string]interface{}{
+			"clients": users,
+			"count":   len(users),
+		},
+		"Clients retrieved successfully",
+	))
+}
+
+// GetAllRecorders gets all users with RECORDER role
+func (h *UserHandler) GetAllRecorders(c *gin.Context) {
+	users, err := h.userService.GetAllRecorders()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
+			http.StatusInternalServerError,
+			"Failed to retrieve recorders",
+			err.Error(),
+		))
+		return
+	}
+
+	c.JSON(http.StatusOK, models.NewSuccessResponse(
+		map[string]interface{}{
+			"recorders": users,
+			"count":     len(users),
+		},
+		"Recorders retrieved successfully",
+	))
+}
+
+// GetAllReviewers gets all users with REVIEWER role
+func (h *UserHandler) GetAllReviewers(c *gin.Context) {
+	users, err := h.userService.GetAllReviewers()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
+			http.StatusInternalServerError,
+			"Failed to retrieve reviewers",
+			err.Error(),
+		))
+		return
+	}
+
+	c.JSON(http.StatusOK, models.NewSuccessResponse(
+		map[string]interface{}{
+			"reviewers": users,
+			"count":     len(users),
+		},
+		"Reviewers retrieved successfully",
+	))
+}
+
+// GetAllAdmins gets all users with ADMIN role
+func (h *UserHandler) GetAllAdmins(c *gin.Context) {
+	users, err := h.userService.GetAllAdmins()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
+			http.StatusInternalServerError,
+			"Failed to retrieve admins",
+			err.Error(),
+		))
+		return
+	}
+
+	c.JSON(http.StatusOK, models.NewSuccessResponse(
+		map[string]interface{}{
+			"admins": users,
+			"count":  len(users),
+		},
+		"Admins retrieved successfully",
+	))
 }
 
 // getPageCount calculates the total number of pages
