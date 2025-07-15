@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"encoding/json"
+	"finance-manager/middleware"
 	"finance-manager/models"
 	"finance-manager/services"
 	"fmt"
@@ -169,7 +170,7 @@ func (h *FileHandler) GetDocumentFile(c *gin.Context) {
 	isOwner := transaction.UserID == userID || transaction.GTIPID == gtipUserID
 	isRecorder := transaction.RecorderID != nil && *transaction.RecorderID == userID || transaction.RecorderGTIPID == gtipUserID
 	isReviewer := transaction.ReviewerID != nil && *transaction.ReviewerID == userID || transaction.ReviewerGTIPID == gtipUserID
-	isAdmin := contains(userRoles, "CEK2_ADMI") || contains(userRoles, "CEK2_SADMI")
+	isAdmin := middleware.ContainsRole(userRoles, middleware.RoleAdmin) || middleware.ContainsRole(userRoles, middleware.RoleSuperAdmin)
 
 	if !isOwner && !isRecorder && !isReviewer && !isAdmin {
 		c.JSON(http.StatusForbidden, models.NewErrorResponse(
@@ -230,7 +231,7 @@ func (h *FileHandler) DeleteDocumentFile(c *gin.Context) {
 
 	// Check if user has access to delete this file (owner or admin only)
 	isOwner := transaction.UserID == userID || transaction.GTIPID == gtipUserID
-	isAdmin := contains(userRoles, "CEK2_ADMI") || contains(userRoles, "CEK2_SADMI")
+	isAdmin := middleware.ContainsRole(userRoles, middleware.RoleAdmin) || middleware.ContainsRole(userRoles, middleware.RoleSuperAdmin)
 
 	if !isOwner && !isAdmin {
 		c.JSON(http.StatusForbidden, models.NewErrorResponse(
@@ -418,7 +419,7 @@ func (h *FileHandler) ListTransactionFiles(c *gin.Context) {
 	isOwner := transaction.UserID == userID || transaction.GTIPID == gtipUserID
 	isRecorder := transaction.RecorderID != nil && *transaction.RecorderID == userID || transaction.RecorderGTIPID == gtipUserID
 	isReviewer := transaction.ReviewerID != nil && *transaction.ReviewerID == userID || transaction.ReviewerGTIPID == gtipUserID
-	isAdmin := contains(userRoles, "CEK2_ADMI") || contains(userRoles, "CEK2_SADMI")
+	isAdmin := middleware.ContainsRole(userRoles, middleware.RoleAdmin) || middleware.ContainsRole(userRoles, middleware.RoleSuperAdmin)
 
 	if !isOwner && !isRecorder && !isReviewer && !isAdmin {
 		c.JSON(http.StatusForbidden, models.NewErrorResponse(
@@ -508,7 +509,7 @@ func (h *FileHandler) DownloadDocumentFile(c *gin.Context) {
 	isOwner := transaction.UserID == userID || transaction.GTIPID == gtipUserID
 	isRecorder := transaction.RecorderID != nil && *transaction.RecorderID == userID || transaction.RecorderGTIPID == gtipUserID
 	isReviewer := transaction.ReviewerID != nil && *transaction.ReviewerID == userID || transaction.ReviewerGTIPID == gtipUserID
-	isAdmin := contains(userRoles, "CEK2_ADMI") || contains(userRoles, "CEK2_SADMI")
+	isAdmin := middleware.ContainsRole(userRoles, middleware.RoleAdmin) || middleware.ContainsRole(userRoles, middleware.RoleSuperAdmin)
 
 	if !isOwner && !isRecorder && !isReviewer && !isAdmin {
 		c.JSON(http.StatusForbidden, models.NewErrorResponse(

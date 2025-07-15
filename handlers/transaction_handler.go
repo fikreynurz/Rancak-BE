@@ -177,7 +177,7 @@ func (h *TransactionHandler) GetTransactionWithNames(c *gin.Context) {
 
 	// Check if user is owner, admin, recorder, or reviewer of this transaction
 	isOwner := transaction.GTIPID == gtipID
-	isAdmin := contains(userRoles, "FINANCIAL_ADMIN")
+	isAdmin := middleware.ContainsRole(userRoles, middleware.RoleAdmin) || middleware.ContainsRole(userRoles, middleware.RoleSuperAdmin)
 	isRecorder := transaction.RecorderGTIPID == gtipID
 	isReviewer := transaction.ReviewerGTIPID == gtipID
 
@@ -259,6 +259,7 @@ func (h *TransactionHandler) GetUserTransactions(c *gin.Context) {
 }
 
 // GetUserTransactionsWithNames gets transactions for the authenticated user with full names
+// If user is admin, returns all transactions; if user is client, returns only their transactions
 func (h *TransactionHandler) GetUserTransactionsWithNames(c *gin.Context) {
 	// Parse pagination parameters
 	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
@@ -273,10 +274,23 @@ func (h *TransactionHandler) GetUserTransactionsWithNames(c *gin.Context) {
 		return
 	}
 
-	// Get GTIP ID from context
-	gtipUserID := c.GetString(models.GtipUserIDKey)
-	// Get transactions using GTIP ID with full names and filters
-	transactions, total, err := h.transactionService.GetTransactionsDTOByUserGTIPID(gtipUserID, page, pageSize, status, startDate, endDate)
+	// Check if user is admin
+	userRoles := c.GetStringSlice(models.GtipUserRoleKey)
+	isAdmin := middleware.ContainsRole(userRoles, middleware.RoleAdmin) || middleware.ContainsRole(userRoles, middleware.RoleSuperAdmin)
+
+	var transactions []models.TransactionDTO
+	var total int64
+	var err error
+
+	if isAdmin {
+		// Admin can see all transactions
+		transactions, total, err = h.transactionService.GetAllTransactionsDTOs(status, page, pageSize, startDate, endDate)
+	} else {
+		// Regular users can only see their own transactions
+		gtipUserID := c.GetString(models.GtipUserIDKey)
+		transactions, total, err = h.transactionService.GetTransactionsDTOByUserGTIPID(gtipUserID, page, pageSize, status, startDate, endDate)
+	}
+
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
 			http.StatusInternalServerError,
@@ -286,9 +300,14 @@ func (h *TransactionHandler) GetUserTransactionsWithNames(c *gin.Context) {
 		return
 	}
 
+	message := "Transactions retrieved successfully"
+	if isAdmin {
+		message = "All transactions retrieved successfully"
+	}
+
 	c.JSON(http.StatusOK, models.NewSuccessPaginatedResponse(
 		transactions,
-		"Transactions retrieved successfully",
+		message,
 		page,
 		pageSize,
 		total,
@@ -320,8 +339,14 @@ func (h *TransactionHandler) GetTransactionStatus(c *gin.Context) {
 	}
 
 	// Check if user has access to this transaction
+	userRoles := c.GetStringSlice(models.GtipUserRoleKey)
 	userID := c.GetUint(models.GtipUserPkKey)
-	if transaction.UserID != userID {
+
+	// Admin can access any transaction status
+	isAdmin := middleware.ContainsRole(userRoles, middleware.RoleAdmin) || middleware.ContainsRole(userRoles, middleware.RoleSuperAdmin)
+	isOwner := transaction.UserID == userID
+
+	if !isOwner && !isAdmin {
 		c.JSON(http.StatusForbidden, models.NewErrorResponse(
 			http.StatusForbidden,
 			"Access denied",

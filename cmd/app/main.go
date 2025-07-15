@@ -107,25 +107,30 @@ func main() {
 			}
 		} // Transaction routes
 		txRoutes := protected.Group("/transactions")
-		{ // Client routes
+		{
+			// Common transaction routes accessible by all authenticated users
+			txRoutes.GET("", middleware.APIAccessLogger("GET /api/transactions"), transactionHandler.GetUserTransactionsWithNames)
+			txRoutes.GET("/:id", middleware.APIAccessLogger("GET /api/transactions/:id"), transactionHandler.GetTransactionWithNames)
+			txRoutes.GET("/status", middleware.APIAccessLogger("GET /api/transactions/status"), transactionHandler.GetTransactionStatus)
+
+			// File routes accessible by all authenticated users (with access control in handler)
+			txRoutes.GET("/:id/files", fileHandler.ListTransactionFiles) // id adalah transactions ID
+			txRoutes.GET("/files/:id", fileHandler.GetDocumentFile)      // id adalah file ID
+			txRoutes.GET("/files/:id/download", fileHandler.DownloadDocumentFile)
+
+			// Client routes
 			clientTx := txRoutes.Group("")
 			clientTx.Use(authCtrl.GtipRolesGuard(middleware.RoleClient))
 			{
 				clientTx.POST("", middleware.APIAccessLogger("POST /api/transactions"), transactionHandler.CreateTransaction)
-				clientTx.GET("", middleware.APIAccessLogger("GET /api/transactions"), transactionHandler.GetUserTransactionsWithNames)
-				clientTx.GET("/:id", middleware.APIAccessLogger("GET /api/transactions/:id"), transactionHandler.GetTransactionWithNames)
-				clientTx.GET("/status", middleware.APIAccessLogger("GET /api/transactions/status"), transactionHandler.GetTransactionStatus) // Transaction items routes below
 
-				// Transaction items routes
+				// Transaction items routes (only for clients who own the transaction)
 				clientTx.POST("/:id/items", middleware.APIAccessLogger("POST /api/transactions/:id/items"), transactionHandler.AddTransactionItems)
 				clientTx.PUT("/:id/items", middleware.APIAccessLogger("PUT /api/transactions/:id/items"), transactionHandler.UpdateTransactionItems)
 				clientTx.DELETE("/:id/items/:itemId", middleware.APIAccessLogger("DELETE /api/transactions/:id/items/:itemId"), transactionHandler.DeleteTransactionItem)
 
-				// File routes for transactions
+				// File management routes (only for clients who own the transaction)
 				clientTx.POST("/:id/files", fileHandler.UploadDocumentFile)
-				clientTx.GET("/:id/files", fileHandler.ListTransactionFiles) // id adalah transactions ID
-				clientTx.GET("/files/:id", fileHandler.GetDocumentFile)      // id adalah file ID
-				clientTx.GET("/files/:id/download", fileHandler.DownloadDocumentFile)
 				clientTx.DELETE("/files/:id", fileHandler.DeleteDocumentFile)
 				clientTx.POST("/files/:id/process", fileHandler.ProcessDocument)
 			}
