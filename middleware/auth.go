@@ -28,11 +28,11 @@ func init() {
 
 // Role constants for the application
 const (
-	RoleClient     string = "CEKK_USER"  // Client who uploads transactions
-	RoleRecorder   string = "CEK2_RECO"  // Person who records transactions
-	RoleReviewer   string = "CEK2_REVI"  // Person who reviews transactions
-	RoleAdmin      string = "CEK2_ADMI"  // Admin user
-	RoleSuperAdmin string = "CEK2_SADMI" // Super Admin
+	RoleClient     string = "CEKK_USER" // Client who uploads transactions
+	RoleRecorder   string = "CEK2_RECO" // Person who records transactions
+	RoleReviewer   string = "CEK2_REVI" // Person who reviews transactions
+	RoleAdmin      string = "CEK2_ADMI" // Admin user
+	RoleSuperAdmin string = "CEK2_SUPE" // Super Admin
 )
 
 // GtipUser represents a user from the GTIP system

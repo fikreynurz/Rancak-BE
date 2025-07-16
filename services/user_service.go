@@ -237,20 +237,20 @@ func (s *UserService) GetUserWithRoles(id uint) (*models.User, error) {
 
 // GetAllClients gets all users with CLIENT role
 func (s *UserService) GetAllClients() ([]models.User, error) {
-	return s.GetUsersByRole("CEKK_USER")
+	return s.GetUsersByRole("USER")
 }
 
 // GetAllRecorders gets all users with RECORDER role
 func (s *UserService) GetAllRecorders() ([]models.User, error) {
-	return s.GetUsersByRole("CEK2_RECO")
+	return s.GetUsersByRole("RECORDER")
 }
 
 // GetAllReviewers gets all users with REVIEWER role
 func (s *UserService) GetAllReviewers() ([]models.User, error) {
-	return s.GetUsersByRole("CEK2_REVI")
+	return s.GetUsersByRole("REVIEWER")
 }
 
 // GetAllAdmins gets all users with ADMIN role
 func (s *UserService) GetAllAdmins() ([]models.User, error) {
-	return s.GetUsersByRole("CEK2_ADMI")
+	return s.GetUsersByRole("ADMIN")
 }
