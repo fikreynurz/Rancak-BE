@@ -29,6 +29,8 @@ func main() {
 		log.Fatalf("Failed to migrate database: %v", err)
 	} // Initialize services
 	erpNextService := services.NewERPNextService(cfg)
+	erpNextProxyService := services.NewERPNextProxyService()
+	erpNextProxyHandler := handlers.NewERPNextProxyHandler(erpNextProxyService)
 	userInfoService := services.NewUserInfoService(db)
 	transactionService := services.NewTransactionService(db, erpNextService, userInfoService)
 	quotaService := services.NewQuotaService(db)
@@ -75,6 +77,11 @@ func main() {
 		api.GET("/health/erpnext/create", middleware.APIAccessLogger("GET /api/health/erpnext/create"), healthHandler.TestERPNextCreateDocument)
 		api.POST("/health/erpnext/document/submit", middleware.APIAccessLogger("POST /api/health/erpnext/document/submit"), healthHandler.TestSubmitDocument)
 		api.POST("/health/erpnext/document/workflow-submit", middleware.APIAccessLogger("POST /api/health/erpnext/document/workflow-submit"), healthHandler.TestWorkflowSubmitDocument)
+
+		// ERPNext Docs
+		api.GET("/erpnext/uom", erpNextProxyHandler.GetUOM)
+		api.GET("/erpnext/items", erpNextProxyHandler.GetItems)
+		api.GET("/erpnext/item-groups", erpNextProxyHandler.GetItemGroups)
 
 		// Auth routes
 		auth := api.Group("/auth")
