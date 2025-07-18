@@ -45,6 +45,9 @@ func main() {
 	}
 
 	// Initialize auth controller from the existing GTIP auth
+	authExchangeService := services.NewAuthExchangeService()
+	authExchangeHandler := handlers.NewAuthExchangeHandler(authExchangeService)
+	// authHandler := handlers.NewAuthHandler(services.NewAuthService())
 	authCtrl := middleware.NewAuthMiddleware(db) // Initialize handlers
 	transactionHandler := handlers.NewTransactionHandler(transactionService, quotaService)
 	userHandler := handlers.NewUserHandler(userService)
@@ -89,6 +92,7 @@ func main() {
 		auth := api.Group("/auth")
 		{
 			auth.POST("/refresh", middleware.APIAccessLogger("POST /api/auth/refresh"), userHandler.RefreshToken)
+			auth.POST("/exchange", authExchangeHandler.ExchangeToken)
 		}
 
 		// File routes (for static file serving)

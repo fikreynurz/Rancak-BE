@@ -771,12 +771,10 @@ func (h *UserHandler) ChangePassword(c *gin.Context) {
 func (h *UserHandler) RefreshToken(c *gin.Context) {
 	log.Printf("RefreshToken: Starting token refresh process")
 
-	// Struktur untuk menerima refresh token dari request body
 	var input struct {
 		RefreshToken string `json:"refreshToken" binding:"required"`
 	}
 
-	// Parse request body
 	if err := c.ShouldBindJSON(&input); err != nil {
 		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
 			http.StatusBadRequest,
@@ -788,18 +786,15 @@ func (h *UserHandler) RefreshToken(c *gin.Context) {
 
 	log.Printf("RefreshToken: Received token length: %d", len(input.RefreshToken))
 
-	// Set refresh token cookie untuk backend golang
-	expiryTime := time.Now().AddDate(0, 0, 30) // 30 hari dari sekarang
+	expiryTime := time.Now().AddDate(0, 0, 30)
 
-	// Mengambil domain cookie dari env, default ke localhost untuk development
 	cookieDomain := os.Getenv("REFRESH_TOKEN_DOMAIN")
 	if cookieDomain == "" {
-		cookieDomain = "localhost" // Default untuk development
+		cookieDomain = "localhost"
 	}
 
 	log.Printf("RefreshToken: Setting cookie for domain: %s", cookieDomain)
 
-	// Set refreshToken cookie di response
 	refreshCookie := &http.Cookie{
 		Name:     "refreshToken",
 		Value:    input.RefreshToken,
@@ -808,17 +803,15 @@ func (h *UserHandler) RefreshToken(c *gin.Context) {
 		HttpOnly: true,
 		Expires:  expiryTime,
 		SameSite: http.SameSiteNoneMode,
-		Secure:   false, // Set ke false untuk development localhost
+		Secure:   false,
 	}
 	http.SetCookie(c.Writer, refreshCookie)
 
-	// Mendapatkan URL auth dari env, default ke 192.168.102.10:3101
 	authURL := os.Getenv("GTIP_AUTH_API_URL")
 	if authURL == "" {
 		authURL = "http://192.168.102.10:3101"
 	}
 
-	// Siapkan request ke endpoint GTIP untuk mendapatkan access token
 	client := &http.Client{}
 	req, err := http.NewRequest("GET", authURL+"/api/v2.1/auth/access-token", nil)
 	if err != nil {
@@ -831,16 +824,13 @@ func (h *UserHandler) RefreshToken(c *gin.Context) {
 		return
 	}
 
-	// Tambahkan cookie refresh token ke request
 	req.AddCookie(refreshCookie)
 
-	// Set headers
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", c.Request.UserAgent())
 
 	log.Printf("RefreshToken: Making request to: %s", authURL+"/api/v2.1/auth/access-token")
 
-	// Kirim request
 	resp, err := client.Do(req)
 	if err != nil {
 		log.Printf("RefreshToken: Failed to connect to auth server: %v", err)
@@ -855,7 +845,6 @@ func (h *UserHandler) RefreshToken(c *gin.Context) {
 
 	log.Printf("RefreshToken: GTIP response status: %d", resp.StatusCode)
 
-	// Baca response body
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		log.Printf("RefreshToken: Failed to read response: %v", err)
@@ -869,31 +858,25 @@ func (h *UserHandler) RefreshToken(c *gin.Context) {
 
 	log.Printf("RefreshToken: GTIP response body: %s", string(body))
 
-	// Variabel untuk menyimpan access token
 	var accessToken string
 
-	// Forward semua cookies dari response GTIP ke client
 	for _, cookie := range resp.Cookies() {
 		log.Printf("RefreshToken: Setting cookie from GTIP: %s", cookie.Name)
 
-		// Simpan nilai access token dari cookies jika ditemukan
 		if cookie.Name == "accessToken" {
 			accessToken = cookie.Value
 			log.Printf("RefreshToken: Found accessToken in cookies (length: %d)", len(accessToken))
 		}
 
-		// Adjust cookie domain for frontend
 		if cookieDomain != "" {
 			cookie.Domain = cookieDomain
 		}
 		http.SetCookie(c.Writer, cookie)
 	}
 
-	// Parse response JSON
 	var result map[string]interface{}
 	if err := json.Unmarshal(body, &result); err != nil {
 		log.Printf("RefreshToken: Failed to parse JSON response: %v", err)
-		// Jika tidak bisa parse JSON, tetap return response sebagai string
 		c.JSON(resp.StatusCode, gin.H{
 			"message": "Response from authentication server",
 			"data":    string(body),
@@ -901,20 +884,17 @@ func (h *UserHandler) RefreshToken(c *gin.Context) {
 		return
 	}
 
-	// Jika berhasil, tambahkan info tambahan
 	if resp.StatusCode == 200 {
 		log.Printf("RefreshToken: Successfully refreshed token")
 		result["cookies_set"] = true
 		result["timestamp"] = time.Now().Unix()
 
-		// Tambahkan access token ke response body
 		if accessToken != "" {
 			result["accessToken"] = accessToken
 			log.Printf("RefreshToken: Added accessToken to response body")
 		} else {
 			log.Printf("RefreshToken: Warning - accessToken not found in cookies")
 
-			// Jika tidak ada dalam cookies, coba cari dalam response body
 			if tokenData, ok := result["data"].(map[string]interface{}); ok {
 				if token, exists := tokenData["accessToken"].(string); exists && token != "" {
 					result["accessToken"] = token
@@ -924,7 +904,6 @@ func (h *UserHandler) RefreshToken(c *gin.Context) {
 		}
 	}
 
-	// Forward response dari GTIP ke client dengan status code yang sama
 	c.JSON(resp.StatusCode, result)
 }
 

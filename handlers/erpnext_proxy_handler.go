@@ -27,7 +27,12 @@ func (h *ERPNextProxyHandler) GetUOM(c *gin.Context) {
 }
 
 func (h *ERPNextProxyHandler) GetItems(c *gin.Context) {
+	// Cek apakah frontend sudah kirim fields
 	query := c.Request.URL.RawQuery
+	if query == "" {
+		// Default query kalau tidak ada query dari frontend
+		query = `limit_start=0&limit_page_length=20&fields=["name","item_name","description","stock_uom","item_group","disabled"]`
+	}
 	data, err := h.ProxyService.ProxyRequest("/resource/Item", query)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to fetch Items from ERPNext"})
