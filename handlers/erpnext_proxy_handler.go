@@ -45,3 +45,36 @@ func (h *ERPNextProxyHandler) GetItemGroups(c *gin.Context) {
 	}
 	c.Data(http.StatusOK, "application/json", data)
 }
+
+func (h *ERPNextProxyHandler) CreateItem(c *gin.Context) {
+	var requestBody map[string]interface{}
+	if err := c.ShouldBindJSON(&requestBody); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request body"})
+		return
+	}
+
+	data, err := h.ProxyService.ProxyPostRequest("/resource/Item", requestBody)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create item in ERPNext"})
+		return
+	}
+
+	c.Data(http.StatusOK, "application/json", data)
+}
+
+func (h *ERPNextProxyHandler) GetItemByCode(c *gin.Context) {
+	itemCode := c.Param("item_code") // ambil path param <item_code>
+	if itemCode == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "item_code is required"})
+		return
+	}
+
+	// Request ke ERPNext (tanpa query string)
+	data, err := h.ProxyService.ProxyRequest("/resource/Item/"+itemCode, "")
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to fetch Item from ERPNext"})
+		return
+	}
+
+	c.Data(http.StatusOK, "application/json", data)
+}
