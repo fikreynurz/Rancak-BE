@@ -462,9 +462,20 @@ func (h *TransactionHandler) RecordTransaction(c *gin.Context) {
 	}
 
 	var input struct {
-		ERPNextDocType string                   `json:"erpNextDocType" binding:"required"`
-		ERPNextDocName string                   `json:"erpNextDocName" binding:"required"`
-		Items          []models.TransactionItem `json:"items" binding:"required"` // Item-item transaksi
+		ERPNextDocType string `json:"erpNextDocType" binding:"required"`
+		ERPNextDocName string `json:"erpNextDocName" binding:"required"`
+		Items          []struct {
+			Name        string     `json:"name"`
+			Quantity    float64    `json:"quantity"`
+			Unit        string     `json:"unit"`
+			Price       float64    `json:"price"`
+			Discount    float64    `json:"discount"`
+			Tax         float64    `json:"tax"`
+			Total       float64    `json:"total"`
+			Description string     `json:"description"`
+			ItemCode    string     `json:"itemCode"`
+			RequiredBy  *time.Time `json:"required_by"` // Tanggal required_by
+		} `json:"items" binding:"required"`
 	}
 
 	if err := c.ShouldBindJSON(&input); err != nil {
@@ -510,13 +521,34 @@ func (h *TransactionHandler) RecordTransaction(c *gin.Context) {
 		return
 	}
 
+	// Konversi input.Items ke []models.TransactionItem dengan field RequiredBy
+	var items []models.TransactionItem
+	for _, item := range input.Items {
+		var requiredBy *time.Time
+		if item.RequiredBy != nil {
+			requiredBy = item.RequiredBy
+		}
+		items = append(items, models.TransactionItem{
+			Name:        item.Name,
+			Quantity:    item.Quantity,
+			Unit:        item.Unit,
+			Price:       item.Price,
+			Discount:    item.Discount,
+			Tax:         item.Tax,
+			Total:       item.Total,
+			Description: item.Description,
+			ItemCode:    item.ItemCode,
+			RequiredBy:  requiredBy, // RequiredBy should be *time.Time
+		})
+	}
+
 	// Record transaction with items and GTIP ID
 	if err := h.transactionService.RecordTransactionWithItemsAndGTIPID(
 		uint(id),
 		gtipID,
 		input.ERPNextDocType,
 		input.ERPNextDocName,
-		input.Items,
+		items,
 	); err != nil {
 		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
 			http.StatusInternalServerError,

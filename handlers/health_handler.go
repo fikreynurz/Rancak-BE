@@ -239,7 +239,7 @@ func (h *HealthHandler) TestERPNextCreateDocument(c *gin.Context) {
 		payload = map[string]interface{}{
 			"doctype":      "Purchase Invoice",
 			"company":      "PT. GTI",
-			"supplier":     "Toko Roni",
+			"supplier":     "PT Rancak Supplier",
 			"due_date":     c.DefaultQuery("due_date", "2025-08-10"),
 			"posting_date": c.DefaultQuery("posting_date", "2025-07-11"),
 			"credit_to":    "Creditors - GTI",
@@ -265,7 +265,7 @@ func (h *HealthHandler) TestERPNextCreateDocument(c *gin.Context) {
 		payload = map[string]interface{}{
 			"doctype":      "Sales Invoice",
 			"company":      "PT. GTI",
-			"customer":     "PT. Perangkat Lunak Nusantara",
+			"customer":     "PT Rancak Customer",
 			"due_date":     c.DefaultQuery("due_date", "2025-08-10"),
 			"posting_date": c.DefaultQuery("posting_date", "2025-07-11"),
 			"debit_to":     "Debtors - GTI",

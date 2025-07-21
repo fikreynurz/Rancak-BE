@@ -688,7 +688,7 @@ func (s *TransactionService) GetReviewerAssignmentsByGTIPID(reviewerGTIPID strin
 		query = query.Where("status = ?", status)
 	} else {
 		// Otherwise show only assigned and revision
-		query = query.Where("status IN ?", []models.TransactionStatus{models.TransactionStatusAssigned, models.TransactionStatusRevision})
+		query = query.Where("status IN ?", []models.TransactionStatus{models.TransactionStatusRecorded, models.TransactionStatusRevision})
 	}
 
 	// Apply date range filters if provided
@@ -776,7 +776,7 @@ func (s *TransactionService) submitToERPNext(tx *models.Transaction) (string, st
 	// Tambahkan data spesifik berdasarkan tipe transaksi
 	switch tx.Type {
 	case models.TransactionTypeSales:
-		erpData["customer"] = "PT. Perangkat Lunak Nusantara"                   // Menggunakan customer yang sudah dikonfigurasi
+		erpData["customer"] = "PT Rancak Customer"                              // Menggunakan customer yang sudah dikonfigurasi
 		erpData["due_date"] = time.Now().AddDate(0, 0, 30).Format("2006-01-02") // 30 hari dari sekarang
 		erpData["debit_to"] = "Debtors - GTI"                                   // Updated CoA account name
 		erpData["is_pos"] = 0
@@ -784,7 +784,7 @@ func (s *TransactionService) submitToERPNext(tx *models.Transaction) (string, st
 		erpData["total"] = totalAmount
 
 	case models.TransactionTypePurchase:
-		erpData["supplier"] = "Toko Roni"                                       // Menggunakan supplier yang sudah dikonfigurasi
+		erpData["supplier"] = "PT Rancak Supplier"                              // Menggunakan supplier yang sudah dikonfigurasi
 		erpData["due_date"] = time.Now().AddDate(0, 0, 30).Format("2006-01-02") // 30 hari dari sekarang
 		erpData["credit_to"] = "Creditors - GTI"                                // Updated CoA account name
 		erpData["update_stock"] = 1                                             // Update inventory
@@ -793,9 +793,9 @@ func (s *TransactionService) submitToERPNext(tx *models.Transaction) (string, st
 		erpData["stock_received_but_not_billed"] = "Stock Received But Not Billed - GTI" // Added standard account
 
 	case models.TransactionTypePayment:
-		erpData["payment_type"] = "Receive"                // atau "Pay" tergantung konteks
-		erpData["party_type"] = "Customer"                 // atau "Supplier" tergantung konteks
-		erpData["party"] = "PT. Perangkat Lunak Nusantara" // Sesuaikan
+		erpData["payment_type"] = "Receive"     // atau "Pay" tergantung konteks
+		erpData["party_type"] = "Customer"      // atau "Supplier" tergantung konteks
+		erpData["party"] = "PT Rancak Customer" // Sesuaikan
 		erpData["paid_amount"] = totalAmount
 		erpData["received_amount"] = totalAmount
 

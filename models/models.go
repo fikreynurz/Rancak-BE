@@ -135,16 +135,17 @@ type DocumentFile struct {
 // TransactionItem represents an item in a transaction
 type TransactionItem struct {
 	Base
-	TransactionID uint    `gorm:"column:transaction_id" json:"transactionId"`
-	Name          string  `json:"name"`        // Nama barang/jasa
-	Quantity      float64 `json:"quantity"`    // Jumlah barang
-	Unit          string  `json:"unit"`        // Satuan (pcs, kg, dll)
-	Price         float64 `json:"price"`       // Harga per unit
-	Discount      float64 `json:"discount"`    // Diskon (jika ada)
-	Tax           float64 `json:"tax"`         // Pajak (jika ada)
-	Total         float64 `json:"total"`       // Total harga (setelah diskon dan pajak)
-	Description   string  `json:"description"` // Deskripsi tambahan
-	ItemCode      string  `json:"itemCode"`    // Kode barang di ERPNext (opsional)
+	TransactionID uint       `gorm:"column:transaction_id" json:"transactionId"`
+	Name          string     `json:"name"`                                  // Nama barang/jasa
+	Quantity      float64    `json:"quantity"`                              // Jumlah barang
+	Unit          string     `json:"unit"`                                  // Satuan (pcs, kg, dll)
+	Price         float64    `json:"price"`                                 // Harga per unit
+	Discount      float64    `json:"discount"`                              // Diskon (jika ada)
+	Tax           float64    `json:"tax"`                                   // Pajak (jika ada)
+	Total         float64    `json:"total"`                                 // Total harga (setelah diskon dan pajak)
+	Description   string     `json:"description"`                           // Deskripsi tambahan
+	ItemCode      string     `json:"itemCode"`                              // Kode barang di ERPNext (opsional)
+	RequiredBy    *time.Time `gorm:"column:required_by" json:"required_by"` // Tanggal item diperlukan
 }
 
 // Report represents a financial report

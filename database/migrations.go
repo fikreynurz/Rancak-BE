@@ -26,6 +26,11 @@ func RunAllMigrations(db *gorm.DB) error {
 		return err
 	}
 
+	// Add required_by column to transaction_items
+	if err := migrationAddRequiredByToTransactionItems(db); err != nil {
+		return err
+	}
+
 	return nil
 }
 
