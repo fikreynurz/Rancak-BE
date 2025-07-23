@@ -2,5 +2,5 @@
 .env
 *.ps1
 *.exe
-main.exe
+.\main.exe
 .\.env
