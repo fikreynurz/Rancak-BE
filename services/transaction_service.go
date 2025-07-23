@@ -5,6 +5,7 @@ import (
 	"finance-manager/models"
 	"fmt"
 	"log"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -755,10 +756,9 @@ func (s *TransactionService) submitToERPNext(tx *models.Transaction) (string, st
 		return "", "", errors.New("cannot submit transaction without items")
 	}
 
-	// Konversi transaksi ke format yang dibutuhkan ERPNext
 	docType := getERPNextDocType(tx.Type)
 
-	// Base fields for all document types
+	// Base ERPNext document data
 	erpData := map[string]interface{}{
 		"doctype":      docType,
 		"title":        fmt.Sprintf("Transaction #%d", tx.ID),
@@ -767,35 +767,34 @@ func (s *TransactionService) submitToERPNext(tx *models.Transaction) (string, st
 		"company":      "PT. GTI",
 	}
 
-	// Calculate total amount
+	// Total kalkulasi
 	var totalAmount float64
 	for _, item := range tx.Items {
 		totalAmount += item.Total
 	}
 
-	// Tambahkan data spesifik berdasarkan tipe transaksi
+	// Tambahkan field berdasarkan jenis transaksi
 	switch tx.Type {
 	case models.TransactionTypeSales:
-		erpData["customer"] = "PT Rancak Customer"                              // Menggunakan customer yang sudah dikonfigurasi
-		erpData["due_date"] = time.Now().AddDate(0, 0, 30).Format("2006-01-02") // 30 hari dari sekarang
-		erpData["debit_to"] = "Debtors - GTI"                                   // Updated CoA account name
+		erpData["customer"] = "PT Rancak Customer"
+		erpData["due_date"] = time.Now().AddDate(0, 0, 30).Format("2006-01-02")
+		erpData["debit_to"] = "Debtors - GTI"
 		erpData["is_pos"] = 0
-		erpData["update_stock"] = 1 // Update inventory
+		erpData["update_stock"] = 1
 		erpData["total"] = totalAmount
 
 	case models.TransactionTypePurchase:
-		erpData["supplier"] = "PT Rancak Supplier"                              // Menggunakan supplier yang sudah dikonfigurasi
-		erpData["due_date"] = time.Now().AddDate(0, 0, 30).Format("2006-01-02") // 30 hari dari sekarang
-		erpData["credit_to"] = "Creditors - GTI"                                // Updated CoA account name
-		erpData["update_stock"] = 1                                             // Update inventory
+		erpData["supplier"] = "PT Rancak Supplier"
+		erpData["due_date"] = time.Now().AddDate(0, 0, 30).Format("2006-01-02")
+		erpData["credit_to"] = "Creditors - GTI"
+		erpData["update_stock"] = 1
 		erpData["total"] = totalAmount
-		// For purchase invoice, we might need to specify the stock account
-		erpData["stock_received_but_not_billed"] = "Stock Received But Not Billed - GTI" // Added standard account
+		erpData["stock_received_but_not_billed"] = "Stock Received But Not Billed - GTI"
 
 	case models.TransactionTypePayment:
-		erpData["payment_type"] = "Receive"     // atau "Pay" tergantung konteks
-		erpData["party_type"] = "Customer"      // atau "Supplier" tergantung konteks
-		erpData["party"] = "PT Rancak Customer" // Sesuaikan
+		erpData["payment_type"] = "Receive"
+		erpData["party_type"] = "Customer"
+		erpData["party"] = "PT Rancak Customer"
 		erpData["paid_amount"] = totalAmount
 		erpData["received_amount"] = totalAmount
 
@@ -804,29 +803,31 @@ func (s *TransactionService) submitToERPNext(tx *models.Transaction) (string, st
 		erpData["total_claimed_amount"] = totalAmount
 	}
 
-	// Log data yang akan dikirim ke ERPNext untuk debugging
 	log.Printf("Sending document to ERPNext (type: %s): %+v", docType, erpData)
 
-	// For better debugging, log specific account information
-	log.Printf("Using accounts: company=%s", erpData["company"])
-	if tx.Type == models.TransactionTypeSales {
-		log.Printf("Sales transaction: customer=%s, debit_to=%s",
-			erpData["customer"], erpData["debit_to"])
-	} else if tx.Type == models.TransactionTypePurchase {
-		log.Printf("Purchase transaction: supplier=%s, credit_to=%s",
-			erpData["supplier"], erpData["credit_to"])
-		if stockAccount, ok := erpData["stock_received_but_not_billed"].(string); ok {
-			log.Printf("Stock account: %s", stockAccount)
+	// Auto-create missing items
+	if items, ok := erpData["items"].([]map[string]interface{}); ok {
+		for _, item := range items {
+			itemCode := item["item_code"].(string)
+			exists, err := s.erpNextService.ItemExists(itemCode)
+			if err != nil {
+				log.Printf("⚠️ Error checking item %s: %v", itemCode, err)
+				continue
+			}
+			if !exists {
+				if _, ok := item["warehouse"]; !ok {
+					item["warehouse"] = "Stores - GTI"
+				}
+				if err := s.erpNextService.CreateItem(item); err != nil {
+					log.Printf("❌ Failed to auto-create item %s: %v", itemCode, err)
+					return "", "", fmt.Errorf("item creation failed: %w", err)
+				}
+				log.Printf("✅ Created missing item: %s", itemCode)
+			}
 		}
 	}
 
-	// Log item accounts
-	if items, ok := erpData["items"].([]map[string]interface{}); ok && len(items) > 0 {
-		log.Printf("First item uses income_account=%s, expense_account=%s",
-			items[0]["income_account"], items[0]["expense_account"])
-	}
-
-	// Kirim ke ERPNext menggunakan ERPNextService
+	// Buat dokumen
 	log.Printf("Creating %s document in ERPNext for transaction ID %d", docType, tx.ID)
 	docName, err := s.erpNextService.CreateDocument(docType, erpData)
 	if err != nil {
@@ -835,20 +836,57 @@ func (s *TransactionService) submitToERPNext(tx *models.Transaction) (string, st
 	}
 	log.Printf("Successfully created %s document in ERPNext with name: %s", docType, docName)
 
-	// Submit dokumen di ERPNext
+	// Submit dokumen
 	log.Printf("Submitting document %s: %s to ERPNext", docType, docName)
-	if err := s.erpNextService.SubmitDocument(docType, docName); err != nil {
+	err = s.erpNextService.SubmitDocument(docType, docName)
+
+	// Fallback: jika gagal karena stok tidak cukup
+	if err != nil && strings.Contains(err.Error(), "NegativeStockError") {
+		log.Printf("⚠️ Submission failed due to negative stock. Attempting auto stock entry...")
+
+		// Ambil ulang dokumen penuh untuk mendapatkan data item dengan uom lengkap
+		fullDoc, fetchErr := s.erpNextService.GetDocument(docType, docName)
+		if fetchErr != nil {
+			log.Printf("❌ Failed to fetch document for stock auto-recovery: %v", fetchErr)
+			return docType, docName, fmt.Errorf("failed to fetch document for stock recovery: %w", fetchErr)
+		}
+
+		items, ok := fullDoc["items"].([]interface{})
+		if !ok {
+			return docType, docName, fmt.Errorf("invalid format: 'items' not found or not a slice")
+		}
+
+		for _, i := range items {
+			item, ok := i.(map[string]interface{})
+			if !ok {
+				continue
+			}
+
+			itemCode, _ := item["item_code"].(string)
+			qty, _ := item["qty"].(float64)
+			warehouse, _ := item["warehouse"].(string)
+			if warehouse == "" {
+				warehouse = "Stores - GTI" // fallback default
+			}
+
+			if stockErr := s.erpNextService.CreateStockEntry(item, qty, warehouse); stockErr != nil {
+				log.Printf("❌ Failed to auto-add stock for item %s: %v", itemCode, stockErr)
+				return docType, docName, fmt.Errorf("stock addition failed: %w", stockErr)
+			}
+		}
+
+		log.Printf("🔁 Retrying submission after stock added...")
+		if retryErr := s.erpNextService.SubmitDocument(docType, docName); retryErr != nil {
+			log.Printf("❌ Retry submit failed: %v", retryErr)
+			return docType, docName, fmt.Errorf("submit after stock entry failed: %w", retryErr)
+		}
+	} else if err != nil {
 		log.Printf("Document created but failed to submit: %v", err)
-
-		// Attempt to get more information about the document
 		log.Printf("Trying to get more information about why submission failed...")
-
-		// Here we could add more detailed error diagnostics if needed
-
 		return docType, docName, fmt.Errorf("document created but failed to submit: %w", err)
 	}
 
-	log.Printf("Successfully submitted transaction %d to ERPNext as %s: %s", tx.ID, docType, docName)
+	log.Printf("✅ Successfully submitted transaction %d to ERPNext as %s: %s", tx.ID, docType, docName)
 	return docType, docName, nil
 }
 

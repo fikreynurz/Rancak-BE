@@ -4,3 +4,4 @@
 *.exe
 .\main.exe
 .\.env
+devDB.conn.db

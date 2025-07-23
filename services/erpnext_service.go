@@ -63,7 +63,7 @@ func (s *ERPNextService) CreatePaymentEntry(payment map[string]interface{}) (str
 
 // GetGeneralLedger retrieves general ledger entries from ERPNext
 func (s *ERPNextService) GetGeneralLedger(from, to string, filters map[string]interface{}) ([]interface{}, error) {
-	endpoint := fmt.Sprintf("%s/api/method/frappe.desk.query_report.run", s.BaseURL)
+	endpoint := fmt.Sprintf("%s/method/frappe.desk.query_report.run", s.BaseURL)
 
 	// Prepare report parameters
 	reportParams := map[string]interface{}{
@@ -125,7 +125,7 @@ func (s *ERPNextService) GetGeneralLedger(from, to string, filters map[string]in
 
 // GetFinancialStatements retrieves financial statements from ERPNext
 func (s *ERPNextService) GetFinancialStatements(reportType, period, fiscalYear string) (map[string]interface{}, error) {
-	endpoint := fmt.Sprintf("%s/api/method/frappe.desk.query_report.run", s.BaseURL)
+	endpoint := fmt.Sprintf("%s/method/frappe.desk.query_report.run", s.BaseURL)
 
 	// Determine report name based on type
 	reportName := ""
@@ -202,7 +202,7 @@ func (s *ERPNextService) TestConnection() (bool, error) {
 
 	// Fallback to simple ping if credential validation fails
 	log.Printf("Falling back to simple ping test")
-	endpoint := fmt.Sprintf("%s/api/method/ping", s.BaseURL)
+	endpoint := fmt.Sprintf("%s/method/ping", s.BaseURL)
 
 	req, err := http.NewRequest("GET", endpoint, nil)
 	if err != nil {
@@ -244,7 +244,7 @@ func (s *ERPNextService) TestConnection() (bool, error) {
 // ValidateCredentials checks if the ERPNext credentials are valid
 func (s *ERPNextService) ValidateCredentials() (bool, map[string]interface{}, error) {
 	// Try to fetch user info as a simple validation
-	endpoint := fmt.Sprintf("%s/api/method/frappe.auth.get_logged_user", s.BaseURL)
+	endpoint := fmt.Sprintf("%s/method/frappe.auth.get_logged_user", s.BaseURL)
 	log.Printf("Validating ERPNext credentials with endpoint: %s", endpoint)
 
 	req, err := http.NewRequest("GET", endpoint, nil)
@@ -284,7 +284,7 @@ func (s *ERPNextService) ValidateCredentials() (bool, map[string]interface{}, er
 
 // Helper to create a document in ERPNext
 func (s *ERPNextService) createDocument(docType string, data map[string]interface{}) (string, error) {
-	endpoint := fmt.Sprintf("%s/api/resource/%s", s.BaseURL, docType)
+	endpoint := fmt.Sprintf("%s/resource/%s", s.BaseURL, docType)
 
 	log.Printf("Creating ERPNext document of type '%s' at endpoint: %s", docType, endpoint)
 
@@ -369,6 +369,127 @@ func (s *ERPNextService) CreateDocument(docType string, data map[string]interfac
 	return s.createDocument(docType, data)
 }
 
+func (s *ERPNextService) CreateStockEntry(item map[string]interface{}, qty float64, warehouse string) error {
+	uom, _ := item["uom"].(string)
+	stockUOM, _ := item["stock_uom"].(string)
+	itemCode, _ := item["item_code"].(string)
+	description, _ := item["description"].(string)
+
+	itemEntry := map[string]interface{}{
+		"item_code":                 itemCode,
+		"item_name":                 item["item_name"],
+		"description":               description,
+		"qty":                       qty,
+		"t_warehouse":               warehouse,
+		"uom":                       uom,
+		"stock_uom":                 stockUOM,
+		"conversion_factor":         1,
+		"expense_account":           "Stock Adjustment - GTI",
+		"cost_center":               "Main - GTI",
+		"allow_zero_valuation_rate": 1,
+	}
+
+	doc := map[string]interface{}{
+		"doctype":          "Stock Entry",
+		"stock_entry_type": "Material Receipt",
+		"company":          "PT. GTI",
+		"posting_date":     time.Now().Format("2006-01-02"),
+		"items":            []map[string]interface{}{itemEntry},
+	}
+
+	docName, err := s.CreateDocument("Stock Entry", doc)
+	if err != nil {
+		return fmt.Errorf("failed to create stock entry: %w", err)
+	}
+
+	log.Printf("✅ Stock entry created for item %s (qty: %.2f) in %s", itemCode, qty, warehouse)
+
+	if err := s.SubmitDocument("Stock Entry", docName); err != nil {
+		return fmt.Errorf("failed to submit stock entry: %w", err)
+	}
+
+	log.Printf("📦 Stock entry submitted successfully: %s", docName)
+	return nil
+}
+
+func (s *ERPNextService) ItemExists(itemCode string) (bool, error) {
+	endpoint := fmt.Sprintf("%s/resource/Item/%s", s.BaseURL, itemCode)
+	req, _ := http.NewRequest("GET", endpoint, nil)
+	req.Header.Set("Authorization", fmt.Sprintf("token %s:%s", s.APIKey, s.Secret))
+
+	resp, err := s.Client.Do(req)
+	if err != nil {
+		return false, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode == 200 {
+		return true, nil
+	}
+	if resp.StatusCode == 404 {
+		return false, nil
+	}
+
+	body, _ := ioutil.ReadAll(resp.Body)
+	return false, fmt.Errorf("error checking item: %s", string(body))
+}
+
+func (s *ERPNextService) CreateItem(item map[string]interface{}) error {
+	itemData := map[string]interface{}{
+		"doctype":           "Item",
+		"item_code":         item["item_code"],
+		"item_name":         item["item_name"],
+		"stock_uom":         item["uom"],
+		"uom":               item["uom"],
+		"is_stock_item":     1,
+		"item_group":        "Products",
+		"default_warehouse": item["warehouse"],
+	}
+
+	_, err := s.CreateDocument("Item", itemData)
+	if err != nil {
+		return fmt.Errorf("failed to create item %v: %w", item["item_code"], err)
+	}
+	log.Printf("✅ Created missing item: %v", item["item_code"])
+	return nil
+}
+
+// createStockEntryForItems creates a Material Receipt for missing stock
+func (s *ERPNextService) createStockEntryForItems(items []map[string]interface{}, warehouse string) error {
+	entry := map[string]interface{}{
+		"doctype":          "Stock Entry",
+		"stock_entry_type": "Material Receipt",
+		"posting_date":     time.Now().Format("2006-01-02"),
+		"items":            []map[string]interface{}{},
+	}
+
+	for _, item := range items {
+		qty, _ := item["qty"].(float64)
+		itemCode, _ := item["item_code"].(string)
+		uom, _ := item["uom"].(string)
+
+		entry["items"] = append(entry["items"].([]map[string]interface{}), map[string]interface{}{
+			"item_code":   itemCode,
+			"qty":         qty,
+			"uom":         uom,
+			"stock_uom":   uom,
+			"t_warehouse": warehouse,
+		})
+	}
+
+	name, err := s.CreateDocument("Stock Entry", entry)
+	if err != nil {
+		return fmt.Errorf("failed to create Stock Entry: %w", err)
+	}
+
+	if err := s.SubmitDocument("Stock Entry", name); err != nil {
+		return fmt.Errorf("failed to submit Stock Entry: %w", err)
+	}
+
+	log.Printf("✅ Stock Entry created and submitted: %s", name)
+	return nil
+}
+
 // SubmitDocument submits a document in ERPNext
 // SubmitDocument submits a document in ERPNext, with fallback if ERPNext expects 'doc'
 func (s *ERPNextService) SubmitDocument(docType, docName string) error {
@@ -376,14 +497,21 @@ func (s *ERPNextService) SubmitDocument(docType, docName string) error {
 		return fmt.Errorf("docType and docName must not be empty")
 	}
 
-	endpoint := fmt.Sprintf("%s/api/method/frappe.client.submit", s.BaseURL)
+	endpoint := fmt.Sprintf("%s/method/frappe.client.submit", s.BaseURL)
 	payload := map[string]interface{}{
 		"doctype": docType,
 		"name":    docName,
 	}
 
-	jsonData, _ := json.Marshal(payload)
-	req, _ := http.NewRequest("POST", endpoint, bytes.NewBuffer(jsonData))
+	jsonData, err := json.Marshal(payload)
+	if err != nil {
+		return fmt.Errorf("failed to marshal payload: %w", err)
+	}
+
+	req, err := http.NewRequest("POST", endpoint, bytes.NewBuffer(jsonData))
+	if err != nil {
+		return fmt.Errorf("failed to create request: %w", err)
+	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", fmt.Sprintf("token %s:%s", s.APIKey, s.Secret))
 
@@ -393,58 +521,98 @@ func (s *ERPNextService) SubmitDocument(docType, docName string) error {
 	}
 	defer resp.Body.Close()
 
-	body, _ := ioutil.ReadAll(resp.Body)
+	body, err := ioutil.ReadAll(resp.Body)
+	if err != nil {
+		return fmt.Errorf("failed to read response body: %w", err)
+	}
 
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		log.Printf("Document submitted successfully: %s - %s", docType, docName)
+		log.Printf("✅ Document submitted successfully: %s - %s", docType, docName)
 		return nil
 	}
 
-	// Try to parse error
+	// Attempt to parse exception type
 	var errResp map[string]interface{}
-	json.Unmarshal(body, &errResp)
-	exc, _ := errResp["exception"].(string)
+	if err := json.Unmarshal(body, &errResp); err == nil {
+		if exc, ok := errResp["exception"].(string); ok && strings.Contains(exc, "missing 1 required positional argument: 'doc'") {
+			log.Printf("⚠️ ERPNext expects full document object. Attempting fallback...")
 
-	// If method expects 'doc' instead
-	if strings.Contains(exc, "missing 1 required positional argument: 'doc'") {
-		log.Printf("Fallback: ERPNext expects full doc, fetching doc first...")
+			// Fetch full document
+			fetchedDoc, fetchErr := s.GetDocument(docType, docName)
+			if fetchErr != nil {
+				return fmt.Errorf("fallback fetch failed: %w", fetchErr)
+			}
 
-		// Fetch full doc
-		fetchedDoc, fetchErr := s.GetDocument(docType, docName)
-		if fetchErr != nil {
-			return fmt.Errorf("fallback fetch doc failed: %w", fetchErr)
+			// Try submitting with full doc
+			fallbackPayload := map[string]interface{}{
+				"doc": fetchedDoc,
+			}
+			fallbackData, err := json.Marshal(fallbackPayload)
+			if err != nil {
+				return fmt.Errorf("failed to marshal fallback payload: %w", err)
+			}
+
+			fallbackReq, err := http.NewRequest("POST", endpoint, bytes.NewBuffer(fallbackData))
+			if err != nil {
+				return fmt.Errorf("failed to create fallback request: %w", err)
+			}
+			fallbackReq.Header.Set("Content-Type", "application/json")
+			fallbackReq.Header.Set("Authorization", fmt.Sprintf("token %s:%s", s.APIKey, s.Secret))
+
+			fallbackResp, err := s.Client.Do(fallbackReq)
+			if err != nil {
+				return fmt.Errorf("fallback submit request failed: %w", err)
+			}
+			defer fallbackResp.Body.Close()
+
+			fallbackBody, _ := ioutil.ReadAll(fallbackResp.Body)
+			if fallbackResp.StatusCode >= 200 && fallbackResp.StatusCode < 300 {
+				log.Printf("✅ Document submitted successfully (fallback): %s - %s", docType, docName)
+				return nil
+			}
+
+			// Handle NegativeStockError and auto-add stock
+			if strings.Contains(string(body), "NegativeStockError") {
+				log.Printf("⚠️ Detected NegativeStockError, trying to fix by adding stock...")
+
+				doc, err := s.GetDocument(docType, docName)
+				if err != nil {
+					log.Printf("❌ Failed to fetch doc for restocking: %v", err)
+					return fmt.Errorf("cannot auto-restock: %w", err)
+				}
+
+				items, _ := doc["items"].([]interface{})
+				var restockItems []map[string]interface{}
+
+				for _, raw := range items {
+					it, ok := raw.(map[string]interface{})
+					if !ok {
+						continue
+					}
+					restockItems = append(restockItems, it)
+				}
+
+				warehouse, _ := restockItems[0]["warehouse"].(string)
+				if err := s.createStockEntryForItems(restockItems, warehouse); err != nil {
+					return fmt.Errorf("restocking failed: %w", err)
+				}
+
+				log.Printf("✅ Retrying submission after stock added...")
+				return s.SubmitDocument(docType, docName) // retry submission
+			}
+
+			return fmt.Errorf("fallback submit failed: %s", string(fallbackBody))
 		}
-
-		// Submit using doc
-		fallbackPayload := map[string]interface{}{
-			"doc": fetchedDoc,
-		}
-		fallbackData, _ := json.Marshal(fallbackPayload)
-		fallbackReq, _ := http.NewRequest("POST", endpoint, bytes.NewBuffer(fallbackData))
-		fallbackReq.Header.Set("Content-Type", "application/json")
-		fallbackReq.Header.Set("Authorization", fmt.Sprintf("token %s:%s", s.APIKey, s.Secret))
-
-		fallbackResp, fallbackErr := s.Client.Do(fallbackReq)
-		if fallbackErr != nil {
-			return fmt.Errorf("fallback submit failed: %w", fallbackErr)
-		}
-		defer fallbackResp.Body.Close()
-
-		fallbackBody, _ := ioutil.ReadAll(fallbackResp.Body)
-		if fallbackResp.StatusCode >= 200 && fallbackResp.StatusCode < 300 {
-			log.Printf("Document submitted successfully (fallback): %s - %s", docType, docName)
-			return nil
-		}
-
-		return fmt.Errorf("fallback submit failed: %s", string(fallbackBody))
 	}
 
+	// Default error output
+	log.Printf("[ERPNext][SubmitDocument] ❌ Failed to submit %s %s: %s", docType, docName, string(body))
 	return fmt.Errorf("submit failed: %s", string(body))
 }
 
 // GetDocument fetches full document by doctype and name
 func (s *ERPNextService) GetDocument(docType, docName string) (map[string]interface{}, error) {
-	endpoint := fmt.Sprintf("%s/api/resource/%s/%s", s.BaseURL, docType, docName)
+	endpoint := fmt.Sprintf("%s/resource/%s/%s", s.BaseURL, docType, docName)
 	req, _ := http.NewRequest("GET", endpoint, nil)
 	req.Header.Set("Authorization", fmt.Sprintf("token %s:%s", s.APIKey, s.Secret))
 
@@ -498,7 +666,7 @@ func (s *ERPNextService) SubmitDocumentUsingWorkflow(docType, docName string) er
 	}
 
 	// Use the submit_doc endpoint
-	endpoint := fmt.Sprintf("%s/api/method/frappe.client.submit", s.BaseURL)
+	endpoint := fmt.Sprintf("%s/method/frappe.client.submit", s.BaseURL)
 	log.Printf("Using submit_doc endpoint: %s", endpoint)
 
 	req, err := http.NewRequest("POST", endpoint, bytes.NewBuffer(jsonData))
