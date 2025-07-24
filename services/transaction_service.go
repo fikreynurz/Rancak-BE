@@ -18,6 +18,12 @@ type TransactionService struct {
 	userInfoService *UserInfoService // Added for user name resolution
 }
 
+// CopyItemsToRevisions copies all items from transaction_items into transaction_revisions
+func (s *TransactionService) CopyItemsToRevisions(transactionID uint) error {
+	revisionService := NewTransactionRevisionService(s.db)
+	return revisionService.CopyItemsFromTransaction(transactionID)
+}
+
 // NewTransactionService creates a new transaction service
 func NewTransactionService(db *gorm.DB, erpNextService *ERPNextService, userInfoService *UserInfoService) *TransactionService {
 	return &TransactionService{db: db, erpNextService: erpNextService, userInfoService: userInfoService}
@@ -325,7 +331,7 @@ func (s *TransactionService) GetTransactionsByUserGTIPID(gtipID string, page, pa
 // AssignTransactionWithGTIPIDs assigns a transaction to a recorder and reviewer using GTIP IDs
 func (s *TransactionService) AssignTransactionWithGTIPIDs(txID uint, recorderGTIPID, reviewerGTIPID string) error {
 	now := time.Now()
-	return s.db.Model(&models.Transaction{}).
+	err := s.db.Model(&models.Transaction{}).
 		Where("id = ?", txID).
 		Updates(map[string]interface{}{
 			"recorder_gt_ip_id": recorderGTIPID,
@@ -333,6 +339,10 @@ func (s *TransactionService) AssignTransactionWithGTIPIDs(txID uint, recorderGTI
 			"assigned_at":       now,
 			"status":            models.TransactionStatusAssigned,
 		}).Error
+	if err == nil {
+		_ = s.CopyItemsToRevisions(txID)
+	}
+	return err
 }
 
 // SaveTransactionItems saves items for a transaction
