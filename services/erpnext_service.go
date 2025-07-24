@@ -8,6 +8,7 @@ import (
 	"io/ioutil"
 	"log"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -369,34 +370,44 @@ func (s *ERPNextService) CreateDocument(docType string, data map[string]interfac
 	return s.createDocument(docType, data)
 }
 
-func (s *ERPNextService) CreateStockEntry(item map[string]interface{}, qty float64, warehouse string) error {
+func (s *ERPNextService) CreateStockEntry(item map[string]interface{}, qty float64, warehouse, company string) error {
+	itemCode, _ := item["item_code"].(string)
+	itemName, _ := item["item_name"]
+	description, _ := item["description"].(string)
 	uom, _ := item["uom"].(string)
 	stockUOM, _ := item["stock_uom"].(string)
-	itemCode, _ := item["item_code"].(string)
-	description, _ := item["description"].(string)
+
+	log.Printf("🧾 Preparing stock entry for item: %s, company: %s", itemCode, company)
+
+	// Ambil abbr dari company untuk buat akun-akun
+	abbr, err := s.GetCompanyAbbr(company)
+	if err != nil {
+		return fmt.Errorf("failed to get company abbreviation: %w", err)
+	}
 
 	itemEntry := map[string]interface{}{
 		"item_code":                 itemCode,
-		"item_name":                 item["item_name"],
+		"item_name":                 itemName,
 		"description":               description,
 		"qty":                       qty,
 		"t_warehouse":               warehouse,
 		"uom":                       uom,
 		"stock_uom":                 stockUOM,
 		"conversion_factor":         1,
-		"expense_account":           "Stock Adjustment - GTI",
-		"cost_center":               "Main - GTI",
+		"expense_account":           fmt.Sprintf("Stock Adjustment - %s", abbr),
+		"cost_center":               fmt.Sprintf("Main - %s", abbr),
 		"allow_zero_valuation_rate": 1,
 	}
 
 	doc := map[string]interface{}{
 		"doctype":          "Stock Entry",
 		"stock_entry_type": "Material Receipt",
-		"company":          "PT. GTI",
+		"company":          company,
 		"posting_date":     time.Now().Format("2006-01-02"),
 		"items":            []map[string]interface{}{itemEntry},
 	}
 
+	log.Printf("📦 Creating Stock Entry document for company: %s", company)
 	docName, err := s.CreateDocument("Stock Entry", doc)
 	if err != nil {
 		return fmt.Errorf("failed to create stock entry: %w", err)
@@ -408,7 +419,7 @@ func (s *ERPNextService) CreateStockEntry(item map[string]interface{}, qty float
 		return fmt.Errorf("failed to submit stock entry: %w", err)
 	}
 
-	log.Printf("📦 Stock entry submitted successfully: %s", docName)
+	log.Printf("🚚 Stock entry submitted successfully: %s", docName)
 	return nil
 }
 
@@ -488,6 +499,95 @@ func (s *ERPNextService) createStockEntryForItems(items []map[string]interface{}
 
 	log.Printf("✅ Stock Entry created and submitted: %s", name)
 	return nil
+}
+
+func (s *ERPNextService) CreateCompanyIfNotExists(userID, fullName string) error {
+	if userID == "" || fullName == "" {
+		return fmt.Errorf("userID and fullName cannot be empty")
+	}
+
+	// Format: 8-char prefix of userID + full name
+	shortID := userID
+	if len(userID) >= 8 {
+		shortID = userID[:8]
+	}
+	companyName := fmt.Sprintf("%s - %s", shortID, fullName)
+
+	// Check if company exists
+	endpoint := fmt.Sprintf("%s/resource/Company/%s", s.BaseURL, companyName)
+	req, _ := http.NewRequest("GET", endpoint, nil)
+	req.Header.Set("Authorization", fmt.Sprintf("token %s:%s", s.APIKey, s.Secret))
+
+	resp, err := s.Client.Do(req)
+	if err == nil && resp.StatusCode == 200 {
+		// Company exists, no need to create
+		resp.Body.Close()
+		log.Printf("✅ Company already exists: %s", companyName)
+		return nil
+	}
+	if resp != nil {
+		resp.Body.Close()
+	}
+
+	// Company does not exist, create it
+	payload := map[string]interface{}{
+		"doctype":          "Company",
+		"company_name":     companyName,
+		"default_currency": "IDR",
+		"country":          "Indonesia", // Default to Indonesia, adjust as needed
+	}
+
+	log.Printf("Creating new company in ERPNext: %s", companyName)
+	_, err = s.CreateDocument("Company", payload)
+	if err != nil {
+		return fmt.Errorf("failed to create company: %w", err)
+	}
+
+	log.Printf("✅ Company created successfully: %s", companyName)
+	return nil
+}
+
+func (s *ERPNextService) GetCompanyAbbr(companyName string) (string, error) {
+	if companyName == "" {
+		return "", fmt.Errorf("company name cannot be empty")
+	}
+
+	endpoint := fmt.Sprintf("%s/resource/Company/%s", s.BaseURL, url.PathEscape(companyName))
+	log.Printf("🔎 Fetching abbreviation for company: %s", companyName)
+
+	req, err := http.NewRequest("GET", endpoint, nil)
+	if err != nil {
+		return "", fmt.Errorf("failed to create request: %w", err)
+	}
+	req.Header.Set("Authorization", fmt.Sprintf("token %s:%s", s.APIKey, s.Secret))
+
+	resp, err := s.Client.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode >= 400 {
+		body, _ := ioutil.ReadAll(resp.Body)
+		return "", fmt.Errorf("failed to fetch company data: %s", string(body))
+	}
+
+	var response struct {
+		Data struct {
+			Abbr string `json:"abbr"`
+		} `json:"data"`
+	}
+
+	if err := json.NewDecoder(resp.Body).Decode(&response); err != nil {
+		return "", fmt.Errorf("failed to decode response: %w", err)
+	}
+
+	if response.Data.Abbr == "" {
+		return "", fmt.Errorf("company abbreviation not found in response")
+	}
+
+	log.Printf("✅ Company abbreviation for %s is: %s", companyName, response.Data.Abbr)
+	return response.Data.Abbr, nil
 }
 
 // SubmitDocument submits a document in ERPNext

@@ -100,6 +100,14 @@ func main() {
 		// Protected routes
 		protected := api.Group("")
 		protected.Use(authCtrl.GtipProtectedHandler) // User routes
+
+		// Tasks Summary
+		taskRoutes := protected.Group("/tasks")
+		{
+			taskRoutes.GET("/summary", middleware.APIAccessLogger("GET /api/tasks/summary"), transactionHandler.GetTasksSummary)
+		}
+
+		// User routes
 		userRoutes := protected.Group("/users")
 		{
 			userRoutes.GET("/profile", userHandler.GetProfile)

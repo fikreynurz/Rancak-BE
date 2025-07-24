@@ -6,8 +6,10 @@ import (
 	"finance-manager/services"
 	"finance-manager/utils"
 	"fmt"
+	"log"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -96,6 +98,44 @@ func (h *TransactionHandler) CreateTransaction(c *gin.Context) {
 		transaction,
 		"Transaction created successfully",
 	))
+}
+
+func (h *TransactionHandler) GetTasksSummary(c *gin.Context) {
+	gtipId := c.GetString(models.GtipUserIDKey)
+	roles := c.GetStringSlice(models.GtipUserRoleKey)
+
+	// DEBUG log
+	log.Printf("🧪 [DEBUG] GetTasksSummary called by GTIPID=%s", gtipId)
+	log.Printf("🧪 [DEBUG] Roles from context: %v", roles)
+
+	var role string
+	for _, r := range roles {
+		if r == "RECORDER" || strings.Contains(r, "RECO") {
+			role = "RECORDER"
+			break
+		}
+		if r == "REVIEWER" || strings.Contains(r, "REVI") {
+			role = "REVIEWER"
+			break
+		}
+		if r == "SUPER_ADMIN" || strings.Contains(r, "SUPE") {
+			role = "SUPER_ADMIN"
+			break
+		}
+	}
+
+	if gtipId == "" || role == "" {
+		c.JSON(http.StatusUnauthorized, models.NewErrorResponse(http.StatusUnauthorized, "Unauthorized", "Missing user context or role"))
+		return
+	}
+
+	summary, err := h.transactionService.GetTaskSummaryByRole(gtipId, role)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(http.StatusInternalServerError, "Failed to fetch summary", err.Error()))
+		return
+	}
+
+	c.JSON(http.StatusOK, models.NewSuccessResponse(summary, "Task summary retrieved"))
 }
 
 // GetTransaction gets a transaction by ID

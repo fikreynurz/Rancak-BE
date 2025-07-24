@@ -466,6 +466,40 @@ func (s *TransactionService) ReviewTransactionWithGTIPID(txID uint, reviewerGTIP
 		Updates(updates).Error
 }
 
+func (s *TransactionService) GetTaskSummaryByRole(gtipId string, role string) (map[string]int, error) {
+	var txs []models.Transaction
+
+	query := s.db.Model(&models.Transaction{})
+
+	if role == "RECORDER" {
+		query = query.Where("recorder_gt_ip_id = ?", gtipId)
+	} else if role == "REVIEWER" {
+		query = query.Where("reviewer_gt_ip_id = ?", gtipId)
+	}
+
+	if err := query.Find(&txs).Error; err != nil {
+		return nil, err
+	}
+
+	summary := map[string]int{
+		string(models.TransactionStatusAssigned):  0,
+		string(models.TransactionStatusRecorded):  0,
+		string(models.TransactionStatusSubmitted): 0,
+		string(models.TransactionStatusApproved):  0,
+		string(models.TransactionStatusRevision):  0,
+		string(models.TransactionStatusRejected):  0,
+		"total":                                   len(txs),
+	}
+
+	for _, tx := range txs {
+		if _, ok := summary[string(tx.Status)]; ok {
+			summary[string(tx.Status)]++
+		}
+	}
+
+	return summary, nil
+}
+
 // GetAllTransactionsDTOs gets all transactions with user names and optional filters
 func (s *TransactionService) GetAllTransactionsDTOs(status string, page, pageSize int, startDate, endDate *time.Time) ([]models.TransactionDTO, int64, error) {
 	// Get all transactions with filters
@@ -749,145 +783,191 @@ func (s *TransactionService) GetReviewerAssignmentsDTOByGTIPID(reviewerGTIPID st
 	return dtos, total, nil
 }
 
-// submitToERPNext submits transaction data to ERPNext
 func (s *TransactionService) submitToERPNext(tx *models.Transaction) (string, string, error) {
-	// Validasi transaksi sebelum submit
 	if len(tx.Items) == 0 {
 		return "", "", errors.New("cannot submit transaction without items")
 	}
 
 	docType := getERPNextDocType(tx.Type)
 
-	// Base ERPNext document data
-	erpData := map[string]interface{}{
-		"doctype":      docType,
-		"title":        fmt.Sprintf("Transaction #%d", tx.ID),
-		"posting_date": tx.DocumentDate.Format("2006-01-02"),
-		"items":        s.convertItemsToERPNextFormat(tx.Items),
-		"company":      "PT. GTI",
+	// Get client name
+	fullName := s.getClientName(tx.GTIPID)
+	shortID := truncateID(tx.GTIPID)
+	companyName := fmt.Sprintf("%s - %s", shortID, fullName)
+
+	// Ensure company exists in ERPNext
+	if err := s.erpNextService.CreateCompanyIfNotExists(tx.GTIPID, fullName); err != nil {
+		log.Printf("❌ Failed to ensure company exists: %v", err)
+		return "", "", err
 	}
 
-	// Total kalkulasi
-	var totalAmount float64
-	for _, item := range tx.Items {
-		totalAmount += item.Total
-	}
+	// Get company abbreviation
+	abbr := s.getCompanyAbbrWithFallback(companyName)
+	defaultWarehouse := fmt.Sprintf("Stores - %s", abbr)
 
-	// Tambahkan field berdasarkan jenis transaksi
-	switch tx.Type {
-	case models.TransactionTypeSales:
-		erpData["customer"] = "PT Rancak Customer"
-		erpData["due_date"] = time.Now().AddDate(0, 0, 30).Format("2006-01-02")
-		erpData["debit_to"] = "Debtors - GTI"
-		erpData["is_pos"] = 0
-		erpData["update_stock"] = 1
-		erpData["total"] = totalAmount
+	// Prepare items with company-specific accounts
+	items := s.prepareERPNextItems(tx.Items, abbr, defaultWarehouse)
 
-	case models.TransactionTypePurchase:
-		erpData["supplier"] = "PT Rancak Supplier"
-		erpData["due_date"] = time.Now().AddDate(0, 0, 30).Format("2006-01-02")
-		erpData["credit_to"] = "Creditors - GTI"
-		erpData["update_stock"] = 1
-		erpData["total"] = totalAmount
-		erpData["stock_received_but_not_billed"] = "Stock Received But Not Billed - GTI"
-
-	case models.TransactionTypePayment:
-		erpData["payment_type"] = "Receive"
-		erpData["party_type"] = "Customer"
-		erpData["party"] = "PT Rancak Customer"
-		erpData["paid_amount"] = totalAmount
-		erpData["received_amount"] = totalAmount
-
-	case models.TransactionTypeExpense:
-		erpData["approval_status"] = "Approved"
-		erpData["total_claimed_amount"] = totalAmount
-	}
+	totalAmount := calculateTotal(tx.Items)
+	erpData := s.prepareERPNextDoc(tx, docType, items, companyName, abbr, totalAmount)
 
 	log.Printf("Sending document to ERPNext (type: %s): %+v", docType, erpData)
 
-	// Auto-create missing items
-	if items, ok := erpData["items"].([]map[string]interface{}); ok {
-		for _, item := range items {
-			itemCode := item["item_code"].(string)
-			exists, err := s.erpNextService.ItemExists(itemCode)
-			if err != nil {
-				log.Printf("⚠️ Error checking item %s: %v", itemCode, err)
-				continue
-			}
-			if !exists {
-				if _, ok := item["warehouse"]; !ok {
-					item["warehouse"] = "Stores - GTI"
-				}
-				if err := s.erpNextService.CreateItem(item); err != nil {
-					log.Printf("❌ Failed to auto-create item %s: %v", itemCode, err)
-					return "", "", fmt.Errorf("item creation failed: %w", err)
-				}
-				log.Printf("✅ Created missing item: %s", itemCode)
-			}
-		}
+	// Ensure items exist in ERPNext
+	if err := s.ensureERPItemsExist(items); err != nil {
+		return "", "", err
 	}
 
-	// Buat dokumen
-	log.Printf("Creating %s document in ERPNext for transaction ID %d", docType, tx.ID)
 	docName, err := s.erpNextService.CreateDocument(docType, erpData)
 	if err != nil {
-		log.Printf("Failed to create document in ERPNext: %v", err)
 		return "", "", fmt.Errorf("failed to create document in ERPNext: %w", err)
 	}
-	log.Printf("Successfully created %s document in ERPNext with name: %s", docType, docName)
 
-	// Submit dokumen
-	log.Printf("Submitting document %s: %s to ERPNext", docType, docName)
 	err = s.erpNextService.SubmitDocument(docType, docName)
-
-	// Fallback: jika gagal karena stok tidak cukup
 	if err != nil && strings.Contains(err.Error(), "NegativeStockError") {
 		log.Printf("⚠️ Submission failed due to negative stock. Attempting auto stock entry...")
-
-		// Ambil ulang dokumen penuh untuk mendapatkan data item dengan uom lengkap
-		fullDoc, fetchErr := s.erpNextService.GetDocument(docType, docName)
-		if fetchErr != nil {
-			log.Printf("❌ Failed to fetch document for stock auto-recovery: %v", fetchErr)
-			return docType, docName, fmt.Errorf("failed to fetch document for stock recovery: %w", fetchErr)
+		if err := s.autoAddStock(docType, docName, defaultWarehouse, companyName); err != nil {
+			return docType, docName, err
 		}
+		err = s.erpNextService.SubmitDocument(docType, docName)
+	}
 
-		items, ok := fullDoc["items"].([]interface{})
-		if !ok {
-			return docType, docName, fmt.Errorf("invalid format: 'items' not found or not a slice")
-		}
-
-		for _, i := range items {
-			item, ok := i.(map[string]interface{})
-			if !ok {
-				continue
-			}
-
-			itemCode, _ := item["item_code"].(string)
-			qty, _ := item["qty"].(float64)
-			warehouse, _ := item["warehouse"].(string)
-			if warehouse == "" {
-				warehouse = "Stores - GTI" // fallback default
-			}
-
-			if stockErr := s.erpNextService.CreateStockEntry(item, qty, warehouse); stockErr != nil {
-				log.Printf("❌ Failed to auto-add stock for item %s: %v", itemCode, stockErr)
-				return docType, docName, fmt.Errorf("stock addition failed: %w", stockErr)
-			}
-		}
-
-		log.Printf("🔁 Retrying submission after stock added...")
-		if retryErr := s.erpNextService.SubmitDocument(docType, docName); retryErr != nil {
-			log.Printf("❌ Retry submit failed: %v", retryErr)
-			return docType, docName, fmt.Errorf("submit after stock entry failed: %w", retryErr)
-		}
-	} else if err != nil {
-		log.Printf("Document created but failed to submit: %v", err)
-		log.Printf("Trying to get more information about why submission failed...")
-		return docType, docName, fmt.Errorf("document created but failed to submit: %w", err)
+	if err != nil {
+		return docType, docName, fmt.Errorf("submit retry failed: %w", err)
 	}
 
 	log.Printf("✅ Successfully submitted transaction %d to ERPNext as %s: %s", tx.ID, docType, docName)
 	return docType, docName, nil
+}
+
+func (s *TransactionService) getClientName(gtipID string) string {
+	userNames, err := s.userInfoService.GetUserNamesMap([]string{gtipID})
+	if err == nil {
+		if name, ok := userNames[gtipID]; ok && name != "" {
+			return name
+		}
+	}
+	return "Unknown Client"
+}
+
+func truncateID(id string) string {
+	if len(id) > 8 {
+		return id[:8]
+	}
+	return id
+}
+
+func (s *TransactionService) getCompanyAbbrWithFallback(company string) string {
+	abbr, err := s.erpNextService.GetCompanyAbbr(company)
+	if err != nil {
+		log.Printf("⚠️ Failed to fetch company abbreviation: %v. Fallback to GTI", err)
+		return "GTI"
+	}
+	return abbr
+}
+
+func (s *TransactionService) prepareERPNextItems(srcItems []models.TransactionItem, abbr, defaultWarehouse string) []map[string]interface{} {
+	items := s.convertItemsToERPNextFormat(srcItems)
+	for _, item := range items {
+		if _, ok := item["warehouse"]; !ok {
+			item["warehouse"] = defaultWarehouse
+		}
+		item["income_account"] = fmt.Sprintf("Sales - %s", abbr)
+		item["expense_account"] = fmt.Sprintf("Cost of Goods Sold - %s", abbr)
+		item["stock_received_but_not_billed"] = fmt.Sprintf("Stock Received But Not Billed - %s", abbr)
+	}
+	return items
+}
+
+func calculateTotal(items []models.TransactionItem) float64 {
+	total := 0.0
+	for _, item := range items {
+		total += item.Total
+	}
+	return total
+}
+
+func (s *TransactionService) prepareERPNextDoc(tx *models.Transaction, docType string, items []map[string]interface{}, company, abbr string, total float64) map[string]interface{} {
+	doc := map[string]interface{}{
+		"doctype":      docType,
+		"title":        fmt.Sprintf("Transaction #%d", tx.ID),
+		"posting_date": tx.DocumentDate.Format("2006-01-02"),
+		"items":        items,
+		"company":      company,
+	}
+
+	switch tx.Type {
+	case models.TransactionTypeSales:
+		doc["customer"] = "PT Rancak Customer"
+		doc["due_date"] = time.Now().AddDate(0, 0, 30).Format("2006-01-02")
+		doc["debit_to"] = fmt.Sprintf("Debtors - %s", abbr)
+		doc["is_pos"] = 0
+		doc["update_stock"] = 1
+		doc["total"] = total
+
+	case models.TransactionTypePurchase:
+		doc["supplier"] = "PT Rancak Supplier"
+		doc["due_date"] = time.Now().AddDate(0, 0, 30).Format("2006-01-02")
+		doc["credit_to"] = fmt.Sprintf("Creditors - %s", abbr)
+		doc["update_stock"] = 1
+		doc["total"] = total
+		doc["stock_received_but_not_billed"] = fmt.Sprintf("Stock Received But Not Billed - %s", abbr)
+
+	case models.TransactionTypePayment:
+		doc["payment_type"] = "Receive"
+		doc["party_type"] = "Customer"
+		doc["party"] = "PT Rancak Customer"
+		doc["paid_amount"] = total
+		doc["received_amount"] = total
+
+	case models.TransactionTypeExpense:
+		doc["approval_status"] = "Approved"
+		doc["total_claimed_amount"] = total
+	}
+
+	return doc
+}
+
+func (s *TransactionService) ensureERPItemsExist(items []map[string]interface{}) error {
+	for _, item := range items {
+		itemCode := item["item_code"].(string)
+		exists, err := s.erpNextService.ItemExists(itemCode)
+		if err != nil {
+			log.Printf("⚠️ Error checking item %s: %v", itemCode, err)
+			continue
+		}
+		if !exists {
+			if err := s.erpNextService.CreateItem(item); err != nil {
+				log.Printf("❌ Failed to create item %s: %v", itemCode, err)
+				return fmt.Errorf("item creation failed: %w", err)
+			}
+			log.Printf("✅ Created missing item: %s", itemCode)
+		}
+	}
+	return nil
+}
+
+func (s *TransactionService) autoAddStock(docType, docName, defaultWarehouse, company string) error {
+	fullDoc, err := s.erpNextService.GetDocument(docType, docName)
+	if err != nil {
+		return fmt.Errorf("failed to fetch document: %w", err)
+	}
+	items, _ := fullDoc["items"].([]interface{})
+	for _, raw := range items {
+		item, ok := raw.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		qty, _ := item["qty"].(float64)
+		warehouse, _ := item["warehouse"].(string)
+		if warehouse == "" {
+			warehouse = defaultWarehouse
+		}
+		if err := s.erpNextService.CreateStockEntry(item, qty, warehouse, company); err != nil {
+			return fmt.Errorf("stock entry failed: %w", err)
+		}
+	}
+	return nil
 }
 
 // getERPNextDocType menentukan jenis dokumen ERPNext berdasarkan tipe transaksi
