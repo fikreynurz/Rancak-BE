@@ -94,26 +94,27 @@ const (
 // Transaction represents a financial transaction to be recorded
 type Transaction struct {
 	Base
-	GTIPID         string            `gorm:"column:gt_ip_id;index" json:"gtipId"` // GTIP ID with index for faster lookups
-	UserID         uint              `gorm:"column:user_id" json:"userId"`        // Kept for backwards compatibility
-	Type           TransactionType   `json:"type"`
-	Status         TransactionStatus `json:"status"`
-	Description    string            `json:"description"`
-	DocumentDate   time.Time         `gorm:"column:document_date" json:"documentDate"`
-	DocumentFiles  []DocumentFile    `gorm:"foreignKey:TransactionID" json:"documentFiles"`
-	Items          []TransactionItem `gorm:"foreignKey:TransactionID" json:"items"`          // Item-item dalam transaksi
-	RecorderGTIPID string            `gorm:"column:recorder_gt_ip_id" json:"recorderGtipId"` // Use GTIP ID for recorder
-	RecorderID     *uint             `gorm:"column:recorder_id" json:"recorderId"`           // Kept for backwards compatibility
-	ReviewerGTIPID string            `gorm:"column:reviewer_gt_ip_id" json:"reviewerGtipId"` // Use GTIP ID for reviewer
-	ReviewerID     *uint             `gorm:"column:reviewer_id" json:"reviewerId"`           // Kept for backwards compatibility
-	AssignedAt     *time.Time        `gorm:"column:assigned_at" json:"assignedAt"`
-	RecordedAt     *time.Time        `gorm:"column:recorded_at" json:"recordedAt"`
-	ReviewedAt     *time.Time        `gorm:"column:reviewed_at" json:"reviewedAt"`
-	SubmittedAt    *time.Time        `gorm:"column:submitted_at" json:"submittedAt"`
-	ReviewNotes    string            `gorm:"column:review_notes" json:"reviewNotes"`
-	ERPNextDocType string            `gorm:"column:erp_next_doc_type" json:"erpNextDocType"`
-	ERPNextDocName string            `gorm:"column:erp_next_doc_name" json:"erpNextDocName"`
-	QuotaUsed      int               `gorm:"column:quota_used" json:"quotaUsed"`
+	GTIPID         string                  `gorm:"column:gt_ip_id;index" json:"gtipId"` // GTIP ID with index for faster lookups
+	UserID         uint                    `gorm:"column:user_id" json:"userId"`        // Kept for backwards compatibility
+	Type           TransactionType         `json:"type"`
+	Status         TransactionStatus       `json:"status"`
+	Description    string                  `json:"description"`
+	DocumentDate   time.Time               `gorm:"column:document_date" json:"documentDate"`
+	DocumentFiles  []DocumentFile          `gorm:"foreignKey:TransactionID" json:"documentFiles"`
+	Items          []TransactionItem       `gorm:"foreignKey:TransactionID" json:"items"` // Item-item dalam transaksi
+	ClientItems    []ClientTransactionItem `gorm:"foreignKey:TransactionID" json:"clientItems"`
+	RecorderGTIPID string                  `gorm:"column:recorder_gt_ip_id" json:"recorderGtipId"` // Use GTIP ID for recorder
+	RecorderID     *uint                   `gorm:"column:recorder_id" json:"recorderId"`           // Kept for backwards compatibility
+	ReviewerGTIPID string                  `gorm:"column:reviewer_gt_ip_id" json:"reviewerGtipId"` // Use GTIP ID for reviewer
+	ReviewerID     *uint                   `gorm:"column:reviewer_id" json:"reviewerId"`           // Kept for backwards compatibility
+	AssignedAt     *time.Time              `gorm:"column:assigned_at" json:"assignedAt"`
+	RecordedAt     *time.Time              `gorm:"column:recorded_at" json:"recordedAt"`
+	ReviewedAt     *time.Time              `gorm:"column:reviewed_at" json:"reviewedAt"`
+	SubmittedAt    *time.Time              `gorm:"column:submitted_at" json:"submittedAt"`
+	ReviewNotes    string                  `gorm:"column:review_notes" json:"reviewNotes"`
+	ERPNextDocType string                  `gorm:"column:erp_next_doc_type" json:"erpNextDocType"`
+	ERPNextDocName string                  `gorm:"column:erp_next_doc_name" json:"erpNextDocName"`
+	QuotaUsed      int                     `gorm:"column:quota_used" json:"quotaUsed"`
 }
 
 // DocumentFile represents a file attached to a transaction
@@ -146,6 +147,23 @@ type TransactionItem struct {
 	Description   string     `json:"description"`                           // Deskripsi tambahan
 	ItemCode      string     `json:"itemCode"`                              // Kode barang di ERPNext (opsional)
 	RequiredBy    *time.Time `gorm:"column:required_by" json:"required_by"` // Tanggal item diperlukan
+}
+
+// models.go
+
+type ClientTransactionItem struct {
+	Base
+	TransactionID uint       `gorm:"column:transaction_id" json:"transactionId"`
+	Name          string     `json:"name"`
+	Quantity      float64    `json:"quantity"`
+	Unit          string     `json:"unit"`
+	Price         float64    `json:"price"`
+	Discount      float64    `json:"discount"`
+	Tax           float64    `json:"tax"`
+	Total         float64    `json:"total"`
+	Description   string     `json:"description"`
+	ItemCode      string     `json:"itemCode"`
+	RequiredBy    *time.Time `gorm:"column:required_by" json:"requiredBy"`
 }
 
 // Report represents a financial report

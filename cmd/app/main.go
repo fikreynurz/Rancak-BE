@@ -55,6 +55,7 @@ func main() {
 	quotaHandler := handlers.NewQuotaHandler(quotaService)
 	fileHandler := handlers.NewFileHandler(fileService, transactionService)
 	healthHandler := handlers.NewHealthHandler(erpNextService) // Health check handler with ERPNext service
+	clientItemHandler := handlers.NewClientItemHandler(services.NewClientItemService(db))
 
 	// Initialize router
 	router := gin.Default()
@@ -146,6 +147,8 @@ func main() {
 				clientTx.POST("", middleware.APIAccessLogger("POST /api/transactions"), transactionHandler.CreateTransaction)
 
 				// Transaction items routes (only for clients who own the transaction)
+				clientTx.POST("/:id/client-items", middleware.APIAccessLogger("POST /api/transactions/:id/client-items"), clientItemHandler.AddClientItems)
+				clientTx.GET("/:id/client-items", middleware.APIAccessLogger("GET /api/transactions/:id/client-items"), clientItemHandler.GetClientItems)
 				clientTx.POST("/:id/items", middleware.APIAccessLogger("POST /api/transactions/:id/items"), transactionHandler.AddTransactionItems)
 				clientTx.PUT("/:id/items", middleware.APIAccessLogger("PUT /api/transactions/:id/items"), transactionHandler.UpdateTransactionItems)
 				clientTx.DELETE("/:id/items/:itemId", middleware.APIAccessLogger("DELETE /api/transactions/:id/items/:itemId"), transactionHandler.DeleteTransactionItem)

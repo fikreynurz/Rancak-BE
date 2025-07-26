@@ -36,6 +36,10 @@ func RunAllMigrations(db *gorm.DB) error {
 		return err
 	}
 
+	if err := MigrateCreateClientTransactionItemsTable(db); err != nil {
+		return err
+	}
+
 	return nil
 }
 
