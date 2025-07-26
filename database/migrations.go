@@ -31,6 +31,15 @@ func RunAllMigrations(db *gorm.DB) error {
 		return err
 	}
 
+	// Add transaction_revisions table
+	if err := MigrateTransactionRevisionsTable(db); err != nil {
+		return err
+	}
+
+	if err := MigrateCreateClientTransactionItemsTable(db); err != nil {
+		return err
+	}
+
 	return nil
 }
 

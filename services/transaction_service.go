@@ -18,6 +18,12 @@ type TransactionService struct {
 	userInfoService *UserInfoService // Added for user name resolution
 }
 
+// CopyItemsToRevisions copies all items from transaction_items into transaction_revisions
+func (s *TransactionService) CopyItemsToRevisions(transactionID uint) error {
+	revisionService := NewTransactionRevisionService(s.db)
+	return revisionService.CopyItemsFromTransaction(transactionID)
+}
+
 // NewTransactionService creates a new transaction service
 func NewTransactionService(db *gorm.DB, erpNextService *ERPNextService, userInfoService *UserInfoService) *TransactionService {
 	return &TransactionService{db: db, erpNextService: erpNextService, userInfoService: userInfoService}
@@ -32,7 +38,11 @@ func (s *TransactionService) CreateTransaction(transaction *models.Transaction) 
 // GetTransactionByID retrieves a transaction by ID
 func (s *TransactionService) GetTransactionByID(id uint) (*models.Transaction, error) {
 	var tx models.Transaction
-	err := s.db.Preload("DocumentFiles").Preload("Items").First(&tx, id).Error
+	err := s.db.
+		Preload("DocumentFiles").
+		Preload("Items").
+		Preload("ClientItems").
+		First(&tx, id).Error
 	return &tx, err
 }
 
@@ -325,7 +335,7 @@ func (s *TransactionService) GetTransactionsByUserGTIPID(gtipID string, page, pa
 // AssignTransactionWithGTIPIDs assigns a transaction to a recorder and reviewer using GTIP IDs
 func (s *TransactionService) AssignTransactionWithGTIPIDs(txID uint, recorderGTIPID, reviewerGTIPID string) error {
 	now := time.Now()
-	return s.db.Model(&models.Transaction{}).
+	err := s.db.Model(&models.Transaction{}).
 		Where("id = ?", txID).
 		Updates(map[string]interface{}{
 			"recorder_gt_ip_id": recorderGTIPID,
@@ -333,6 +343,10 @@ func (s *TransactionService) AssignTransactionWithGTIPIDs(txID uint, recorderGTI
 			"assigned_at":       now,
 			"status":            models.TransactionStatusAssigned,
 		}).Error
+	if err == nil {
+		_ = s.CopyItemsToRevisions(txID)
+	}
+	return err
 }
 
 // SaveTransactionItems saves items for a transaction
@@ -373,16 +387,15 @@ func (s *TransactionService) RecordTransactionWithItemsAndGTIPID(
 	erpNextDocName string,
 	items []models.TransactionItem) error {
 
-	// Mulai transaksi database
 	tx := s.db.Begin()
 	if tx.Error != nil {
 		return tx.Error
 	}
 
-	// Simpan status transaksi
 	now := time.Now()
-	quotaUsed := len(items) // Gunakan jumlah item sebagai kuota yang dipakai
+	quotaUsed := len(items)
 
+	// Update informasi transaksi
 	if err := tx.Model(&models.Transaction{}).
 		Where("id = ?", txID).
 		Updates(map[string]interface{}{
@@ -397,18 +410,18 @@ func (s *TransactionService) RecordTransactionWithItemsAndGTIPID(
 		return err
 	}
 
-	// Hapus item yang ada (jika ada)
+	// ❗️Hapus hanya dari transaction_items (bukan client_transaction_items)
 	if err := tx.Where("transaction_id = ?", txID).Delete(&models.TransactionItem{}).Error; err != nil {
 		tx.Rollback()
 		return err
 	}
 
-	// Set transaction ID untuk semua item
+	// Set TransactionID
 	for i := range items {
 		items[i].TransactionID = txID
 	}
 
-	// Simpan semua item baru
+	// Simpan item baru yang dicatat oleh recorder
 	if len(items) > 0 {
 		if err := tx.Create(&items).Error; err != nil {
 			tx.Rollback()
@@ -416,7 +429,6 @@ func (s *TransactionService) RecordTransactionWithItemsAndGTIPID(
 		}
 	}
 
-	// Commit transaksi database
 	return tx.Commit().Error
 }
 
@@ -502,13 +514,11 @@ func (s *TransactionService) GetTaskSummaryByRole(gtipId string, role string) (m
 
 // GetAllTransactionsDTOs gets all transactions with user names and optional filters
 func (s *TransactionService) GetAllTransactionsDTOs(status string, page, pageSize int, startDate, endDate *time.Time) ([]models.TransactionDTO, int64, error) {
-	// Get all transactions with filters
 	txs, total, err := s.GetAllTransactions(status, page, pageSize, startDate, endDate)
 	if err != nil {
 		return nil, 0, err
 	}
 
-	// Collect all GTIP IDs
 	gtipIDSet := make(map[string]bool)
 	for _, tx := range txs {
 		gtipIDSet[tx.GTIPID] = true
@@ -518,8 +528,6 @@ func (s *TransactionService) GetAllTransactionsDTOs(status string, page, pageSiz
 		if tx.ReviewerGTIPID != "" {
 			gtipIDSet[tx.ReviewerGTIPID] = true
 		}
-
-		// Add uploader GTIPIDs from document files
 		for _, file := range tx.DocumentFiles {
 			if file.UploadedByGTIPID != "" {
 				gtipIDSet[file.UploadedByGTIPID] = true
@@ -527,21 +535,27 @@ func (s *TransactionService) GetAllTransactionsDTOs(status string, page, pageSiz
 		}
 	}
 
-	// Convert set to slice
 	var gtipIDs []string
 	for id := range gtipIDSet {
 		gtipIDs = append(gtipIDs, id)
 	}
 
-	// Get user names
 	userNames, err := s.userInfoService.GetUserMapByGTIPIDs(gtipIDs)
 	if err != nil {
 		return nil, 0, err
 	}
 
-	// Convert to DTOs
-	txDTOs := models.TransactionDTOsFromTransactions(txs, userNames)
-	return txDTOs, total, nil
+	var dtos []models.TransactionDTO
+	for _, tx := range txs {
+		var clientItems []models.ClientTransactionItem
+		_ = s.db.Where("transaction_id = ?", tx.ID).Find(&clientItems).Error
+
+		dto := models.TransactionDTOFromTransaction(tx, userNames)
+		dto.ClientItems = clientItems
+		dtos = append(dtos, dto)
+	}
+
+	return dtos, total, nil
 }
 
 // GetTransactionDTOByID retrieves a transaction by ID and converts it to a DTO with user names
@@ -589,7 +603,6 @@ func (s *TransactionService) GetTransactionsDTOByUserGTIPID(gtipID string, page,
 	if startDate != nil {
 		query = query.Where("document_date >= ?", startDate)
 	}
-
 	if endDate != nil {
 		query = query.Where("document_date <= ?", endDate)
 	}
@@ -623,42 +636,56 @@ func (s *TransactionService) GetTransactionsDTOByUserGTIPID(gtipID string, page,
 		}
 	}
 
-	// Get user names
 	userNames, err := s.userInfoService.GetUserNamesMap(gtipIDs)
 	if err != nil {
-		// Log the error but continue with empty names
 		log.Printf("Error getting user names: %v", err)
 		userNames = make(map[string]string)
 	}
 
-	dtos := models.TransactionDTOsFromTransactions(transactions, userNames)
+	// Populate DTOs
+	var dtos []models.TransactionDTO
+	for _, tx := range transactions {
+		var clientItems []models.ClientTransactionItem
+		_ = s.db.Where("transaction_id = ?", tx.ID).Find(&clientItems).Error
+
+		dto := models.TransactionDTOFromTransaction(tx, userNames)
+		dto.ClientItems = clientItems
+		dtos = append(dtos, dto)
+	}
+
 	return dtos, total, nil
 }
 
 // GetRecorderAssignmentsByGTIPID gets transactions assigned to a recorder by GTIP ID
-func (s *TransactionService) GetRecorderAssignmentsByGTIPID(recorderGTIPID string, page, pageSize int, status string, startDate, endDate *time.Time) ([]models.Transaction, int64, error) {
+func (s *TransactionService) GetRecorderAssignmentsByGTIPID(
+	recorderGTIPID string,
+	page, pageSize int,
+	status string,
+	startDate, endDate *time.Time,
+) ([]models.Transaction, int64, error) {
 	var transactions []models.Transaction
 	var total int64
 
 	offset := (page - 1) * pageSize
+
 	query := s.db.Model(&models.Transaction{}).Where("recorder_gt_ip_id = ?", recorderGTIPID)
 
 	// Only show assigned and revision status transactions
 	if status != "" {
-		// If status filter is provided, use it (but verify it's valid)
 		query = query.Where("status = ?", status)
 	} else {
-		// Otherwise show only assigned and revision
-		query = query.Where("status IN ?", []models.TransactionStatus{models.TransactionStatusAssigned, models.TransactionStatusRevision})
+		query = query.Where("status IN ?", []models.TransactionStatus{
+			models.TransactionStatusAssigned,
+			models.TransactionStatusRevision,
+		})
 	}
 
 	// Apply date range filters if provided
 	if startDate != nil {
-		query = query.Where("document_date >= ?", startDate)
+		query = query.Where("document_date >= ?", *startDate)
 	}
-
 	if endDate != nil {
-		query = query.Where("document_date <= ?", endDate)
+		query = query.Where("document_date <= ?", *endDate)
 	}
 
 	// Count total
@@ -666,10 +693,11 @@ func (s *TransactionService) GetRecorderAssignmentsByGTIPID(recorderGTIPID strin
 		return nil, 0, err
 	}
 
-	// Get paginated transactions
+	// Preload related data including client items
 	err := query.
 		Preload("DocumentFiles").
 		Preload("Items").
+		Preload("ClientItems"). // ✅ Tambahan penting
 		Order("created_at desc").
 		Offset(offset).
 		Limit(pageSize).
@@ -744,6 +772,7 @@ func (s *TransactionService) GetReviewerAssignmentsByGTIPID(reviewerGTIPID strin
 	err := query.
 		Preload("DocumentFiles").
 		Preload("Items").
+		Preload("ClientItems"). // ✅ Tambahan penting
 		Order("created_at desc").
 		Offset(offset).
 		Limit(pageSize).

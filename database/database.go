@@ -54,5 +54,6 @@ func autoMigrate(db *gorm.DB) error {
 		&models.Transaction{},
 		&models.DocumentFile{},
 		&models.Report{},
+		&models.ClientTransactionItem{},
 	)
 }

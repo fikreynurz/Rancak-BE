@@ -6,31 +6,32 @@ import (
 
 // TransactionDTO adalah Data Transfer Object untuk transaksi yang menyertakan nama lengkap pengguna
 type TransactionDTO struct {
-	ID               uint              `json:"id"`
-	GTIPID           string            `json:"gtipId"`
-	UserFullName     string            `json:"userFullName"` // Nama lengkap pemilik transaksi
-	Type             TransactionType   `json:"type"`
-	Status           TransactionStatus `json:"status"`
-	Description      string            `json:"description"`
-	DocumentDate     time.Time         `json:"documentDate"`
-	DocumentFiles    []DocumentFileDTO `json:"documentFiles"`
-	Items            []TransactionItem `json:"items"`
-	RecorderGTIPID   string            `json:"recorderGtipId"`
-	RecorderID       *uint             `json:"recorderId"`
-	RecorderFullName string            `json:"recorderFullName"` // Nama lengkap recorder
-	ReviewerGTIPID   string            `json:"reviewerGtipId"`
-	ReviewerID       *uint             `json:"reviewerId"`
-	ReviewerFullName string            `json:"reviewerFullName"` // Nama lengkap reviewer
-	AssignedAt       *time.Time        `json:"assignedAt"`
-	RecordedAt       *time.Time        `json:"recordedAt"`
-	ReviewedAt       *time.Time        `json:"reviewedAt"`
-	SubmittedAt      *time.Time        `json:"submittedAt"`
-	ReviewNotes      string            `json:"reviewNotes"`
-	ERPNextDocType   string            `json:"erpNextDocType"`
-	ERPNextDocName   string            `json:"erpNextDocName"`
-	QuotaUsed        int               `json:"quotaUsed"`
-	CreatedAt        time.Time         `json:"createdAt"`
-	UpdatedAt        time.Time         `json:"updatedAt"`
+	ID               uint                    `json:"id"`
+	GTIPID           string                  `json:"gtipId"`
+	UserFullName     string                  `json:"userFullName"` // Nama lengkap pemilik transaksi
+	Type             TransactionType         `json:"type"`
+	Status           TransactionStatus       `json:"status"`
+	Description      string                  `json:"description"`
+	DocumentDate     time.Time               `json:"documentDate"`
+	DocumentFiles    []DocumentFileDTO       `json:"documentFiles"`
+	Items            []TransactionItem       `json:"items"`
+	ClientItems      []ClientTransactionItem `gorm:"foreignKey:TransactionID" json:"clientItems"` // Client items for the transaction
+	RecorderGTIPID   string                  `json:"recorderGtipId"`
+	RecorderID       *uint                   `json:"recorderId"`
+	RecorderFullName string                  `json:"recorderFullName"` // Nama lengkap recorder
+	ReviewerGTIPID   string                  `json:"reviewerGtipId"`
+	ReviewerID       *uint                   `json:"reviewerId"`
+	ReviewerFullName string                  `json:"reviewerFullName"` // Nama lengkap reviewer
+	AssignedAt       *time.Time              `json:"assignedAt"`
+	RecordedAt       *time.Time              `json:"recordedAt"`
+	ReviewedAt       *time.Time              `json:"reviewedAt"`
+	SubmittedAt      *time.Time              `json:"submittedAt"`
+	ReviewNotes      string                  `json:"reviewNotes"`
+	ERPNextDocType   string                  `json:"erpNextDocType"`
+	ERPNextDocName   string                  `json:"erpNextDocName"`
+	QuotaUsed        int                     `json:"quotaUsed"`
+	CreatedAt        time.Time               `json:"createdAt"`
+	UpdatedAt        time.Time               `json:"updatedAt"`
 }
 
 // TransactionDTOFromTransaction converts a Transaction model to a TransactionDTO
@@ -48,6 +49,7 @@ func TransactionDTOFromTransaction(tx Transaction, userNames map[string]string) 
 		DocumentDate:     tx.DocumentDate,
 		DocumentFiles:    documentFileDTOs,
 		Items:            tx.Items,
+		ClientItems:      tx.ClientItems,
 		RecorderGTIPID:   tx.RecorderGTIPID,
 		RecorderID:       tx.RecorderID,
 		RecorderFullName: userNames[tx.RecorderGTIPID],
