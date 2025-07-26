@@ -5,3 +5,4 @@
 .\main.exe
 .\.env
 devDB.conn.db
+main.exe
