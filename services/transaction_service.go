@@ -31,8 +31,30 @@ func NewTransactionService(db *gorm.DB, erpNextService *ERPNextService, userInfo
 
 // CreateTransaction creates a new transaction
 func (s *TransactionService) CreateTransaction(transaction *models.Transaction) error {
-	// Tidak perlu lagi memeriksa apakah user ada di database lokal
-	return s.db.Create(transaction).Error
+	// Ambil user dan preload quota
+	var user models.User
+	if err := s.db.Preload("Quota").Where("gt_ip_id = ?", transaction.GTIPID).First(&user).Error; err != nil {
+		return fmt.Errorf("user not found: %w", err)
+	}
+
+	// Cek quota user
+	if user.Quota.Used >= user.Quota.Total {
+		return fmt.Errorf("quota exceeded: you have no remaining quota")
+	}
+
+	// Simpan transaksi
+	if err := s.db.Create(transaction).Error; err != nil {
+		return err
+	}
+
+	// Tambahkan usage
+	if err := s.db.Model(&models.Quota{}).
+		Where("gt_ip_id = ?", transaction.GTIPID).
+		UpdateColumn("used", gorm.Expr("used + ?", 1)).Error; err != nil {
+		return fmt.Errorf("failed to increment quota usage: %w", err)
+	}
+
+	return nil
 }
 
 // GetTransactionByID retrieves a transaction by ID
