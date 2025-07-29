@@ -18,7 +18,7 @@ func NewERPNextProxyHandler(proxyService *services.ERPNextProxyService) *ERPNext
 func (h *ERPNextProxyHandler) GetUOM(c *gin.Context) {
 	// Forward query string (limit_start, limit_page_length, dll)
 	query := c.Request.URL.RawQuery
-	data, err := h.ProxyService.ProxyRequest("/resource/UOM", query)
+	data, err := h.ProxyService.ProxyRequest("/resource/UOM?limit_start=0&limit_page_length=2500", query)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to fetch data from ERPNext"})
 		return

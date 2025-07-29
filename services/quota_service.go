@@ -139,20 +139,23 @@ func (s *QuotaService) GetUserQuotaByGTIPID(gtipID string) (*models.Quota, error
 	var quota models.Quota
 	err := s.db.Where("gt_ip_id = ?", gtipID).First(&quota).Error
 
-	// If quota not found, create a default one with 50 units and 0 limit
 	if err == gorm.ErrRecordNotFound {
+		// Cari user dengan GTIP ID
+		var user models.User
+		if errUser := s.db.Where("gt_ip_id = ?", gtipID).First(&user).Error; errUser != nil {
+			return nil, errUser
+		}
 		quota = models.Quota{
 			GTIPID: gtipID,
-			Total:  50, // Default 50 quota units for each client
+			UserID: user.ID, // <-- pastikan user_id diisi benar!
+			Total:  50,
 			Used:   0,
-			Limit:  0, // Default limit is 0 (unlimited)
+			Limit:  0,
 		}
 		err = s.db.Create(&quota).Error
 	}
 
-	// Calculate remaining
 	quota.Remaining = quota.Total - quota.Used
-
 	return &quota, err
 }
 

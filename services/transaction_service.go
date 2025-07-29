@@ -47,13 +47,6 @@ func (s *TransactionService) CreateTransaction(transaction *models.Transaction) 
 		return err
 	}
 
-	// Tambahkan usage
-	if err := s.db.Model(&models.Quota{}).
-		Where("gt_ip_id = ?", transaction.GTIPID).
-		UpdateColumn("used", gorm.Expr("used + ?", 1)).Error; err != nil {
-		return fmt.Errorf("failed to increment quota usage: %w", err)
-	}
-
 	return nil
 }
 
@@ -430,6 +423,16 @@ func (s *TransactionService) RecordTransactionWithItemsAndGTIPID(
 		}).Error; err != nil {
 		tx.Rollback()
 		return err
+	}
+
+	// Kurangi quota sesuai jumlah item yang direkam
+	if quotaUsed > 0 {
+		if err := tx.Model(&models.Quota{}).
+			Where("gt_ip_id = ?", recorderGTIPID).
+			UpdateColumn("used", gorm.Expr("used + ?", quotaUsed)).Error; err != nil {
+			tx.Rollback()
+			return fmt.Errorf("failed to increment quota usage: %w", err)
+		}
 	}
 
 	// ❗️Hapus hanya dari transaction_items (bukan client_transaction_items)
