@@ -188,6 +188,66 @@ func (s *ERPNextService) GetFinancialStatements(reportType, period, fiscalYear s
 	return response.Message.Result, nil
 }
 
+// ProfitAndLossData me-map hasil P&L Statement dari ERPNext
+type ProfitAndLossData struct {
+	Result        []map[string]interface{} `json:"result"`
+	Columns       []map[string]interface{} `json:"columns"`
+	Chart         map[string]interface{}   `json:"chart"`
+	ReportSummary []map[string]interface{} `json:"report_summary"`
+	ExecutionTime float64                  `json:"execution_time"`
+}
+
+// GetProfitAndLossStatement mengambil Profit and Loss Statement dari ERPNext
+// - company: nama atau ID Company di ERPNext
+// - periodStart, periodEnd: format "YYYY-MM-DD"
+func (s *ERPNextService) GetProfitAndLossStatement(
+	company, periodStart, periodEnd string,
+) (*ProfitAndLossData, error) {
+	// 1. Siapkan payload body
+	payload := map[string]interface{}{
+		"report_name": "Profit and Loss Statement",
+		"filters": map[string]interface{}{
+			"company":                   company,
+			"period_start_date":         periodStart,
+			"period_end_date":           periodEnd,
+			"periodicity":               "Monthly",
+			"accumulated_values":        1,
+			"ignore_closing_entries":    1,
+			"with_period_closing_entry": 0,
+			"show_income_and_expense":   1,
+		},
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return nil, fmt.Errorf("marshal P&L payload: %w", err)
+	}
+
+	// 2. Kirim request ke ERPNext
+	endpoint := fmt.Sprintf("%s/method/frappe.desk.query_report.run", s.BaseURL)
+	req, err := http.NewRequest("POST", endpoint, bytes.NewReader(body))
+	if err != nil {
+		return nil, fmt.Errorf("create P&L request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", fmt.Sprintf("token %s:%s", s.APIKey, s.Secret))
+
+	resp, err := s.Client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("exec P&L request: %w", err)
+	}
+	defer resp.Body.Close()
+
+	// 3. Decode response
+	var wrapper struct {
+		Message ProfitAndLossData `json:"message"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&wrapper); err != nil {
+		return nil, fmt.Errorf("decode P&L response: %w", err)
+	}
+
+	return &wrapper.Message, nil
+}
+
 // TestConnection tests the connection to ERPNext
 func (s *ERPNextService) TestConnection() (bool, error) {
 	log.Printf("Testing ERPNext connection to %s", s.BaseURL)
@@ -394,7 +454,7 @@ func (s *ERPNextService) CreateStockEntry(item map[string]interface{}, qty float
 		"uom":                       uom,
 		"stock_uom":                 stockUOM,
 		"conversion_factor":         1,
-		"expense_account":           fmt.Sprintf("Stock Adjustment - %s", abbr),
+		"expense_account":           fmt.Sprintf("Cost of Goods Sold - %s", abbr),
 		"cost_center":               fmt.Sprintf("Main - %s", abbr),
 		"allow_zero_valuation_rate": 1,
 	}

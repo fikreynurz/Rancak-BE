@@ -926,6 +926,7 @@ func (s *TransactionService) prepareERPNextItems(srcItems []models.TransactionIt
 		if _, ok := item["warehouse"]; !ok {
 			item["warehouse"] = defaultWarehouse
 		}
+		// Set account fields dinamis sesuai abbr
 		item["income_account"] = fmt.Sprintf("Sales - %s", abbr)
 		item["expense_account"] = fmt.Sprintf("Cost of Goods Sold - %s", abbr)
 		item["stock_received_but_not_billed"] = fmt.Sprintf("Stock Received But Not Billed - %s", abbr)
@@ -1075,13 +1076,10 @@ func (s *TransactionService) convertItemsToERPNextFormat(items []models.Transact
 			"conversion_factor": 1.0, // Default conversion factor
 			"discount_amount":   item.Discount,
 			"amount":            item.Total,
-			"income_account":    "Sales - GTI",              // Updated to match CoA in ERPNext
-			"expense_account":   "Cost of Goods Sold - GTI", // Updated to match CoA in ERPNext
+			// Account fields will be set in prepareERPNextItems (dinamis by abbr)
 		}
 
-		// Add stock received but not billed account for purchase items
-		// Will be ignored by ERPNext for sales items
-		result[i]["stock_received_but_not_billed"] = "Stock Received But Not Billed - GTI"
+		// stock_received_but_not_billed will be set in prepareERPNextItems
 	}
 
 	return result
