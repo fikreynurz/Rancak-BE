@@ -58,9 +58,44 @@ func (s *UserInfoService) GetUserMapByGTIPIDs(gtipIDs []string) (map[string]stri
 	return userMap, nil
 }
 
+// GetUserEmailsMapByGTIPIDs retrieves multiple users' email addresses by their GTIP IDs
+// Returns a map of GTIP ID -> Email
+func (s *UserInfoService) GetUserEmailsMapByGTIPIDs(gtipIDs []string) (map[string]string, error) {
+	var users []models.User
+	userMap := make(map[string]string)
+
+	if len(gtipIDs) == 0 {
+		return userMap, nil
+	}
+
+	if err := s.db.Where("gt_ip_id IN ?", gtipIDs).Find(&users).Error; err != nil {
+		return nil, err
+	}
+
+	for _, user := range users {
+		userMap[user.GTIPID] = user.Email
+	}
+
+	// Untuk GTIP ID yang tidak ditemukan, gunakan ID-nya sendiri sebagai nama
+	for _, id := range gtipIDs {
+		if _, exists := userMap[id]; !exists {
+			userMap[id] = id
+		}
+	}
+
+	return userMap, nil
+}
+
 // GetUserNamesMap is an alias for GetUserMapByGTIPIDs
 // It retrieves multiple users' full names by their GTIP IDs
 // Returns a map of GTIP ID -> Full Name
 func (s *UserInfoService) GetUserNamesMap(gtipIDs []string) (map[string]string, error) {
 	return s.GetUserMapByGTIPIDs(gtipIDs)
+}
+
+// GetUserNamesMap is an alias for GetUserMapByGTIPIDs
+// It retrieves multiple users' full names by their GTIP IDs
+// Returns a map of GTIP ID -> Full Name
+func (s *UserInfoService) GetUserEmailsMap(gtipIDs []string) (map[string]string, error) {
+	return s.GetUserEmailsMapByGTIPIDs(gtipIDs)
 }

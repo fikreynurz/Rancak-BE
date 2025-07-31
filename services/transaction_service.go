@@ -776,7 +776,7 @@ func (s *TransactionService) GetReviewerAssignmentsByGTIPID(reviewerGTIPID strin
 		query = query.Where("status = ?", status)
 	} else {
 		// Otherwise show only assigned and revision
-		query = query.Where("status IN ?", []models.TransactionStatus{models.TransactionStatusRecorded, models.TransactionStatusRevision})
+		query = query.Where("status IN ?", []models.TransactionStatus{models.TransactionStatusRecorded, models.TransactionStatusRevision, models.TransactionStatusApproved})
 	}
 
 	// Apply date range filters if provided
@@ -845,12 +845,11 @@ func (s *TransactionService) submitToERPNext(tx *models.Transaction) (string, st
 	docType := getERPNextDocType(tx.Type)
 
 	// Get client name
-	fullName := s.getClientName(tx.GTIPID)
+	email := s.getClientEmail(tx.GTIPID)
 	shortID := truncateID(tx.GTIPID)
-	companyName := fmt.Sprintf("%s - %s", shortID, fullName)
-
+	companyName := fmt.Sprintf("%s - %s", shortID, email)
 	// Ensure company exists in ERPNext
-	if err := s.erpNextService.CreateCompanyIfNotExists(tx.GTIPID, fullName); err != nil {
+	if err := s.erpNextService.CreateCompanyIfNotExists(tx.GTIPID, email); err != nil {
 		log.Printf("❌ Failed to ensure company exists: %v", err)
 		return "", "", err
 	}
@@ -904,6 +903,18 @@ func (s *TransactionService) getClientName(gtipID string) string {
 	return "Unknown Client"
 }
 
+func (s *TransactionService) getClientEmail(gtipID string) string {
+	userEmails, err := s.userInfoService.GetUserEmailsMap([]string{gtipID})
+	if err == nil {
+		if email, ok := userEmails[gtipID]; ok && email != "" {
+			log.Printf("getClientEmail result: %s", email)
+			return email
+		}
+	}
+	log.Printf("getClientEmail result: Unknown Client")
+	return "Unknown Client"
+}
+
 func truncateID(id string) string {
 	if len(id) > 8 {
 		return id[:8]
@@ -914,8 +925,8 @@ func truncateID(id string) string {
 func (s *TransactionService) getCompanyAbbrWithFallback(company string) string {
 	abbr, err := s.erpNextService.GetCompanyAbbr(company)
 	if err != nil {
-		log.Printf("⚠️ Failed to fetch company abbreviation: %v. Fallback to GTI", err)
-		return "GTI"
+		log.Printf("⚠️ Failed to fetch company abbreviation: %v", err)
+		return err.Error()
 	}
 	return abbr
 }

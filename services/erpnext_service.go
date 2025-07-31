@@ -517,6 +517,17 @@ func (s *ERPNextService) CreateItem(item map[string]interface{}) error {
 		"default_warehouse": item["warehouse"],
 	}
 
+	// Tambahkan expense_account jika warehouse dan company abbr tersedia
+	if wh, ok := item["warehouse"].(string); ok && wh != "" {
+		// Coba tebak nama company dari warehouse, format: "Stores - ABR"
+		parts := strings.Split(wh, " - ")
+		abbr := "GTI"
+		if len(parts) == 2 {
+			abbr = parts[1]
+		}
+		itemData["expense_account"] = fmt.Sprintf("Cost of Goods Sold - %s", abbr)
+	}
+
 	_, err := s.CreateDocument("Item", itemData)
 	if err != nil {
 		return fmt.Errorf("failed to create item %v: %w", item["item_code"], err)
@@ -650,19 +661,168 @@ func (s *ERPNextService) GetCompanyAbbr(companyName string) (string, error) {
 	return response.Data.Abbr, nil
 }
 
-// SubmitDocument submits a document in ERPNext
-// SubmitDocument submits a document in ERPNext, with fallback if ERPNext expects 'doc'
+func (s *ERPNextService) UpdateDocument(docType, docName string, data map[string]interface{}) error {
+	endpoint := fmt.Sprintf("%s/resource/%s/%s", s.BaseURL, docType, docName)
+	jsonData, err := json.Marshal(data)
+	if err != nil {
+		return fmt.Errorf("failed to marshal update data: %w", err)
+	}
+
+	req, err := http.NewRequest("PUT", endpoint, bytes.NewBuffer(jsonData))
+	if err != nil {
+		return fmt.Errorf("failed to create update request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", fmt.Sprintf("token %s:%s", s.APIKey, s.Secret))
+
+	resp, err := s.Client.Do(req)
+	if err != nil {
+		return fmt.Errorf("update request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	body, _ := ioutil.ReadAll(resp.Body)
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		log.Printf("✅ Successfully updated %s %s", docType, docName)
+		return nil
+	}
+
+	return fmt.Errorf("update failed: %s", string(body))
+}
+
+func (s *ERPNextService) UpdateExpenseAccountToCOGS(docType, docName, abbr string) error {
+	doc, err := s.GetDocument(docType, docName)
+	if err != nil {
+		return fmt.Errorf("failed to fetch document: %w", err)
+	}
+
+	itemsRaw, ok := doc["items"].([]interface{})
+	if !ok {
+		return fmt.Errorf("items field missing or invalid")
+	}
+
+	updated := false
+	for _, raw := range itemsRaw {
+		item, ok := raw.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		expense, _ := item["expense_account"].(string)
+		if strings.HasPrefix(expense, "Stock In Hand") {
+			newExpense := fmt.Sprintf("Cost of Goods Sold - %s", abbr)
+			item["expense_account"] = newExpense
+			updated = true
+		}
+	}
+
+	if updated {
+		updatePayload := map[string]interface{}{
+			"items": itemsRaw,
+		}
+		if err := s.UpdateDocument(docType, docName, updatePayload); err != nil {
+			return fmt.Errorf("failed to update expense_account: %w", err)
+		}
+		log.Printf("✅ expense_account updated to Cost of Goods Sold - %s", abbr)
+	} else {
+		log.Printf("ℹ️ No items needed expense_account update")
+	}
+	return nil
+}
+
+// SubmitDocument submits a document in ERPNext, with fallback if ERPNext expects 'doc'.
+// Now it also auto-updates warehouse default_inventory_account if needed,
+// and updates expense_account in items before submit.
 func (s *ERPNextService) SubmitDocument(docType, docName string) error {
 	if docType == "" || docName == "" {
 		return fmt.Errorf("docType and docName must not be empty")
 	}
 
+	// Step 1: Special handling for Purchase Invoice
+	if docType == "Purchase Invoice" {
+		log.Printf("🔎 Pre-check: Fetching document %s - %s for warehouse/account validation...", docType, docName)
+		doc, err := s.GetDocument(docType, docName)
+		if err != nil {
+			log.Printf("⚠️ Failed to fetch doc before submit: %v", err)
+		} else {
+			company, _ := doc["company"].(string)
+			items, _ := doc["items"].([]interface{})
+			if company != "" && len(items) > 0 {
+				firstItem, _ := items[0].(map[string]interface{})
+				warehouse, _ := firstItem["warehouse"].(string)
+
+				var targetAccount string
+				abbr, err := s.GetCompanyAbbr(company)
+				if err != nil {
+					log.Printf("⚠️ Failed to get company abbreviation: %v", err)
+				} else if warehouse != "" {
+					targetAccount = fmt.Sprintf("Cost of Goods Sold - %s", abbr)
+					stockInHand := fmt.Sprintf("Stock In Hand - %s", abbr)
+
+					// Step 1a: Update warehouse default_inventory_account
+					warehouseDoc, err := s.GetDocument("Warehouse", warehouse)
+					if err != nil {
+						log.Printf("⚠️ Failed to get warehouse doc: %v", err)
+					} else {
+						currentAccount, _ := warehouseDoc["default_inventory_account"].(string)
+						if currentAccount == "" || currentAccount == stockInHand {
+							log.Printf("✏️ Updating warehouse %s default_inventory_account from '%s' to '%s'", warehouse, currentAccount, targetAccount)
+							updatePayload := map[string]interface{}{
+								"default_inventory_account": targetAccount,
+							}
+							if err := s.UpdateDocument("Warehouse", warehouse, updatePayload); err != nil {
+								log.Printf("❌ Failed to update warehouse default_inventory_account: %v", err)
+							} else {
+								log.Printf("✅ Warehouse %s default_inventory_account updated to %s", warehouse, targetAccount)
+							}
+						} else {
+							log.Printf("ℹ️ Warehouse %s already has correct default_inventory_account: %s", warehouse, currentAccount)
+						}
+					}
+
+					// Step 1b: Update expense_account di semua items (langsung PATCH ke ERPNext)
+					for idx, item := range items {
+						if itemMap, ok := item.(map[string]interface{}); ok {
+							oldAccount, _ := itemMap["expense_account"].(string)
+							if oldAccount != targetAccount {
+								log.Printf("✏️ Updating item[%d] expense_account from '%s' to '%s'", idx, oldAccount, targetAccount)
+								itemMap["expense_account"] = targetAccount
+							}
+						}
+					}
+
+					// Update ke ERPNext: PATCH /api/resource/Purchase Invoice/{name}
+					updatePayload := map[string]interface{}{
+						"items": items,
+					}
+					endpoint := fmt.Sprintf("%s/api/resource/%s/%s", s.BaseURL, url.PathEscape(docType), url.PathEscape(docName))
+					jsonData, _ := json.Marshal(updatePayload)
+					req, _ := http.NewRequest("PUT", endpoint, bytes.NewBuffer(jsonData))
+					req.Header.Set("Content-Type", "application/json")
+					req.Header.Set("Authorization", fmt.Sprintf("token %s:%s", s.APIKey, s.Secret))
+
+					resp, err := s.Client.Do(req)
+					if err != nil {
+						log.Printf("❌ Failed to update items expense_account: %v", err)
+					} else {
+						defer resp.Body.Close()
+						body, _ := ioutil.ReadAll(resp.Body)
+						if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+							log.Printf("✅ Successfully updated items expense_account before submit")
+						} else {
+							log.Printf("❌ Failed to update items expense_account: %s", string(body))
+						}
+					}
+				}
+			}
+		}
+	}
+
+	// Step 2: Normal submit
 	endpoint := fmt.Sprintf("%s/method/frappe.client.submit", s.BaseURL)
 	payload := map[string]interface{}{
 		"doctype": docType,
 		"name":    docName,
 	}
-
 	jsonData, err := json.Marshal(payload)
 	if err != nil {
 		return fmt.Errorf("failed to marshal payload: %w", err)
@@ -691,19 +851,17 @@ func (s *ERPNextService) SubmitDocument(docType, docName string) error {
 		return nil
 	}
 
-	// Attempt to parse exception type
+	// Step 3: Fallback jika ERPNext butuh full doc
 	var errResp map[string]interface{}
 	if err := json.Unmarshal(body, &errResp); err == nil {
 		if exc, ok := errResp["exception"].(string); ok && strings.Contains(exc, "missing 1 required positional argument: 'doc'") {
 			log.Printf("⚠️ ERPNext expects full document object. Attempting fallback...")
 
-			// Fetch full document
 			fetchedDoc, fetchErr := s.GetDocument(docType, docName)
 			if fetchErr != nil {
 				return fmt.Errorf("fallback fetch failed: %w", fetchErr)
 			}
 
-			// Try submitting with full doc
 			fallbackPayload := map[string]interface{}{
 				"doc": fetchedDoc,
 			}
@@ -731,41 +889,10 @@ func (s *ERPNextService) SubmitDocument(docType, docName string) error {
 				return nil
 			}
 
-			// Handle NegativeStockError and auto-add stock
-			if strings.Contains(string(body), "NegativeStockError") {
-				log.Printf("⚠️ Detected NegativeStockError, trying to fix by adding stock...")
-
-				doc, err := s.GetDocument(docType, docName)
-				if err != nil {
-					log.Printf("❌ Failed to fetch doc for restocking: %v", err)
-					return fmt.Errorf("cannot auto-restock: %w", err)
-				}
-
-				items, _ := doc["items"].([]interface{})
-				var restockItems []map[string]interface{}
-
-				for _, raw := range items {
-					it, ok := raw.(map[string]interface{})
-					if !ok {
-						continue
-					}
-					restockItems = append(restockItems, it)
-				}
-
-				warehouse, _ := restockItems[0]["warehouse"].(string)
-				if err := s.createStockEntryForItems(restockItems, warehouse); err != nil {
-					return fmt.Errorf("restocking failed: %w", err)
-				}
-
-				log.Printf("✅ Retrying submission after stock added...")
-				return s.SubmitDocument(docType, docName) // retry submission
-			}
-
 			return fmt.Errorf("fallback submit failed: %s", string(fallbackBody))
 		}
 	}
 
-	// Default error output
 	log.Printf("[ERPNext][SubmitDocument] ❌ Failed to submit %s %s: %s", docType, docName, string(body))
 	return fmt.Errorf("submit failed: %s", string(body))
 }
