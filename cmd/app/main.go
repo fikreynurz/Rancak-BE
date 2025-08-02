@@ -88,6 +88,7 @@ func main() {
 		api.GET("/erpnext/item-groups", erpNextProxyHandler.GetItemGroups)
 		api.POST("/erpnext/items", erpNextProxyHandler.CreateItem)
 		api.GET("/erpnext/items/:item_code", erpNextProxyHandler.GetItemByCode)
+		api.POST("/erpnext/update-expense-account", handlers.NewExpenseAccountHandler(erpNextService).UpdateDocumentExpenseAccount)
 
 		// Auth routes
 		auth := api.Group("/auth")

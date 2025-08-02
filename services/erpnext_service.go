@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"finance-manager/config"
 	"fmt"
+	"io"
 	"io/ioutil"
 	"log"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -186,6 +189,66 @@ func (s *ERPNextService) GetFinancialStatements(reportType, period, fiscalYear s
 	}
 
 	return response.Message.Result, nil
+}
+
+// ProfitAndLossData me-map hasil P&L Statement dari ERPNext
+type ProfitAndLossData struct {
+	Result        []map[string]interface{} `json:"result"`
+	Columns       []map[string]interface{} `json:"columns"`
+	Chart         map[string]interface{}   `json:"chart"`
+	ReportSummary []map[string]interface{} `json:"report_summary"`
+	ExecutionTime float64                  `json:"execution_time"`
+}
+
+// GetProfitAndLossStatement mengambil Profit and Loss Statement dari ERPNext
+// - company: nama atau ID Company di ERPNext
+// - periodStart, periodEnd: format "YYYY-MM-DD"
+func (s *ERPNextService) GetProfitAndLossStatement(
+	company, periodStart, periodEnd string,
+) (*ProfitAndLossData, error) {
+	// 1. Siapkan payload body
+	payload := map[string]interface{}{
+		"report_name": "Profit and Loss Statement",
+		"filters": map[string]interface{}{
+			"company":                   company,
+			"period_start_date":         periodStart,
+			"period_end_date":           periodEnd,
+			"periodicity":               "Monthly",
+			"accumulated_values":        1,
+			"ignore_closing_entries":    1,
+			"with_period_closing_entry": 0,
+			"show_income_and_expense":   1,
+		},
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return nil, fmt.Errorf("marshal P&L payload: %w", err)
+	}
+
+	// 2. Kirim request ke ERPNext
+	endpoint := fmt.Sprintf("%s/method/frappe.desk.query_report.run", s.BaseURL)
+	req, err := http.NewRequest("POST", endpoint, bytes.NewReader(body))
+	if err != nil {
+		return nil, fmt.Errorf("create P&L request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", fmt.Sprintf("token %s:%s", s.APIKey, s.Secret))
+
+	resp, err := s.Client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("exec P&L request: %w", err)
+	}
+	defer resp.Body.Close()
+
+	// 3. Decode response
+	var wrapper struct {
+		Message ProfitAndLossData `json:"message"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&wrapper); err != nil {
+		return nil, fmt.Errorf("decode P&L response: %w", err)
+	}
+
+	return &wrapper.Message, nil
 }
 
 // TestConnection tests the connection to ERPNext
@@ -394,7 +457,7 @@ func (s *ERPNextService) CreateStockEntry(item map[string]interface{}, qty float
 		"uom":                       uom,
 		"stock_uom":                 stockUOM,
 		"conversion_factor":         1,
-		"expense_account":           fmt.Sprintf("Stock Adjustment - %s", abbr),
+		"expense_account":           fmt.Sprintf("Cost of Goods Sold - %s", abbr),
 		"cost_center":               fmt.Sprintf("Main - %s", abbr),
 		"allow_zero_valuation_rate": 1,
 	}
@@ -455,6 +518,17 @@ func (s *ERPNextService) CreateItem(item map[string]interface{}) error {
 		"is_stock_item":     1,
 		"item_group":        "Products",
 		"default_warehouse": item["warehouse"],
+	}
+
+	// Tambahkan expense_account jika warehouse dan company abbr tersedia
+	if wh, ok := item["warehouse"].(string); ok && wh != "" {
+		// Coba tebak nama company dari warehouse, format: "Stores - ABR"
+		parts := strings.Split(wh, " - ")
+		abbr := "GTI"
+		if len(parts) == 2 {
+			abbr = parts[1]
+		}
+		itemData["expense_account"] = fmt.Sprintf("Cost of Goods Sold - %s", abbr)
 	}
 
 	_, err := s.CreateDocument("Item", itemData)
@@ -590,19 +664,88 @@ func (s *ERPNextService) GetCompanyAbbr(companyName string) (string, error) {
 	return response.Data.Abbr, nil
 }
 
-// SubmitDocument submits a document in ERPNext
-// SubmitDocument submits a document in ERPNext, with fallback if ERPNext expects 'doc'
+func (s *ERPNextService) UpdateDocument(docType, docName string, data map[string]interface{}) error {
+	endpoint := fmt.Sprintf("%s/resource/%s/%s", s.BaseURL, docType, docName)
+	jsonData, err := json.Marshal(data)
+	if err != nil {
+		return fmt.Errorf("failed to marshal update data: %w", err)
+	}
+
+	req, err := http.NewRequest("PUT", endpoint, bytes.NewBuffer(jsonData))
+	if err != nil {
+		return fmt.Errorf("failed to create update request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", fmt.Sprintf("token %s:%s", s.APIKey, s.Secret))
+
+	resp, err := s.Client.Do(req)
+	if err != nil {
+		return fmt.Errorf("update request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	body, _ := ioutil.ReadAll(resp.Body)
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		log.Printf("✅ Successfully updated %s %s", docType, docName)
+		return nil
+	}
+
+	return fmt.Errorf("update failed: %s", string(body))
+}
+
+func (s *ERPNextService) UpdateExpenseAccountToCOGS(docType, docName, abbr string) error {
+	doc, err := s.GetDocument(docType, docName)
+	if err != nil {
+		return fmt.Errorf("failed to fetch document: %w", err)
+	}
+
+	itemsRaw, ok := doc["items"].([]interface{})
+	if !ok {
+		return fmt.Errorf("items field missing or invalid")
+	}
+
+	updated := false
+	for _, raw := range itemsRaw {
+		item, ok := raw.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		expense, _ := item["expense_account"].(string)
+		if strings.HasPrefix(expense, "Stock In Hand") {
+			newExpense := fmt.Sprintf("Cost of Goods Sold - %s", abbr)
+			item["expense_account"] = newExpense
+			updated = true
+		}
+	}
+
+	if updated {
+		updatePayload := map[string]interface{}{
+			"items": itemsRaw,
+		}
+		if err := s.UpdateDocument(docType, docName, updatePayload); err != nil {
+			return fmt.Errorf("failed to update expense_account: %w", err)
+		}
+		log.Printf("✅ expense_account updated to Cost of Goods Sold - %s", abbr)
+	} else {
+		log.Printf("ℹ️ No items needed expense_account update")
+	}
+	return nil
+}
+
+// SubmitDocument submits a document in ERPNext, with fallback if ERPNext expects 'doc'.
 func (s *ERPNextService) SubmitDocument(docType, docName string) error {
 	if docType == "" || docName == "" {
 		return fmt.Errorf("docType and docName must not be empty")
 	}
+
+	// Submit document directly without modifying expense accounts
+	log.Printf("📝 Submitting document: %s - %s", docType, docName)
 
 	endpoint := fmt.Sprintf("%s/method/frappe.client.submit", s.BaseURL)
 	payload := map[string]interface{}{
 		"doctype": docType,
 		"name":    docName,
 	}
-
 	jsonData, err := json.Marshal(payload)
 	if err != nil {
 		return fmt.Errorf("failed to marshal payload: %w", err)
@@ -631,19 +774,17 @@ func (s *ERPNextService) SubmitDocument(docType, docName string) error {
 		return nil
 	}
 
-	// Attempt to parse exception type
+	// Step 3: Fallback jika ERPNext butuh full doc
 	var errResp map[string]interface{}
 	if err := json.Unmarshal(body, &errResp); err == nil {
 		if exc, ok := errResp["exception"].(string); ok && strings.Contains(exc, "missing 1 required positional argument: 'doc'") {
 			log.Printf("⚠️ ERPNext expects full document object. Attempting fallback...")
 
-			// Fetch full document
 			fetchedDoc, fetchErr := s.GetDocument(docType, docName)
 			if fetchErr != nil {
 				return fmt.Errorf("fallback fetch failed: %w", fetchErr)
 			}
 
-			// Try submitting with full doc
 			fallbackPayload := map[string]interface{}{
 				"doc": fetchedDoc,
 			}
@@ -671,41 +812,10 @@ func (s *ERPNextService) SubmitDocument(docType, docName string) error {
 				return nil
 			}
 
-			// Handle NegativeStockError and auto-add stock
-			if strings.Contains(string(body), "NegativeStockError") {
-				log.Printf("⚠️ Detected NegativeStockError, trying to fix by adding stock...")
-
-				doc, err := s.GetDocument(docType, docName)
-				if err != nil {
-					log.Printf("❌ Failed to fetch doc for restocking: %v", err)
-					return fmt.Errorf("cannot auto-restock: %w", err)
-				}
-
-				items, _ := doc["items"].([]interface{})
-				var restockItems []map[string]interface{}
-
-				for _, raw := range items {
-					it, ok := raw.(map[string]interface{})
-					if !ok {
-						continue
-					}
-					restockItems = append(restockItems, it)
-				}
-
-				warehouse, _ := restockItems[0]["warehouse"].(string)
-				if err := s.createStockEntryForItems(restockItems, warehouse); err != nil {
-					return fmt.Errorf("restocking failed: %w", err)
-				}
-
-				log.Printf("✅ Retrying submission after stock added...")
-				return s.SubmitDocument(docType, docName) // retry submission
-			}
-
 			return fmt.Errorf("fallback submit failed: %s", string(fallbackBody))
 		}
 	}
 
-	// Default error output
 	log.Printf("[ERPNext][SubmitDocument] ❌ Failed to submit %s %s: %s", docType, docName, string(body))
 	return fmt.Errorf("submit failed: %s", string(body))
 }
@@ -734,6 +844,377 @@ func (s *ERPNextService) GetDocument(docType, docName string) (map[string]interf
 		return nil, fmt.Errorf("decode doc failed: %w", err)
 	}
 	return res.Data, nil
+}
+
+// UpdateItemsExpenseAccountToCOGS updates all expense_account fields in a document's items to COGS
+func (s *ERPNextService) UpdateItemsExpenseAccountToCOGS(docType, docName, company string) error {
+	doc, err := s.GetDocument(docType, docName)
+	if err != nil {
+		return fmt.Errorf("failed to fetch document: %w", err)
+	}
+
+	itemsRaw, ok := doc["items"].([]interface{})
+	if !ok {
+		return fmt.Errorf("items field missing or invalid in %s %s", docType, docName)
+	}
+
+	abbr, err := s.GetCompanyAbbr(company)
+	if err != nil {
+		return fmt.Errorf("failed to get company abbreviation: %w", err)
+	}
+
+	targetAccount := fmt.Sprintf("Cost of Goods Sold - %s", abbr)
+	updated := false
+
+	for _, raw := range itemsRaw {
+		item, ok := raw.(map[string]interface{})
+		if !ok {
+			continue
+		}
+
+		expense, _ := item["expense_account"].(string)
+		if expense != targetAccount {
+			item["expense_account"] = targetAccount
+			updated = true
+			log.Printf("✏️ Updating expense_account from '%s' to '%s'", expense, targetAccount)
+		}
+	}
+
+	if updated {
+		updatePayload := map[string]interface{}{
+			"items": itemsRaw,
+		}
+		if err := s.UpdateDocument(docType, docName, updatePayload); err != nil {
+			return fmt.Errorf("failed to update expense_account: %w", err)
+		}
+		log.Printf("✅ All items in %s %s now use COGS (%s)", docType, docName, targetAccount)
+	} else {
+		log.Printf("ℹ️ All items in %s %s already using COGS", docType, docName)
+	}
+
+	return nil
+}
+
+func logFailedJSON(prefix string, payload, responseBody []byte, err error) {
+	timestamp := time.Now().Format("20060102_150405")
+	filename := fmt.Sprintf("debug_%s_%s.json", prefix, timestamp)
+	data := map[string]interface{}{
+		"time":    timestamp,
+		"error":   fmt.Sprintf("%v", err),
+		"payload": json.RawMessage(payload),
+		"response": func() json.RawMessage {
+			if responseBody != nil {
+				return json.RawMessage(responseBody)
+			}
+			return nil
+		}(),
+	}
+	fileContent, _ := json.MarshalIndent(data, "", "  ")
+	_ = os.WriteFile(filename, fileContent, 0644)
+	log.Printf("📦 Saved debug file: %s", filename)
+}
+
+func (s *ERPNextService) UpdateDocumentExpenseAccount(docType, docName string) (string, error) {
+	log.Printf("🔄 Starting expense account update workflow for %s: %s", docType, docName)
+
+	// Step 0: Get original document & check status
+	originalDoc, err := s.GetDocument(docType, docName)
+	if err != nil {
+		return "", fmt.Errorf("failed to fetch document: %w", err)
+	}
+	docStatus, _ := originalDoc["docstatus"].(float64)
+	if docStatus != 1 {
+		return "", fmt.Errorf("document must be submitted (docstatus=1); current: %.0f", docStatus)
+	}
+	company, _ := originalDoc["company"].(string)
+	log.Printf("ℹ️ Document company: %s", company)
+
+	// Step 1: Cancel original
+	log.Printf("📝 Step 1: Canceling %s: %s", docType, docName)
+	if err := s.CancelDocument(docType, docName); err != nil {
+		return "", fmt.Errorf("failed to cancel: %w", err)
+	}
+	log.Printf("✅ Document canceled successfully")
+
+	// Step 2: Clone document manually
+	log.Printf("📝 Step 2: Cloning document manually")
+	amendedDoc := cleanForClone(originalDoc, docName)
+
+	// POST new document
+	insertEndpoint := fmt.Sprintf("%s/resource/%s", s.BaseURL, url.PathEscape(docType))
+	payload, _ := json.Marshal(amendedDoc)
+	req, _ := http.NewRequest("POST", insertEndpoint, bytes.NewBuffer(payload))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", fmt.Sprintf("token %s:%s", s.APIKey, s.Secret))
+
+	resp, err := s.Client.Do(req)
+	var newDocName string
+
+	if err != nil || resp.StatusCode >= 400 {
+		var body []byte
+		if resp != nil {
+			body, _ = ioutil.ReadAll(resp.Body)
+			resp.Body.Close()
+		}
+		// Auto-log JSON error lengkap
+		logFailedJSON("manual_clone", payload, body, err)
+		statusCode := 0
+		if resp != nil {
+			statusCode = resp.StatusCode
+		}
+		return "", fmt.Errorf("manual clone failed: HTTP %d %v - %s",
+			statusCode, err, string(body))
+	}
+
+	body, _ := ioutil.ReadAll(resp.Body)
+	resp.Body.Close()
+
+	var result map[string]interface{}
+	if err := json.Unmarshal(body, &result); err == nil {
+		if data, ok := result["data"].(map[string]interface{}); ok {
+			if name, ok := data["name"].(string); ok && name != "" {
+				newDocName = name
+				log.Printf("✅ Amendment created via manual clone: %s", newDocName)
+			}
+		}
+	}
+	if newDocName == "" {
+		// Extra log jika parsing JSON gagal
+		logFailedJSON("manual_clone_no_name", payload, body, nil)
+		return "", fmt.Errorf("failed to get new document name from clone response")
+	}
+
+	// Step 3: Update expense_account to COGS
+	log.Printf("📝 Step 3: Updating expense_account to COGS")
+	if err := s.UpdateItemsExpenseAccountToCOGS(docType, newDocName, company); err != nil {
+		return "", fmt.Errorf("failed to update expense_account: %w", err)
+	}
+
+	// Step 4: Submit new document
+	log.Printf("📝 Step 4: Submitting %s", newDocName)
+	if err := s.SubmitDocument(docType, newDocName); err != nil {
+		return "", fmt.Errorf("failed to submit new document: %w", err)
+	}
+
+	log.Printf("✅ Completed: original %s canceled; new doc %s created & submitted", docName, newDocName)
+	return newDocName, nil
+}
+
+func cleanForClone(original map[string]interface{}, amendedFrom string) map[string]interface{} {
+	clone := make(map[string]interface{})
+	for k, v := range original {
+		if k != "name" && k != "creation" && k != "modified" &&
+			k != "modified_by" && k != "owner" && k != "docstatus" &&
+			k != "idx" && k != "amended_from" && !strings.HasPrefix(k, "workflow_") {
+			clone[k] = v
+		}
+	}
+	clone["doctype"] = original["doctype"]
+	clone["docstatus"] = 0
+	clone["amended_from"] = amendedFrom
+	return clone
+}
+
+func (s *ERPNextService) CancelDocument(docType, docName string) error {
+	endpoint := fmt.Sprintf("%s/method/frappe.client.cancel", s.BaseURL)
+	payload := map[string]interface{}{"doctype": docType, "name": docName}
+	return s.postWithoutResponse(endpoint, payload)
+}
+
+func (s *ERPNextService) InsertDocument(docType string, data map[string]interface{}) (string, error) {
+	endpoint := fmt.Sprintf("%s/api/resource/%s", s.BaseURL, url.PathEscape(docType))
+
+	payload, _ := json.Marshal(data)
+	req, _ := http.NewRequest("POST", endpoint, bytes.NewBuffer(payload))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", fmt.Sprintf("token %s:%s", s.APIKey, s.Secret))
+
+	resp, err := s.Client.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("failed to insert: %w", err)
+	}
+	defer resp.Body.Close()
+
+	body, _ := io.ReadAll(resp.Body)
+
+	if resp.StatusCode >= 400 {
+		// 🔥 Auto-fallback: save to logs folder
+		logDir := "logs"
+		if _, err := os.Stat(logDir); os.IsNotExist(err) {
+			os.MkdirAll(logDir, os.ModePerm)
+		}
+		timestamp := time.Now().Format("20060102_150405")
+		fileName := fmt.Sprintf("failed_insert_%s.json", timestamp)
+		filePath := filepath.Join(logDir, fileName)
+
+		err := os.WriteFile(filePath, body, 0644)
+		if err != nil {
+			log.Printf("⚠️ Failed to write failed insert log: %v", err)
+		} else {
+			log.Printf("📝 Saved failed insert response to: %s", filePath)
+		}
+
+		return "", fmt.Errorf("failed to insert: HTTP %d: %s", resp.StatusCode, string(body))
+	}
+
+	// Parse normal success response
+	var result map[string]interface{}
+	if err := json.Unmarshal(body, &result); err != nil {
+		return "", fmt.Errorf("failed to parse insert response: %w", err)
+	}
+
+	// ERPNext usually returns: {"data": {"name": "NEW-DOC-NAME"}}
+	if dataField, ok := result["data"].(map[string]interface{}); ok {
+		if name, ok := dataField["name"].(string); ok && name != "" {
+			return name, nil
+		}
+	}
+
+	return "", fmt.Errorf("could not extract document name from response")
+}
+
+func (s *ERPNextService) postWithoutResponse(endpoint string, payload map[string]interface{}) error {
+	body, _ := json.Marshal(payload)
+	req, _ := http.NewRequest("POST", endpoint, bytes.NewBuffer(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", fmt.Sprintf("token %s:%s", s.APIKey, s.Secret))
+
+	resp, err := s.Client.Do(req)
+	if err != nil {
+		return fmt.Errorf("request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	respBody, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode >= 400 {
+		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(respBody))
+	}
+	return nil
+}
+
+// ManuallyCloneDocument creates a new document by cloning an existing one
+// This is used as a last resort when standard ERPNext amendment methods fail
+func (s *ERPNextService) ManuallyCloneDocument(docType, docName string) (string, error) {
+	log.Printf("🔄 Manually cloning document %s: %s", docType, docName)
+
+	// Step 1: Get the original document
+	originalDoc, err := s.GetDocument(docType, docName)
+	if err != nil {
+		return "", fmt.Errorf("failed to fetch original document: %w", err)
+	}
+
+	// Step 2: Create a new document based on the original
+	newDoc := make(map[string]interface{})
+
+	// Step 3: Copy all relevant fields from original to new document
+	fieldsToSkip := map[string]bool{
+		"name": true, "creation": true, "modified": true,
+		"modified_by": true, "owner": true, "docstatus": true,
+		"idx": true, "amended_from": true, "cancel_reason": true,
+		"amendment_date": true, "submit_error": true,
+		"submitted_by": true, "submission_date": true,
+	}
+
+	for key, value := range originalDoc {
+		// Skip system fields and fields that start with workflow_
+		if !fieldsToSkip[key] && !strings.HasPrefix(key, "workflow_") {
+			newDoc[key] = value
+		}
+	}
+
+	// Step 4: Set required fields for the new document
+	newDoc["doctype"] = docType
+	newDoc["docstatus"] = 0 // Draft status
+	newDoc["amended_from"] = docName
+	newDoc["amendment_date"] = time.Now().Format("2006-01-02")
+
+	// Handle child tables (like items, taxes, etc.)
+	for key, value := range newDoc {
+		if childTable, ok := value.([]interface{}); ok {
+			newChildTable := make([]interface{}, 0, len(childTable))
+			for _, item := range childTable {
+				if itemMap, ok := item.(map[string]interface{}); ok {
+					newItem := make(map[string]interface{})
+					// Copy each item's fields except system fields
+					for itemKey, itemValue := range itemMap {
+						if !fieldsToSkip[itemKey] && !strings.HasPrefix(itemKey, "workflow_") {
+							newItem[itemKey] = itemValue
+						}
+					}
+					// Add the item's doctype if it exists in the original
+					if dt, ok := itemMap["doctype"].(string); ok {
+						newItem["doctype"] = dt
+					}
+					newChildTable = append(newChildTable, newItem)
+				}
+			}
+			newDoc[key] = newChildTable
+		}
+	}
+
+	// Step 5: Insert the new document
+	endpoint := fmt.Sprintf("%s/resource/%s", s.BaseURL, url.PathEscape(docType))
+	jsonData, err := json.Marshal(newDoc)
+	if err != nil {
+		return "", fmt.Errorf("failed to marshal new document: %w", err)
+	}
+
+	// Add detailed logging
+	logDir := "logs"
+	if _, err := os.Stat(logDir); os.IsNotExist(err) {
+		os.MkdirAll(logDir, os.ModePerm)
+	}
+	timestamp := time.Now().Format("20060102_150405")
+	fileName := fmt.Sprintf("manual_clone_payload_%s.json", timestamp)
+	filePath := filepath.Join(logDir, fileName)
+	if err := os.WriteFile(filePath, jsonData, 0644); err == nil {
+		log.Printf("📄 Saved manual clone payload to: %s", filePath)
+	}
+
+	// Create and send request
+	req, err := http.NewRequest("POST", endpoint, bytes.NewBuffer(jsonData))
+	if err != nil {
+		return "", fmt.Errorf("failed to create HTTP request: %w", err)
+	}
+
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", fmt.Sprintf("token %s:%s", s.APIKey, s.Secret))
+
+	resp, err := s.Client.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("failed to send HTTP request: %w", err)
+	}
+	defer resp.Body.Close()
+
+	body, _ := ioutil.ReadAll(resp.Body)
+
+	// Save response for debugging
+	respFileName := fmt.Sprintf("manual_clone_response_%s.json", timestamp)
+	respFilePath := filepath.Join(logDir, respFileName)
+	if err := os.WriteFile(respFilePath, body, 0644); err == nil {
+		log.Printf("📄 Saved manual clone response to: %s", respFilePath)
+	}
+
+	if resp.StatusCode >= 400 {
+		return "", fmt.Errorf("failed to create new document: HTTP %d: %s", resp.StatusCode, string(body))
+	}
+
+	// Parse the response to get the new document name
+	var result map[string]interface{}
+	if err := json.Unmarshal(body, &result); err != nil {
+		return "", fmt.Errorf("failed to parse response: %w", err)
+	}
+
+	// Extract the document name from the response
+	// ERPNext usually returns: {"data": {"name": "NEW-DOC-NAME"}}
+	if dataField, ok := result["data"].(map[string]interface{}); ok {
+		if name, ok := dataField["name"].(string); ok && name != "" {
+			log.Printf("✅ Successfully created new document: %s", name)
+			return name, nil
+		}
+	}
+
+	return "", fmt.Errorf("could not extract new document name from response")
 }
 
 // SubmitDocumentUsingWorkflow submits a document using the submit_doc method

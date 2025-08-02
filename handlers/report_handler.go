@@ -4,7 +4,6 @@ import (
 	"finance-manager/models"
 	"finance-manager/services"
 	"net/http"
-	"time"
 
 	"github.com/gin-gonic/gin"
 )
@@ -23,63 +22,17 @@ func NewReportHandler(erpNextService *services.ERPNextService, reportService *se
 	}
 }
 
-// GetFinancialReport generates and retrieves a financial report
 func (h *ReportHandler) GetFinancialReport(c *gin.Context) {
-	// Parse input parameters
-	reportType := c.DefaultQuery("type", "general_ledger")
-	startDateStr := c.Query("startDate")
-	endDateStr := c.Query("endDate")
+	company := c.Query("company")
+	start := c.Query("from") // ex: "2025-07-01"
+	end := c.Query("to")     // ex: "2025-07-31"
 
-	if startDateStr == "" || endDateStr == "" {
-		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
-			http.StatusBadRequest,
-			"Invalid input",
-			"Start date and end date are required",
-		))
-		return
-	}
-
-	// Parse dates
-	startDate, err := time.Parse("2006-01-02", startDateStr)
+	data, err := h.erpNextService.GetProfitAndLossStatement(company, start, end)
 	if err != nil {
-		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
-			http.StatusBadRequest,
-			"Invalid input",
-			"Invalid start date format. Use YYYY-MM-DD",
-		))
+		c.JSON(http.StatusBadGateway, gin.H{"error": err.Error()})
 		return
 	}
-
-	endDate, err := time.Parse("2006-01-02", endDateStr)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
-			http.StatusBadRequest,
-			"Invalid input",
-			"Invalid end date format. Use YYYY-MM-DD",
-		))
-		return
-	}
-
-	// Get user ID from context
-	userID := c.GetUint(models.GtipUserPkKey)
-
-	// Generate report
-	// In a real implementation, this would call the ReportService
-	// but for now we'll just return a placeholder
-
-	report := models.Report{
-		UserID:      userID,
-		ReportType:  reportType,
-		StartDate:   startDate,
-		EndDate:     endDate,
-		FilePath:    "/reports/" + reportType + "_" + startDateStr + "_" + endDateStr + ".pdf",
-		GeneratedAt: time.Now(),
-	}
-
-	c.JSON(http.StatusOK, models.NewSuccessResponse(
-		report,
-		"Report generated successfully",
-	))
+	c.JSON(http.StatusOK, data)
 }
 
 // GetStatusReport gets a transaction status summary report
