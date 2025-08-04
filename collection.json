@@ -1,0 +1,97 @@
+{
+  "info": {
+    "name": "ERPNext - Update Expense Account to COGS (No Stock)",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "Cancel Original Purchase Invoice",
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Authorization", "value": "{{erpnextSecret}}", "type": "text" },
+          { "key": "Content-Type", "value": "application/json", "type": "text" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"doctype\": \"Purchase Invoice\",\n  \"name\": \"{{original_name}}\"\n}"
+        },
+        "url": {
+          "raw": "{{erpnextUrl}}/api/method/frappe.client.cancel",
+          "host": ["{{erpnextUrl}}"],
+          "path": ["api", "method", "frappe.client.cancel"]
+        }
+      }
+    },
+    {
+      "name": "Clone & Update expense_account to COGS (no warehouse)",
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Authorization", "value": "{{erpnextSecret}}", "type": "text" },
+          { "key": "Content-Type", "value": "application/json", "type": "text" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"doctype\": \"Purchase Invoice\",\n  \"amended_from\": \"{{original_name}}\",\n  \"supplier\": \"{{supplier}}\",\n  \"company\": \"{{company}}\",\n  \"posting_date\": \"{{posting_date}}\",\n  \"due_date\": \"{{due_date}}\",\n  \"update_stock\": 0,\n  \"items\": [\n    {\n      \"item_code\": \"{{item_code}}\",\n      \"qty\": {{qty}},\n      \"expense_account\": \"Cost of Goods Sold - {{company_abbr}}\",\n      \"rate\": {{rate}}\n    }\n  ]\n}"
+        },
+        "url": {
+          "raw": "{{erpnextUrl}}/api/resource/Purchase Invoice",
+          "host": ["{{erpnextUrl}}"],
+          "path": ["api", "resource", "Purchase Invoice"]
+        }
+      }
+    },
+    {
+      "name": "Submit New Purchase Invoice",
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Authorization", "value": "{{erpnextSecret}}", "type": "text" },
+          { "key": "Content-Type", "value": "application/json", "type": "text" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"doctype\": \"Purchase Invoice\",\n  \"name\": \"{{new_doc_name}}\"\n}"
+        },
+        "url": {
+          "raw": "{{erpnextUrl}}/api/method/frappe.client.submit",
+          "host": ["{{erpnextUrl}}"],
+          "path": ["api", "method", "frappe.client.submit"]
+        }
+      }
+    },
+    {
+      "name": "Update Expense Account (Backend API)",
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Content-Type", "value": "application/json", "type": "text" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"docType\": \"Purchase Invoice\",\n  \"docName\": \"{{original_name}}\"\n}"
+        },
+        "url": {
+          "raw": "http://localhost:8080/api/erpnext/update-expense-account",
+          "host": ["localhost:8080"],
+          "path": ["api", "erpnext", "update-expense-account"]
+        }
+      }
+    }
+  ],
+  "variable": [
+    { "key": "erpnextUrl", "value": "http://polbantech.com:8080" },
+    { "key": "erpnextSecret", "value": "token 171e95814bd0d32:58a0de48533ad13" },
+    { "key": "original_name", "value": "ACC-PINV-2025-00057" },
+    { "key": "new_doc_name", "value": "ACC-PINV-2025-00057-1" },
+    { "key": "supplier", "value": "PT Rancak Supplier" },
+    { "key": "company", "value": "f9a8eed9 - fikreynursyabani@gmail.com" },
+    { "key": "company_abbr", "value": "F-F" },
+    { "key": "posting_date", "value": "2025-08-04" },
+    { "key": "due_date", "value": "2025-09-01" },
+    { "key": "item_code", "value": "APL-BUAH-001" },
+    { "key": "qty", "value": "6" },
+    { "key": "rate", "value": "8500" }
+  ]
+}

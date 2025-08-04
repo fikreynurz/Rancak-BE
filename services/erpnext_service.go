@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -694,6 +695,8 @@ func (s *ERPNextService) UpdateDocument(docType, docName string, data map[string
 }
 
 func (s *ERPNextService) UpdateExpenseAccountToCOGS(docType, docName, abbr string) error {
+	log.Printf("📝 Updating expense accounts to COGS for %s - %s", docType, docName)
+
 	doc, err := s.GetDocument(docType, docName)
 	if err != nil {
 		return fmt.Errorf("failed to fetch document: %w", err)
@@ -710,11 +713,13 @@ func (s *ERPNextService) UpdateExpenseAccountToCOGS(docType, docName, abbr strin
 		if !ok {
 			continue
 		}
+		// Selalu ubah expense_account ke COGS, tidak peduli nilai awalnya
+		newExpense := fmt.Sprintf("Cost of Goods Sold - %s", abbr)
 		expense, _ := item["expense_account"].(string)
-		if strings.HasPrefix(expense, "Stock In Hand") {
-			newExpense := fmt.Sprintf("Cost of Goods Sold - %s", abbr)
+		if expense != newExpense {
 			item["expense_account"] = newExpense
 			updated = true
+			log.Printf("Changing expense account from '%s' to '%s'", expense, newExpense)
 		}
 	}
 
@@ -732,25 +737,30 @@ func (s *ERPNextService) UpdateExpenseAccountToCOGS(docType, docName, abbr strin
 	return nil
 }
 
-// SubmitDocument submits a document in ERPNext, with fallback if ERPNext expects 'doc'.
+// SubmitDocument submits a document by fetching full doc first
 func (s *ERPNextService) SubmitDocument(docType, docName string) error {
 	if docType == "" || docName == "" {
 		return fmt.Errorf("docType and docName must not be empty")
 	}
 
-	// Submit document directly without modifying expense accounts
 	log.Printf("📝 Submitting document: %s - %s", docType, docName)
 
-	endpoint := fmt.Sprintf("%s/method/frappe.client.submit", s.BaseURL)
+	// Step 1: Fetch full document
+	fetchedDoc, fetchErr := s.GetDocument(docType, docName)
+	if fetchErr != nil {
+		return fmt.Errorf("failed to fetch document: %w", fetchErr)
+	}
+
+	// Step 2: Submit with 'doc'
 	payload := map[string]interface{}{
-		"doctype": docType,
-		"name":    docName,
+		"doc": fetchedDoc,
 	}
 	jsonData, err := json.Marshal(payload)
 	if err != nil {
 		return fmt.Errorf("failed to marshal payload: %w", err)
 	}
 
+	endpoint := fmt.Sprintf("%s/method/frappe.client.submit", s.BaseURL)
 	req, err := http.NewRequest("POST", endpoint, bytes.NewBuffer(jsonData))
 	if err != nil {
 		return fmt.Errorf("failed to create request: %w", err)
@@ -772,48 +782,6 @@ func (s *ERPNextService) SubmitDocument(docType, docName string) error {
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		log.Printf("✅ Document submitted successfully: %s - %s", docType, docName)
 		return nil
-	}
-
-	// Step 3: Fallback jika ERPNext butuh full doc
-	var errResp map[string]interface{}
-	if err := json.Unmarshal(body, &errResp); err == nil {
-		if exc, ok := errResp["exception"].(string); ok && strings.Contains(exc, "missing 1 required positional argument: 'doc'") {
-			log.Printf("⚠️ ERPNext expects full document object. Attempting fallback...")
-
-			fetchedDoc, fetchErr := s.GetDocument(docType, docName)
-			if fetchErr != nil {
-				return fmt.Errorf("fallback fetch failed: %w", fetchErr)
-			}
-
-			fallbackPayload := map[string]interface{}{
-				"doc": fetchedDoc,
-			}
-			fallbackData, err := json.Marshal(fallbackPayload)
-			if err != nil {
-				return fmt.Errorf("failed to marshal fallback payload: %w", err)
-			}
-
-			fallbackReq, err := http.NewRequest("POST", endpoint, bytes.NewBuffer(fallbackData))
-			if err != nil {
-				return fmt.Errorf("failed to create fallback request: %w", err)
-			}
-			fallbackReq.Header.Set("Content-Type", "application/json")
-			fallbackReq.Header.Set("Authorization", fmt.Sprintf("token %s:%s", s.APIKey, s.Secret))
-
-			fallbackResp, err := s.Client.Do(fallbackReq)
-			if err != nil {
-				return fmt.Errorf("fallback submit request failed: %w", err)
-			}
-			defer fallbackResp.Body.Close()
-
-			fallbackBody, _ := ioutil.ReadAll(fallbackResp.Body)
-			if fallbackResp.StatusCode >= 200 && fallbackResp.StatusCode < 300 {
-				log.Printf("✅ Document submitted successfully (fallback): %s - %s", docType, docName)
-				return nil
-			}
-
-			return fmt.Errorf("fallback submit failed: %s", string(fallbackBody))
-		}
 	}
 
 	log.Printf("[ERPNext][SubmitDocument] ❌ Failed to submit %s %s: %s", docType, docName, string(body))
@@ -847,49 +815,108 @@ func (s *ERPNextService) GetDocument(docType, docName string) (map[string]interf
 }
 
 // UpdateItemsExpenseAccountToCOGS updates all expense_account fields in a document's items to COGS
+// Fungsi ini akan menggantikan fungsi yang lama dengan implementasi yang lebih kuat
 func (s *ERPNextService) UpdateItemsExpenseAccountToCOGS(docType, docName, company string) error {
-	doc, err := s.GetDocument(docType, docName)
-	if err != nil {
-		return fmt.Errorf("failed to fetch document: %w", err)
-	}
+	log.Printf("📝 Updating expense accounts to COGS for %s - %s", docType, docName)
 
-	itemsRaw, ok := doc["items"].([]interface{})
-	if !ok {
-		return fmt.Errorf("items field missing or invalid in %s %s", docType, docName)
-	}
-
+	// Dapatkan abbreviation perusahaan
 	abbr, err := s.GetCompanyAbbr(company)
 	if err != nil {
 		return fmt.Errorf("failed to get company abbreviation: %w", err)
 	}
 
-	targetAccount := fmt.Sprintf("Cost of Goods Sold - %s", abbr)
-	updated := false
+	// Ambil dokumen penuh dari ERPNext
+	doc, err := s.GetDocument(docType, docName)
+	if err != nil {
+		return fmt.Errorf("failed to get document: %w", err)
+	}
 
+	itemsRaw, ok := doc["items"].([]interface{})
+	if !ok {
+		return fmt.Errorf("items field missing or invalid")
+	}
+
+	// Jika dokumen sudah disubmit, kita perlu menggunakan pendekatan yang berbeda
+	docstatus, _ := doc["docstatus"].(float64)
+	if docstatus > 0 {
+		log.Printf("⚠️ Document is already submitted (docstatus=%v), using Journal Entry approach", docstatus)
+
+		// Hitung total amount dari semua items untuk Journal Entry
+		var totalAmount float64 = 0
+		for _, raw := range itemsRaw {
+			item, ok := raw.(map[string]interface{})
+			if !ok {
+				continue
+			}
+
+			amount, ok := item["amount"].(float64)
+			if !ok {
+				// Coba parse sebagai string atau integer jika bukan float64
+				if amountStr, ok := item["amount"].(string); ok {
+					if parsedAmount, err := strconv.ParseFloat(amountStr, 64); err == nil {
+						amount = parsedAmount
+					}
+				} else if amountInt, ok := item["amount"].(int); ok {
+					amount = float64(amountInt)
+				}
+			}
+
+			// Cek apakah expense account adalah "Stock Received But Not Billed"
+			expense, _ := item["expense_account"].(string)
+			if strings.Contains(expense, "Stock Received But Not Billed") {
+				totalAmount += amount
+			}
+		}
+
+		if totalAmount > 0 {
+			// Buat Journal Entry untuk koreksi
+			jeID, err := s.CreateCOGSAdjustmentJournalEntry(docType, docName, company, totalAmount)
+			if err != nil {
+				log.Printf("❌ Failed to create COGS adjustment: %v", err)
+				return fmt.Errorf("failed to create COGS adjustment: %w", err)
+			}
+			log.Printf("✅ Created COGS adjustment Journal Entry: %s for amount: %v", jeID, totalAmount)
+		} else {
+			log.Printf("ℹ️ No adjustment needed, no items with Stock Received But Not Billed")
+		}
+
+		return nil
+	}
+
+	// Untuk dokumen draft, kita bisa langsung update
+	updated := false
 	for _, raw := range itemsRaw {
 		item, ok := raw.(map[string]interface{})
 		if !ok {
 			continue
 		}
-
+		// Selalu ubah expense_account ke COGS, tidak peduli nilai awalnya
+		newExpense := fmt.Sprintf("Cost of Goods Sold - %s", abbr)
 		expense, _ := item["expense_account"].(string)
-		if expense != targetAccount {
-			item["expense_account"] = targetAccount
+		if expense != newExpense {
+			oldValue := expense
+			item["expense_account"] = newExpense
 			updated = true
-			log.Printf("✏️ Updating expense_account from '%s' to '%s'", expense, targetAccount)
+			log.Printf("Changing expense account from '%s' to '%s'", oldValue, newExpense)
 		}
 	}
 
+	// Update di ERPNext jika ada perubahan
 	if updated {
 		updatePayload := map[string]interface{}{
 			"items": itemsRaw,
 		}
+
+		// Tambahkan flag untuk menghindari auto-update dari ERPNext
+		// Note: "update_stock" adalah flag penting yang mempengaruhi expense account
+		updatePayload["update_stock"] = 0
+
 		if err := s.UpdateDocument(docType, docName, updatePayload); err != nil {
 			return fmt.Errorf("failed to update expense_account: %w", err)
 		}
-		log.Printf("✅ All items in %s %s now use COGS (%s)", docType, docName, targetAccount)
+		log.Printf("✅ expense_account updated to Cost of Goods Sold - %s", abbr)
 	} else {
-		log.Printf("ℹ️ All items in %s %s already using COGS", docType, docName)
+		log.Printf("ℹ️ No items needed expense_account update")
 	}
 
 	return nil
@@ -1290,4 +1317,56 @@ func (s *ERPNextService) SubmitDocumentUsingWorkflow(docType, docName string) er
 
 	log.Printf("Document submitted successfully using submit_doc: %s - %s", docType, docName)
 	return nil
+}
+
+// CreateCOGSAdjustmentJournalEntry membuat Journal Entry untuk menyesuaikan expense account
+// dari Stock Received But Not Billed ke Cost of Goods Sold
+func (s *ERPNextService) CreateCOGSAdjustmentJournalEntry(docType, docName, company string, amount float64) (string, error) {
+	log.Printf("📝 Creating COGS adjustment Journal Entry for %s - %s", docType, docName)
+
+	// Dapatkan abbreviation perusahaan
+	abbr, err := s.GetCompanyAbbr(company)
+	if err != nil {
+		return "", fmt.Errorf("failed to get company abbreviation: %w", err)
+	}
+
+	// Definisikan akun yang terlibat
+	stockAccount := fmt.Sprintf("Stock Received But Not Billed - %s", abbr)
+	cogsAccount := fmt.Sprintf("Cost of Goods Sold - %s", abbr)
+
+	// Buat Journal Entry untuk penyesuaian
+	journalEntry := map[string]interface{}{
+		"doctype":      "Journal Entry",
+		"posting_date": time.Now().Format("2006-01-02"),
+		"company":      company,
+		"user_remark":  fmt.Sprintf("COGS Adjustment for %s %s", docType, docName),
+		"accounts": []map[string]interface{}{
+			{
+				"account":                    stockAccount,
+				"credit":                     amount,
+				"credit_in_account_currency": amount,
+				"is_advance":                 "No",
+			},
+			{
+				"account":                   cogsAccount,
+				"debit":                     amount,
+				"debit_in_account_currency": amount,
+				"is_advance":                "No",
+			},
+		},
+	}
+
+	// Buat Journal Entry di ERPNext
+	jeName, err := s.CreateDocument("Journal Entry", journalEntry)
+	if err != nil {
+		return "", fmt.Errorf("failed to create Journal Entry: %w", err)
+	}
+
+	// Submit Journal Entry
+	if err := s.SubmitDocument("Journal Entry", jeName); err != nil {
+		return jeName, fmt.Errorf("failed to submit Journal Entry: %w", err)
+	}
+
+	log.Printf("✅ COGS adjustment Journal Entry created and submitted: %s", jeName)
+	return jeName, nil
 }

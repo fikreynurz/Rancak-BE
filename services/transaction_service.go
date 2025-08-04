@@ -12,6 +12,16 @@ import (
 )
 
 // TransactionService handles transaction operations
+// CATATAN PENTING TENTANG EXPENSE ACCOUNT DAN COGS:
+// Sistem ini fokus pada akuntansi (accounting) tanpa mengupdate stok fisik.
+// Untuk Purchase Invoice, ERPNext secara otomatis mengubah expense_account
+// menjadi "Stock Received But Not Billed" jika tidak ada Purchase Receipt.
+// Kita mengatasi ini dengan beberapa cara:
+// 1. Mengatur update_stock=0 untuk tidak mengupdate stok
+// 2. Mengupdate expense_account ke COGS sebelum dan sesudah submit
+// 3. Membuat Journal Entry jika perlu untuk penyesuaian akuntansi
+//
+// Tujuannya adalah memastikan semua expense masuk ke COGS di P&L Statement ERPNext.
 type TransactionService struct {
 	db              *gorm.DB
 	erpNextService  *ERPNextService
@@ -876,6 +886,15 @@ func (s *TransactionService) submitToERPNext(tx *models.Transaction) (string, st
 		return "", "", fmt.Errorf("failed to create document in ERPNext: %w", err)
 	}
 
+	// Penting: Update expense account ke COGS sebelum submit
+	// Ini untuk mengatasi ERPNext yang otomatis mengubah expense account
+	// dari COGS ke Stock Received But Not Billed
+	log.Printf("Updating expense account to COGS before submitting document")
+	if err := s.erpNextService.UpdateItemsExpenseAccountToCOGS(docType, docName, companyName); err != nil {
+		log.Printf("⚠️ Warning: Failed to update expense account to COGS: %v", err)
+		// Lanjutkan meskipun gagal update
+	}
+
 	err = s.erpNextService.SubmitDocument(docType, docName)
 	if err != nil && strings.Contains(err.Error(), "NegativeStockError") {
 		log.Printf("⚠️ Submission failed due to negative stock. Attempting auto stock entry...")
@@ -887,6 +906,31 @@ func (s *TransactionService) submitToERPNext(tx *models.Transaction) (string, st
 
 	if err != nil {
 		return docType, docName, fmt.Errorf("submit retry failed: %w", err)
+	}
+
+	// Penting: Update expense account ke COGS lagi setelah submit
+	// Ini untuk memastikan nilai expense account tetap COGS di P&L Statement
+	log.Printf("Updating expense account to COGS after document submission")
+	if err := s.erpNextService.UpdateItemsExpenseAccountToCOGS(docType, docName, companyName); err != nil {
+		log.Printf("⚠️ Warning: Failed to update expense account to COGS after submission: %v", err)
+
+		// Jika gagal update setelah submit, coba buat Journal Entry untuk penyesuaian
+		if docType == "Purchase Invoice" {
+			log.Printf("Attempting to create COGS adjustment Journal Entry")
+
+			// Ambil total amount untuk penyesuaian
+			jeAmount := totalAmount
+
+			// Buat Journal Entry untuk penyesuaian COGS
+			jeDocName, jeErr := s.erpNextService.CreateCOGSAdjustmentJournalEntry(
+				docType, docName, companyName, jeAmount)
+
+			if jeErr != nil {
+				log.Printf("⚠️ Warning: Failed to create COGS adjustment Journal Entry: %v", jeErr)
+			} else {
+				log.Printf("✅ COGS adjustment Journal Entry created: %s", jeDocName)
+			}
+		}
 	}
 
 	log.Printf("✅ Successfully submitted transaction %d to ERPNext as %s: %s", tx.ID, docType, docName)
@@ -939,6 +983,7 @@ func (s *TransactionService) prepareERPNextItems(srcItems []models.TransactionIt
 		}
 		// Set account fields dinamis sesuai abbr
 		item["income_account"] = fmt.Sprintf("Sales - %s", abbr)
+		// Selalu gunakan COGS untuk expense_account agar masuk ke P&L Statement
 		item["expense_account"] = fmt.Sprintf("Cost of Goods Sold - %s", abbr)
 		item["stock_received_but_not_billed"] = fmt.Sprintf("Stock Received But Not Billed - %s", abbr)
 	}
@@ -968,14 +1013,14 @@ func (s *TransactionService) prepareERPNextDoc(tx *models.Transaction, docType s
 		doc["due_date"] = time.Now().AddDate(0, 0, 30).Format("2006-01-02")
 		doc["debit_to"] = fmt.Sprintf("Debtors - %s", abbr)
 		doc["is_pos"] = 0
-		doc["update_stock"] = 1
+		doc["update_stock"] = 0 // Tidak update stok fisik
 		doc["total"] = total
 
 	case models.TransactionTypePurchase:
 		doc["supplier"] = "PT Rancak Supplier"
 		doc["due_date"] = time.Now().AddDate(0, 0, 30).Format("2006-01-02")
 		doc["credit_to"] = fmt.Sprintf("Creditors - %s", abbr)
-		doc["update_stock"] = 1
+		doc["update_stock"] = 0 // Tidak update stok fisik
 		doc["total"] = total
 		doc["stock_received_but_not_billed"] = fmt.Sprintf("Stock Received But Not Billed - %s", abbr)
 
@@ -1014,25 +1059,8 @@ func (s *TransactionService) ensureERPItemsExist(items []map[string]interface{})
 }
 
 func (s *TransactionService) autoAddStock(docType, docName, defaultWarehouse, company string) error {
-	fullDoc, err := s.erpNextService.GetDocument(docType, docName)
-	if err != nil {
-		return fmt.Errorf("failed to fetch document: %w", err)
-	}
-	items, _ := fullDoc["items"].([]interface{})
-	for _, raw := range items {
-		item, ok := raw.(map[string]interface{})
-		if !ok {
-			continue
-		}
-		qty, _ := item["qty"].(float64)
-		warehouse, _ := item["warehouse"].(string)
-		if warehouse == "" {
-			warehouse = defaultWarehouse
-		}
-		if err := s.erpNextService.CreateStockEntry(item, qty, warehouse, company); err != nil {
-			return fmt.Errorf("stock entry failed: %w", err)
-		}
-	}
+	// Tidak melakukan penambahan stok fisik karena hanya fokus pada akuntansi
+	log.Printf("ℹ️ Skipping stock updates as we're focusing only on accounting")
 	return nil
 }
 

@@ -24,6 +24,8 @@ func NewExpenseAccountHandler(erpNextService *services.ERPNextService) *ExpenseA
 // UpdateDocumentExpenseAccount godoc
 // @Summary Update expense accounts of a submitted document to COGS
 // @Description Performs a complete workflow: cancels the document, amends it, updates expense accounts to COGS, and submits it again
+// @Description Berguna untuk mengubah expense account dokumen yang sudah ada menjadi Cost of Goods Sold agar masuk ke P&L Statement
+// @Description TIDAK mengupdate stok fisik (update_stock=0)
 // @Tags ERPNext
 // @Accept json
 // @Produce json
