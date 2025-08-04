@@ -786,11 +786,12 @@ func (s *TransactionService) GetReviewerAssignmentsByGTIPID(reviewerGTIPID strin
 		query = query.Where("status = ?", status)
 	} else {
 		// Otherwise show only assigned and revision
-<<<<<<< HEAD
-		query = query.Where("status IN ?", []models.TransactionStatus{models.TransactionStatusRecorded, models.TransactionStatusRevision, models.TransactionStatusApproved, models.TransactionStatusSubmitted})
-=======
-		query = query.Where("status IN ?", []models.TransactionStatus{models.TransactionStatusRecorded, models.TransactionStatusRevision, models.TransactionStatusApproved})
->>>>>>> 930efadfe9af26a3526cf7f6e19f6087a263515b
+		query = query.Where("status IN ?", []models.TransactionStatus{
+			models.TransactionStatusRecorded,
+			models.TransactionStatusRevision,
+			models.TransactionStatusApproved,
+			models.TransactionStatusSubmitted,
+		})
 	}
 
 	// Apply date range filters if provided
