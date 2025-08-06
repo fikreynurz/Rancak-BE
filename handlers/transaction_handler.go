@@ -598,22 +598,10 @@ func (h *TransactionHandler) RecordTransaction(c *gin.Context) {
 		return
 	}
 
-	// Hitung kuota berdasarkan jumlah item yang direkam
-	quotaToUse := len(input.Items)
-
-	// Use quota with GTIP ID
-	// Gunakan kuota sebanyak jumlah item yang direkam
-	_, err = h.quotaService.UseQuotaByGTIPID(transaction.GTIPID, quotaToUse)
-	if err != nil {
-		// Log the error but don't stop the process
-		utils.ErrorLogger.Printf("Error using quota for user %s: %v", transaction.GTIPID, err)
-	}
-
 	c.JSON(http.StatusOK, models.NewSuccessResponse(
 		map[string]interface{}{
 			"transactionId": id,
 			"itemCount":     len(input.Items),
-			"quotaUsed":     quotaToUse,
 		},
 		"Transaction recorded successfully",
 	))
