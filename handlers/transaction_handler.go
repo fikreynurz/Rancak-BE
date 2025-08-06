@@ -705,8 +705,8 @@ func (h *TransactionHandler) ReviewTransaction(c *gin.Context) {
 	}
 
 	var input struct {
-		Status models.TransactionStatus `json:"status" binding:"required"`
-		Notes  string                   `json:"notes"`
+		Status      models.TransactionStatus `json:"status" binding:"required"`
+		ReviewNotes string                   `json:"review_notes"`
 	}
 
 	if err := c.ShouldBindJSON(&input); err != nil {
@@ -755,7 +755,7 @@ func (h *TransactionHandler) ReviewTransaction(c *gin.Context) {
 	}
 
 	// Review transaction with GTIP ID
-	if err := h.transactionService.ReviewTransactionWithGTIPID(uint(id), gtipID, input.Status, input.Notes); err != nil {
+	if err := h.transactionService.ReviewTransactionWithGTIPID(uint(id), gtipID, input.Status, input.ReviewNotes); err != nil {
 		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
 			http.StatusInternalServerError,
 			"Could not review transaction",
