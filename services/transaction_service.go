@@ -418,7 +418,7 @@ func (s *TransactionService) RecordTransactionWithItemsAndGTIPID(
 	}
 
 	now := time.Now()
-	quotaUsed := len(items)
+	quotaUsed := len(items) // Hitung tapi tidak kurangi quota yet
 
 	// Update informasi transaksi
 	if err := tx.Model(&models.Transaction{}).
@@ -435,28 +435,15 @@ func (s *TransactionService) RecordTransactionWithItemsAndGTIPID(
 		return err
 	}
 
-	// Kurangi quota sesuai jumlah item yang direkam
-	if quotaUsed > 0 {
-		if err := tx.Model(&models.Quota{}).
-			Where("gt_ip_id = ?", recorderGTIPID).
-			UpdateColumn("used", gorm.Expr("used + ?", quotaUsed)).Error; err != nil {
-			tx.Rollback()
-			return fmt.Errorf("failed to increment quota usage: %w", err)
-		}
-	}
-
-	// ❗️Hapus hanya dari transaction_items (bukan client_transaction_items)
 	if err := tx.Where("transaction_id = ?", txID).Delete(&models.TransactionItem{}).Error; err != nil {
 		tx.Rollback()
 		return err
 	}
 
-	// Set TransactionID
 	for i := range items {
 		items[i].TransactionID = txID
 	}
 
-	// Simpan item baru yang dicatat oleh recorder
 	if len(items) > 0 {
 		if err := tx.Create(&items).Error; err != nil {
 			tx.Rollback()
@@ -477,15 +464,44 @@ func (s *TransactionService) ReviewTransactionWithGTIPID(txID uint, reviewerGTIP
 		"review_notes":      notes,
 	}
 
-	// If approved, get full transaction data and submit to ERPNext
+	// BARU: Kurangi quota jika approved
 	if status == models.TransactionStatusApproved {
-		// Get full transaction data including items
+		// Get full transaction untuk ambil GTIPID dan Items
 		var fullTx models.Transaction
 		if err := s.db.Preload("Items").First(&fullTx, txID).Error; err != nil {
-			return err
+			return fmt.Errorf("failed to get transaction: %w", err)
 		}
 
-		// Submit to ERPNext
+		quotaUsed := len(fullTx.Items)
+		
+		// Kurangi quota dari user yang membuat transaksi (GTIPID), bukan reviewer
+		if quotaUsed > 0 {
+			// Cek quota tersedia dulu
+			var user models.User
+			if err := s.db.Preload("Quota").Where("gt_ip_id = ?", fullTx.GTIPID).First(&user).Error; err != nil {
+				return fmt.Errorf("user not found for quota check: %w", err)
+			}
+
+			// Validasi quota masih cukup
+			if user.Quota.Used+quotaUsed > user.Quota.Total {
+				return fmt.Errorf("quota exceeded: user %s needs %d quota but only has %d remaining", 
+					fullTx.GTIPID, quotaUsed, user.Quota.Total-user.Quota.Used)
+			}
+
+			// Kurangi quota
+			if err := s.db.Model(&models.Quota{}).
+				Where("gt_ip_id = ?", fullTx.GTIPID).
+				UpdateColumn("used", gorm.Expr("used + ?", quotaUsed)).Error; err != nil {
+				return fmt.Errorf("failed to increment quota usage: %w", err)
+			}
+
+			log.Printf("✅ Quota reduced by %d for user %s after transaction approval", quotaUsed, fullTx.GTIPID)
+		}
+
+		// Update quota_used di transaction record
+		updates["quota_used"] = quotaUsed
+
+		// Submit to ERPNext (existing logic)
 		log.Printf("Attempting to submit transaction %d to ERPNext...", txID)
 		docType, docName, err := s.submitToERPNext(&fullTx)
 
@@ -499,7 +515,7 @@ func (s *TransactionService) ReviewTransactionWithGTIPID(txID uint, reviewerGTIP
 		if err != nil {
 			// Log error but continue with approval status
 			log.Printf("ERROR: Failed to submit transaction %d to ERPNext: %v", txID, err)
-			// Set as approved without changing to submitted - but preserving any ERPNext doc info
+			// Tetap set status approved meskipun ERPNext gagal
 		} else {
 			// Successfully submitted to ERPNext, update status
 			log.Printf("SUCCESS: Transaction %d submitted to ERPNext successfully", txID)
@@ -511,6 +527,44 @@ func (s *TransactionService) ReviewTransactionWithGTIPID(txID uint, reviewerGTIP
 	return s.db.Model(&models.Transaction{}).
 		Where("id = ?", txID).
 		Updates(updates).Error
+}
+
+func (s *TransactionService) RefundQuotaForRejectedTransaction(txID uint) error {
+	var transaction models.Transaction
+	if err := s.db.Preload("Items").First(&transaction, txID).Error; err != nil {
+		return err
+	}
+
+	// Hanya refund jika transaksi pernah approved dan ada quota yang digunakan
+	if transaction.QuotaUsed > 0 {
+		return s.db.Model(&models.Quota{}).
+			Where("gt_ip_id = ?", transaction.GTIPID).
+			UpdateColumn("used", gorm.Expr("used - ?", transaction.QuotaUsed)).Error
+	}
+
+	return nil
+}
+
+func (s *TransactionService) HandleRevisionQuotaLogic(txID uint) error {
+	var transaction models.Transaction
+	if err := s.db.First(&transaction, txID).Error; err != nil {
+		return err
+	}
+
+	// Jika transaksi sebelumnya sudah approved dan menggunakan quota,
+	// kembalikan quota saat di-revision
+	if transaction.Status == models.TransactionStatusApproved && transaction.QuotaUsed > 0 {
+		if err := s.RefundQuotaForRejectedTransaction(txID); err != nil {
+			log.Printf("Warning: Failed to refund quota for revision: %v", err)
+		} else {
+			log.Printf("✅ Quota refunded (%d) for transaction %d due to revision", transaction.QuotaUsed, txID)
+		}
+
+		// Reset quota_used di transaction
+		s.db.Model(&models.Transaction{}).Where("id = ?", txID).Update("quota_used", 0)
+	}
+
+	return nil
 }
 
 func (s *TransactionService) GetTaskSummaryByRole(gtipId string, role string) (map[string]int, error) {

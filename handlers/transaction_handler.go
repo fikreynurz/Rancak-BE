@@ -598,22 +598,10 @@ func (h *TransactionHandler) RecordTransaction(c *gin.Context) {
 		return
 	}
 
-	// Hitung kuota berdasarkan jumlah item yang direkam
-	quotaToUse := len(input.Items)
-
-	// Use quota with GTIP ID
-	// Gunakan kuota sebanyak jumlah item yang direkam
-	_, err = h.quotaService.UseQuotaByGTIPID(transaction.GTIPID, quotaToUse)
-	if err != nil {
-		// Log the error but don't stop the process
-		utils.ErrorLogger.Printf("Error using quota for user %s: %v", transaction.GTIPID, err)
-	}
-
 	c.JSON(http.StatusOK, models.NewSuccessResponse(
 		map[string]interface{}{
 			"transactionId": id,
 			"itemCount":     len(input.Items),
-			"quotaUsed":     quotaToUse,
 		},
 		"Transaction recorded successfully",
 	))
@@ -717,8 +705,8 @@ func (h *TransactionHandler) ReviewTransaction(c *gin.Context) {
 	}
 
 	var input struct {
-		Status models.TransactionStatus `json:"status" binding:"required"`
-		Notes  string                   `json:"notes"`
+		Status      models.TransactionStatus `json:"status" binding:"required"`
+		ReviewNotes string                   `json:"review_notes"`
 	}
 
 	if err := c.ShouldBindJSON(&input); err != nil {
@@ -767,7 +755,7 @@ func (h *TransactionHandler) ReviewTransaction(c *gin.Context) {
 	}
 
 	// Review transaction with GTIP ID
-	if err := h.transactionService.ReviewTransactionWithGTIPID(uint(id), gtipID, input.Status, input.Notes); err != nil {
+	if err := h.transactionService.ReviewTransactionWithGTIPID(uint(id), gtipID, input.Status, input.ReviewNotes); err != nil {
 		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
 			http.StatusInternalServerError,
 			"Could not review transaction",
