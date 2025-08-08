@@ -8,6 +8,11 @@ import (
 
 // RunAllMigrations runs all migrations in the correct order
 func RunAllMigrations(db *gorm.DB) error {
+	// First run the pre-migration hook to clean up conflicts
+	if err := MigrationPreHook(db); err != nil {
+		return err
+	}
+
 	// First run the GTIP migration
 	if err := MigrateToGTIPOnly(db); err != nil {
 		return err
@@ -42,6 +47,11 @@ func RunAllMigrations(db *gorm.DB) error {
 
 	// Add clarification_notes column to transactions table
 	if err := AddClarificationNotesColumn(db); err != nil {
+		return err
+	}
+
+	// Add company relationship to transactions
+	if err := MigrationAddCompanyToTransaction(db); err != nil {
 		return err
 	}
 

@@ -49,13 +49,15 @@ func main() {
 	authExchangeHandler := handlers.NewAuthExchangeHandler(authExchangeService)
 	// authHandler := handlers.NewAuthHandler(services.NewAuthService())
 	authCtrl := middleware.NewAuthMiddleware(db) // Initialize handlers
-	transactionHandler := handlers.NewTransactionHandler(transactionService, quotaService)
+	companyService := services.NewCompanyService(db)
+	transactionHandler := handlers.NewTransactionHandler(transactionService, quotaService, companyService)
 	userHandler := handlers.NewUserHandler(userService)
 	reportHandler := handlers.NewReportHandler(erpNextService, reportService)
 	quotaHandler := handlers.NewQuotaHandler(quotaService)
 	fileHandler := handlers.NewFileHandler(fileService, transactionService)
 	healthHandler := handlers.NewHealthHandler(erpNextService) // Health check handler with ERPNext service
 	clientItemHandler := handlers.NewClientItemHandler(services.NewClientItemService(db))
+	companyHandler := &handlers.CompanyHandler{DB: db}
 
 	// Initialize router
 	router := gin.Default()
@@ -128,7 +130,20 @@ func main() {
 				adminUsers.GET("", middleware.APIAccessLogger("GET /api/users/admin"), userHandler.GetAllUsers)
 				adminUsers.GET("/:id", middleware.APIAccessLogger("GET /api/users/admin/:id"), userHandler.GetUserByID)
 			}
-		} // Transaction routes
+		}
+
+		// Company routes (only for clients)
+		companyRoutes := protected.Group("/companies")
+		companyRoutes.Use(authCtrl.GtipRolesGuard(middleware.RoleClient))
+		{
+			companyRoutes.POST("", middleware.APIAccessLogger("POST /api/companies"), companyHandler.CreateCompany)
+			companyRoutes.GET("", middleware.APIAccessLogger("GET /api/companies"), companyHandler.GetUserCompanies)
+			companyRoutes.GET("/:id", middleware.APIAccessLogger("GET /api/companies/:id"), companyHandler.GetCompanyByID)
+			companyRoutes.PUT("/:id", middleware.APIAccessLogger("PUT /api/companies/:id"), companyHandler.UpdateCompany)
+			companyRoutes.DELETE("/:id", middleware.APIAccessLogger("DELETE /api/companies/:id"), companyHandler.DeleteCompany)
+		}
+
+		// Transaction routes
 		txRoutes := protected.Group("/transactions")
 		{
 			// Common transaction routes accessible by all authenticated users

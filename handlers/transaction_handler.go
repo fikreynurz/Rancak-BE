@@ -19,13 +19,15 @@ import (
 type TransactionHandler struct {
 	transactionService *services.TransactionService
 	quotaService       *services.QuotaService
+	companyService     *services.CompanyService
 }
 
 // NewTransactionHandler creates a new transaction handler
-func NewTransactionHandler(transactionService *services.TransactionService, quotaService *services.QuotaService) *TransactionHandler {
+func NewTransactionHandler(transactionService *services.TransactionService, quotaService *services.QuotaService, companyService *services.CompanyService) *TransactionHandler {
 	return &TransactionHandler{
 		transactionService: transactionService,
 		quotaService:       quotaService,
+		companyService:     companyService,
 	}
 }
 
@@ -34,6 +36,7 @@ func (h *TransactionHandler) CreateTransaction(c *gin.Context) {
 	var input struct {
 		Type        models.TransactionType `json:"type" binding:"required"`
 		Description string                 `json:"description" binding:"required"`
+		CompanyID   uint                   `json:"companyId" binding:"required"`
 	}
 
 	if err := c.ShouldBindJSON(&input); err != nil {
@@ -52,6 +55,17 @@ func (h *TransactionHandler) CreateTransaction(c *gin.Context) {
 	gtipUserID := c.GetString(models.GtipUserIDKey)
 	// Get GTIP PK from context (untuk backward compatibility)
 	gtipUserPk := c.GetUint(models.GtipUserPkKey)
+
+	// Validate that the user owns the specified company
+	company, err := h.companyService.ValidateUserCompanyAccess(gtipUserID, input.CompanyID)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
+			http.StatusBadRequest,
+			"Invalid company",
+			"You do not have access to this company or it does not exist",
+		))
+		return
+	}
 
 	// Check if user has available quota (check current quota vs limit)
 	quota, err := h.quotaService.GetUserQuotaByGTIPID(gtipUserID)
@@ -74,10 +88,11 @@ func (h *TransactionHandler) CreateTransaction(c *gin.Context) {
 		return
 	}
 
-	// Create transaction with GTIP ID
+	// Create transaction with GTIP ID and Company ID
 	transaction := &models.Transaction{
-		GTIPID:       gtipUserID, // Gunakan GTIP ID
-		UserID:       gtipUserPk, // Tetap simpan PK untuk backward compatibility
+		GTIPID:       gtipUserID,       // Gunakan GTIP ID
+		UserID:       gtipUserPk,       // Tetap simpan PK untuk backward compatibility
+		CompanyID:    &input.CompanyID, // Required company association (pointer)
 		Type:         input.Type,
 		Description:  input.Description,
 		Status:       models.TransactionStatusPending,
@@ -93,6 +108,9 @@ func (h *TransactionHandler) CreateTransaction(c *gin.Context) {
 		))
 		return
 	}
+
+	// Load company data in response
+	transaction.Company = *company
 
 	c.JSON(http.StatusCreated, models.NewSuccessResponse(
 		transaction,
