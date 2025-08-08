@@ -182,6 +182,20 @@ func (a *AuthMiddleware) GtipProtectedHandler(c *gin.Context) {
 	pk, _ := userData["pk"].(float64)
 	roleCodes, _ := userData["roleCodes"].([]interface{})
 
+	// Extract tenant information
+	tenantName := ""
+	tenantID := ""
+
+	// Extract tenant information based on the actual API response structure
+	if tenant, ok := userData["tenant"].(string); ok {
+		tenantName = tenant
+	}
+	if tenantIDField, ok := userData["tenantId"].(string); ok {
+		tenantID = tenantIDField
+	}
+
+	InfoLogger.Printf("Auth: Extracted tenant info - Name: %s, ID: %s", tenantName, tenantID)
+
 	// Convert role codes dari interface{} ke string
 	roleCodesStr := make([]string, 0)
 	for _, rc := range roleCodes {
@@ -206,26 +220,28 @@ func (a *AuthMiddleware) GtipProtectedHandler(c *gin.Context) {
 		FullName:  userData["fullName"].(string),
 		PK:        uint(pk),
 		RoleCodes: roleCodesStr,
+		Tenant:    tenantName, // Use the extracted tenant name
 	}
 	if phone, ok := userData["phone"].(string); ok {
 		gtipUser.Phone = phone
 	}
 
-	a.syncUserWithDatabase(gtipUser)
+	// Sync user and get the local user ID
+	localUser := a.syncUserWithDatabase(gtipUser, tenantID)
+
+	// Update context with local user ID
+	c.Set(models.GtipUserPkKey, localUser.ID)
 
 	c.Next()
 }
 
 // syncUserWithDatabase ensures user exists in our database
-func (a *AuthMiddleware) syncUserWithDatabase(gtipUser GtipUser) {
+func (a *AuthMiddleware) syncUserWithDatabase(gtipUser GtipUser, tenantID string) *models.User {
 	var user models.User
 	result := a.db.Where("gt_ip_id = ?", gtipUser.ID).First(&user)
 
-	// Get tenant information if available
-	var tenantName, tenantID string
-	if gtipUser.Tenant != "" {
-		tenantName = gtipUser.Tenant
-	}
+	// Get tenant information
+	tenantName := gtipUser.Tenant
 
 	// If user doesn't exist in our database, create them
 	if result.Error != nil {
@@ -239,6 +255,7 @@ func (a *AuthMiddleware) syncUserWithDatabase(gtipUser GtipUser) {
 			// Don't set Role here since we're using GTIP roles
 		}
 		a.db.Create(&newUser)
+		return &newUser
 	} else {
 		// Update user info in case it changed
 		user.FullName = gtipUser.FullName
@@ -247,6 +264,7 @@ func (a *AuthMiddleware) syncUserWithDatabase(gtipUser GtipUser) {
 		user.TenantName = tenantName
 		user.TenantID = tenantID
 		a.db.Save(&user)
+		return &user
 	}
 }
 

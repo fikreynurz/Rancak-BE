@@ -2,6 +2,8 @@ package services
 
 import (
 	"errors"
+	"fmt"
+	"log"
 	"strings"
 
 	"finance-manager/models"
@@ -10,16 +12,26 @@ import (
 )
 
 type CompanyService struct {
-	DB *gorm.DB
+	DB             *gorm.DB
+	ERPNextService *ERPNextService
 }
 
 // NewCompanyService creates a new company service
-func NewCompanyService(db *gorm.DB) *CompanyService {
-	return &CompanyService{DB: db}
+func NewCompanyService(db *gorm.DB, erpNextService *ERPNextService) *CompanyService {
+	return &CompanyService{
+		DB:             db,
+		ERPNextService: erpNextService,
+	}
 }
 
 // CreateCompany creates a new company for a user
 func (s *CompanyService) CreateCompany(gtipID string, userID uint, name, address, phoneNumber string) (*models.Company, error) {
+	// Check if user already has a company (one company per user restriction)
+	var existingUserCompany models.Company
+	if err := s.DB.Where("gt_ip_id = ?", gtipID).First(&existingUserCompany).Error; err == nil {
+		return nil, errors.New("user already has a company. Only one company per user is allowed")
+	}
+
 	// Generate ERPNext ID from company name
 	erpNextID := s.generateERPNextID(name)
 
@@ -31,16 +43,42 @@ func (s *CompanyService) CreateCompany(gtipID string, userID uint, name, address
 
 	// Create company
 	company := models.Company{
-		GTIPID:      gtipID,
-		UserID:      userID,
-		Name:        name,
-		Address:     address,
-		PhoneNumber: phoneNumber,
-		ERPNextID:   erpNextID,
+		GTIPID:              gtipID,
+		UserID:              userID,
+		Name:                name,
+		Address:             address,
+		PhoneNumber:         phoneNumber,
+		ERPNextID:           erpNextID,
+		ERPNextSynced:       false,
+		ERPNextSyncAttempts: 0,
 	}
 
 	if err := s.DB.Create(&company).Error; err != nil {
 		return nil, err
+	}
+
+	// Get user data to register the company in ERPNext
+	var user models.User
+	if err := s.DB.Where("id = ?", userID).First(&user).Error; err != nil {
+		// Log error but continue - ERPNext registration is non-critical
+		log.Printf("Error fetching user data for ERPNext company registration: %v", err)
+		company.ERPNextSyncError = "Failed to fetch user data: " + err.Error()
+		s.DB.Save(&company)
+	} else {
+		// Register company in ERPNext
+		if err := s.ERPNextService.CreateCompanyIfNotExists(gtipID, user.FullName, name); err != nil {
+			// Log error but continue - ERPNext registration failure shouldn't block company creation
+			log.Printf("Error registering company in ERPNext: %v", err)
+			company.ERPNextSyncError = err.Error()
+			company.ERPNextSyncAttempts++
+			s.DB.Save(&company)
+		} else {
+			log.Printf("Company %s successfully registered in ERPNext", name)
+			company.ERPNextSynced = true
+			company.ERPNextSyncAttempts++
+			company.ERPNextSyncError = ""
+			s.DB.Save(&company)
+		}
 	}
 
 	return &company, nil
@@ -49,7 +87,7 @@ func (s *CompanyService) CreateCompany(gtipID string, userID uint, name, address
 // GetUserCompanies gets all companies owned by a user
 func (s *CompanyService) GetUserCompanies(gtipID string) ([]models.Company, error) {
 	var companies []models.Company
-	if err := s.DB.Where("gt_ip_id = ?", gtipID).Find(&companies).Error; err != nil {
+	if err := s.DB.Preload("User.Quota").Where("gt_ip_id = ?", gtipID).Find(&companies).Error; err != nil {
 		return nil, err
 	}
 	return companies, nil
@@ -58,7 +96,7 @@ func (s *CompanyService) GetUserCompanies(gtipID string) ([]models.Company, erro
 // GetCompanyByID gets a company by ID and validates ownership
 func (s *CompanyService) GetCompanyByID(gtipID string, companyID uint) (*models.Company, error) {
 	var company models.Company
-	if err := s.DB.Where("id = ? AND gt_ip_id = ?", companyID, gtipID).First(&company).Error; err != nil {
+	if err := s.DB.Preload("User.Quota").Where("id = ? AND gt_ip_id = ?", companyID, gtipID).First(&company).Error; err != nil {
 		return nil, err
 	}
 	return &company, nil
@@ -141,10 +179,55 @@ func (s *CompanyService) CheckUserHasCompany(gtipID string) (bool, error) {
 // GetDefaultCompanyForUser gets the first company for a user (can be used as default)
 func (s *CompanyService) GetDefaultCompanyForUser(gtipID string) (*models.Company, error) {
 	var company models.Company
-	if err := s.DB.Where("gt_ip_id = ?", gtipID).First(&company).Error; err != nil {
+	if err := s.DB.Preload("User.Quota").Where("gt_ip_id = ?", gtipID).First(&company).Error; err != nil {
 		return nil, err
 	}
 	return &company, nil
+}
+
+// SyncCompanyWithERPNext forces synchronization of company with ERPNext
+func (s *CompanyService) SyncCompanyWithERPNext(gtipID string, companyID uint) (*models.Company, error) {
+	// Get company
+	company, err := s.GetCompanyByID(gtipID, companyID)
+	if err != nil {
+		return nil, err
+	}
+
+	// Get user data
+	var user models.User
+	if err := s.DB.Where("id = ?", company.UserID).First(&user).Error; err != nil {
+		company.ERPNextSyncError = "Failed to fetch user data: " + err.Error()
+		company.ERPNextSyncAttempts++
+		s.DB.Save(company)
+		return company, fmt.Errorf("failed to fetch user data: %v", err)
+	}
+
+	// Try to register in ERPNext
+	if err := s.ERPNextService.CreateCompanyIfNotExists(gtipID, user.FullName, company.Name); err != nil {
+		company.ERPNextSyncError = err.Error()
+		company.ERPNextSyncAttempts++
+		s.DB.Save(company)
+		return company, fmt.Errorf("failed to sync with ERPNext: %v", err)
+	}
+
+	// Update sync status
+	company.ERPNextSynced = true
+	company.ERPNextSyncAttempts++
+	company.ERPNextSyncError = ""
+	if err := s.DB.Save(company).Error; err != nil {
+		return company, fmt.Errorf("company synced but failed to update status: %v", err)
+	}
+
+	return company, nil
+}
+
+// GetCompaniesToSync retrieves companies that need to be synchronized with ERPNext
+func (s *CompanyService) GetCompaniesToSync(limit int) ([]models.Company, error) {
+	var companies []models.Company
+	if err := s.DB.Preload("User").Where("erp_next_synced = ? AND erp_next_sync_attempts < ?", false, 5).Limit(limit).Find(&companies).Error; err != nil {
+		return nil, err
+	}
+	return companies, nil
 }
 
 // generateERPNextID generates an ERPNext-compatible ID from company name

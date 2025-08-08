@@ -49,7 +49,7 @@ func main() {
 	authExchangeHandler := handlers.NewAuthExchangeHandler(authExchangeService)
 	// authHandler := handlers.NewAuthHandler(services.NewAuthService())
 	authCtrl := middleware.NewAuthMiddleware(db) // Initialize handlers
-	companyService := services.NewCompanyService(db)
+	companyService := services.NewCompanyService(db, erpNextService)
 	transactionHandler := handlers.NewTransactionHandler(transactionService, quotaService, companyService)
 	userHandler := handlers.NewUserHandler(userService)
 	reportHandler := handlers.NewReportHandler(erpNextService, reportService)
@@ -57,7 +57,7 @@ func main() {
 	fileHandler := handlers.NewFileHandler(fileService, transactionService)
 	healthHandler := handlers.NewHealthHandler(erpNextService) // Health check handler with ERPNext service
 	clientItemHandler := handlers.NewClientItemHandler(services.NewClientItemService(db))
-	companyHandler := &handlers.CompanyHandler{DB: db}
+	companyHandler := handlers.NewCompanyHandler(db, companyService)
 
 	// Initialize router
 	router := gin.Default()
@@ -141,6 +141,7 @@ func main() {
 			companyRoutes.GET("/:id", middleware.APIAccessLogger("GET /api/companies/:id"), companyHandler.GetCompanyByID)
 			companyRoutes.PUT("/:id", middleware.APIAccessLogger("PUT /api/companies/:id"), companyHandler.UpdateCompany)
 			companyRoutes.DELETE("/:id", middleware.APIAccessLogger("DELETE /api/companies/:id"), companyHandler.DeleteCompany)
+			companyRoutes.POST("/:id/sync-erp", middleware.APIAccessLogger("POST /api/companies/:id/sync-erp"), companyHandler.SyncCompanyWithERPNext)
 		}
 
 		// Transaction routes

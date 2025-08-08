@@ -40,7 +40,7 @@ func LoadConfig() *Config {
 		DBSSLMode:  getEnv("DB_SSL_MODE", "disable"),
 
 		// ERPNext
-		ERPNextBaseURL: getEnv("ERPNEXT_BASE_URL", "http://polbantech.com:8080"),
+		ERPNextBaseURL: getEnv("ERPNEXT_BASE_URL", "http://polbantech.com:8085/api"),
 		ERPNextAPIKey:  getEnv("ERPNEXT_API_KEY", "ce51716b447f65a"),
 		ERPNextSecret:  getEnv("ERPNEXT_API_SECRET", "e8195ce297558ad"),
 

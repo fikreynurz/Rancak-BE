@@ -18,27 +18,30 @@ type Base struct {
 // User represents a user in the system
 type User struct {
 	Base
-	GTIPID      string `gorm:"column:gt_ip_id;unique;index" json:"gtipId"`
-	Email       string `gorm:"unique" json:"email"`
-	FullName    string `gorm:"column:full_name" json:"fullName"`
-	PhoneNumber string `gorm:"column:phone_number" json:"phoneNumber"`
-	Role        string `json:"role"`
-	TenantName  string `gorm:"column:tenant_name" json:"tenantName"` // Tenant name from GTIP
-	TenantID    string `gorm:"column:tenant_id" json:"tenantId"`     // Tenant ID from GTIP
-	Quota       Quota
+	GTIPID      string    `gorm:"column:gt_ip_id;unique;index" json:"gtipId"`
+	Email       string    `gorm:"unique" json:"email"`
+	FullName    string    `gorm:"column:full_name" json:"fullName"`
+	PhoneNumber string    `gorm:"column:phone_number" json:"phoneNumber"`
+	Role        string    `json:"role"`
+	TenantName  string    `gorm:"column:tenant_name" json:"tenantName"` // Tenant name from GTIP
+	TenantID    string    `gorm:"column:tenant_id" json:"tenantId"`     // Tenant ID from GTIP
+	Quota       Quota     `gorm:"foreignKey:UserID" json:"quota,omitempty"`
 	Companies   []Company `gorm:"foreignKey:UserID" json:"companies,omitempty"` // User's companies
 }
 
 // Company represents a client company
 type Company struct {
 	Base
-	GTIPID      string `gorm:"column:gt_ip_id;index" json:"gtipId"` // Owner GTIP ID with index
-	UserID      uint   `gorm:"column:user_id" json:"userId"`        // Kept for backwards compatibility
-	Name        string `gorm:"unique" json:"name"`                  // Company name, same as ERPNextID
-	Address     string `json:"address"`
-	PhoneNumber string `json:"phoneNumber"`
-	ERPNextID   string `gorm:"unique" json:"erpNextId"`                 // ID in ERPNext system, same as Name
-	User        User   `gorm:"foreignKey:UserID" json:"user,omitempty"` // Company owner
+	GTIPID              string `gorm:"column:gt_ip_id;index" json:"gtipId"` // Owner GTIP ID with index
+	UserID              uint   `gorm:"column:user_id" json:"userId"`        // Kept for backwards compatibility
+	Name                string `gorm:"unique" json:"name"`                  // Company name, same as ERPNextID
+	Address             string `json:"address"`
+	PhoneNumber         string `json:"phoneNumber"`
+	ERPNextID           string `gorm:"unique" json:"erpNextId"`                 // ID in ERPNext system, same as Name
+	ERPNextSynced       bool   `gorm:"default:false" json:"erpNextSynced"`      // Status sinkronisasi dengan ERPNext
+	ERPNextSyncError    string `gorm:"type:text" json:"erpNextSyncError"`       // Pesan error jika sinkronisasi gagal
+	ERPNextSyncAttempts int    `gorm:"default:0" json:"erpNextSyncAttempts"`    // Jumlah percobaan sinkronisasi
+	User                User   `gorm:"foreignKey:UserID" json:"user,omitempty"` // Company owner
 }
 
 // Quota tracks the quota available to a client

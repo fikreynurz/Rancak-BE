@@ -52,6 +52,21 @@ func (s *TransactionService) CreateTransaction(transaction *models.Transaction) 
 		return fmt.Errorf("quota exceeded: you have no remaining quota")
 	}
 
+	// Validasi bahwa company sudah tersinkronisasi dengan ERPNext
+	if transaction.CompanyID != nil {
+		var company models.Company
+		if err := s.db.Where("id = ?", *transaction.CompanyID).First(&company).Error; err != nil {
+			return fmt.Errorf("company not found: %w", err)
+		}
+
+		// Cek status sinkronisasi dengan ERPNext
+		if !company.ERPNextSynced {
+			return fmt.Errorf("company is not synchronized with ERPNext: please sync the company first")
+		}
+	} else {
+		return fmt.Errorf("company ID is required for creating transactions")
+	}
+
 	// Simpan transaksi
 	if err := s.db.Create(transaction).Error; err != nil {
 		return err
@@ -473,7 +488,7 @@ func (s *TransactionService) ReviewTransactionWithGTIPID(txID uint, reviewerGTIP
 		}
 
 		quotaUsed := len(fullTx.Items)
-		
+
 		// Kurangi quota dari user yang membuat transaksi (GTIPID), bukan reviewer
 		if quotaUsed > 0 {
 			// Cek quota tersedia dulu
@@ -484,7 +499,7 @@ func (s *TransactionService) ReviewTransactionWithGTIPID(txID uint, reviewerGTIP
 
 			// Validasi quota masih cukup
 			if user.Quota.Used+quotaUsed > user.Quota.Total {
-				return fmt.Errorf("quota exceeded: user %s needs %d quota but only has %d remaining", 
+				return fmt.Errorf("quota exceeded: user %s needs %d quota but only has %d remaining",
 					fullTx.GTIPID, quotaUsed, user.Quota.Total-user.Quota.Used)
 			}
 
@@ -918,7 +933,7 @@ func (s *TransactionService) submitToERPNext(tx *models.Transaction) (string, st
 	shortID := truncateID(tx.GTIPID)
 	companyName := fmt.Sprintf("%s - %s", shortID, email)
 	// Ensure company exists in ERPNext
-	if err := s.erpNextService.CreateCompanyIfNotExists(tx.GTIPID, email); err != nil {
+	if err := s.erpNextService.CreateCompanyIfNotExists(tx.GTIPID, email, companyName); err != nil {
 		log.Printf("❌ Failed to ensure company exists: %v", err)
 		return "", "", err
 	}

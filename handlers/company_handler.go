@@ -9,10 +9,20 @@ import (
 	"gorm.io/gorm"
 
 	"finance-manager/models"
+	"finance-manager/services"
 )
 
 type CompanyHandler struct {
-	DB *gorm.DB
+	DB             *gorm.DB
+	CompanyService *services.CompanyService
+}
+
+// NewCompanyHandler creates a new CompanyHandler
+func NewCompanyHandler(db *gorm.DB, companyService *services.CompanyService) *CompanyHandler {
+	return &CompanyHandler{
+		DB:             db,
+		CompanyService: companyService,
+	}
 }
 
 // CreateCompanyRequest represents the request body for creating a company
@@ -38,41 +48,33 @@ func (h *CompanyHandler) CreateCompany(c *gin.Context) {
 	}
 
 	// Get user info from context (set by auth middleware)
-	gtipID, exists := c.Get("gtip_id")
+	gtipID, exists := c.Get(models.GtipUserIDKey)
 	if !exists {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
 		return
 	}
 
-	userID, exists := c.Get("user_id")
+	userPK, exists := c.Get(models.GtipUserPkKey)
 	if !exists {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "User ID not found"})
 		return
 	}
 
-	// Clean the company name (remove spaces, special characters) for ERPNext ID
-	erpNextID := strings.ReplaceAll(strings.ToLower(req.Name), " ", "_")
-	erpNextID = strings.ReplaceAll(erpNextID, "-", "_")
+	// Create company using CompanyService (which also registers in ERPNext)
+	company, err := h.CompanyService.CreateCompany(
+		gtipID.(string),
+		userPK.(uint),
+		req.Name,
+		req.Address,
+		req.PhoneNumber,
+	)
 
-	// Check if company with the same name or ERPNext ID already exists
-	var existingCompany models.Company
-	if err := h.DB.Where("name = ? OR erp_next_id = ?", req.Name, erpNextID).First(&existingCompany).Error; err == nil {
-		c.JSON(http.StatusConflict, gin.H{"error": "Company with this name already exists"})
-		return
-	}
-
-	// Create new company
-	company := models.Company{
-		GTIPID:      gtipID.(string),
-		UserID:      userID.(uint),
-		Name:        req.Name,
-		Address:     req.Address,
-		PhoneNumber: req.PhoneNumber,
-		ERPNextID:   erpNextID, // Same as name but formatted for ERPNext
-	}
-
-	if err := h.DB.Create(&company).Error; err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create company"})
+	if err != nil {
+		if strings.Contains(err.Error(), "already exists") || strings.Contains(err.Error(), "already has a company") {
+			c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+		} else {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create company: " + err.Error()})
+		}
 		return
 	}
 
@@ -84,15 +86,15 @@ func (h *CompanyHandler) CreateCompany(c *gin.Context) {
 
 // GetUserCompanies gets all companies owned by the authenticated user
 func (h *CompanyHandler) GetUserCompanies(c *gin.Context) {
-	gtipID, exists := c.Get("gtip_id")
+	gtipID, exists := c.Get(models.GtipUserIDKey)
 	if !exists {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
 		return
 	}
 
-	var companies []models.Company
-	if err := h.DB.Where("gt_ip_id = ?", gtipID).Find(&companies).Error; err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to fetch companies"})
+	companies, err := h.CompanyService.GetUserCompanies(gtipID.(string))
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to fetch companies: " + err.Error()})
 		return
 	}
 
@@ -109,19 +111,15 @@ func (h *CompanyHandler) GetCompanyByID(c *gin.Context) {
 		return
 	}
 
-	gtipID, exists := c.Get("gtip_id")
+	gtipID, exists := c.Get(models.GtipUserIDKey)
 	if !exists {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
 		return
 	}
 
-	var company models.Company
-	if err := h.DB.Where("id = ? AND gt_ip_id = ?", companyID, gtipID).First(&company).Error; err != nil {
-		if err == gorm.ErrRecordNotFound {
-			c.JSON(http.StatusNotFound, gin.H{"error": "Company not found"})
-		} else {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to fetch company"})
-		}
+	company, err := h.CompanyService.GetCompanyByID(gtipID.(string), uint(companyID))
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "Company not found"})
 		return
 	}
 
@@ -144,47 +142,28 @@ func (h *CompanyHandler) UpdateCompany(c *gin.Context) {
 		return
 	}
 
-	gtipID, exists := c.Get("gtip_id")
+	gtipID, exists := c.Get(models.GtipUserIDKey)
 	if !exists {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
 		return
 	}
 
-	// Find the company
-	var company models.Company
-	if err := h.DB.Where("id = ? AND gt_ip_id = ?", companyID, gtipID).First(&company).Error; err != nil {
-		if err == gorm.ErrRecordNotFound {
+	company, err := h.CompanyService.UpdateCompany(
+		gtipID.(string),
+		uint(companyID),
+		req.Name,
+		req.Address,
+		req.PhoneNumber,
+	)
+
+	if err != nil {
+		if strings.Contains(err.Error(), "already exists") {
+			c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+		} else if strings.Contains(err.Error(), "not found") {
 			c.JSON(http.StatusNotFound, gin.H{"error": "Company not found"})
 		} else {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to fetch company"})
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to update company: " + err.Error()})
 		}
-		return
-	}
-
-	// Update fields if provided
-	if req.Name != "" {
-		// Check if new name conflicts with existing companies
-		var existingCompany models.Company
-		if err := h.DB.Where("name = ? AND id != ?", req.Name, companyID).First(&existingCompany).Error; err == nil {
-			c.JSON(http.StatusConflict, gin.H{"error": "Company with this name already exists"})
-			return
-		}
-
-		company.Name = req.Name
-		// Update ERPNext ID to match new name
-		company.ERPNextID = strings.ReplaceAll(strings.ToLower(req.Name), " ", "_")
-		company.ERPNextID = strings.ReplaceAll(company.ERPNextID, "-", "_")
-	}
-	if req.Address != "" {
-		company.Address = req.Address
-	}
-	if req.PhoneNumber != "" {
-		company.PhoneNumber = req.PhoneNumber
-	}
-
-	// Save updates
-	if err := h.DB.Save(&company).Error; err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to update company"})
 		return
 	}
 
@@ -202,41 +181,23 @@ func (h *CompanyHandler) DeleteCompany(c *gin.Context) {
 		return
 	}
 
-	gtipID, exists := c.Get("gtip_id")
+	gtipID, exists := c.Get(models.GtipUserIDKey)
 	if !exists {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
 		return
 	}
 
-	// Find the company
-	var company models.Company
-	if err := h.DB.Where("id = ? AND gt_ip_id = ?", companyID, gtipID).First(&company).Error; err != nil {
-		if err == gorm.ErrRecordNotFound {
+	err = h.CompanyService.DeleteCompany(gtipID.(string), uint(companyID))
+	if err != nil {
+		if strings.Contains(err.Error(), "cannot delete company with existing transactions") {
+			c.JSON(http.StatusBadRequest, gin.H{
+				"error": err.Error(),
+			})
+		} else if strings.Contains(err.Error(), "not found") {
 			c.JSON(http.StatusNotFound, gin.H{"error": "Company not found"})
 		} else {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to fetch company"})
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to delete company: " + err.Error()})
 		}
-		return
-	}
-
-	// Check if company has any transactions
-	var transactionCount int64
-	if err := h.DB.Model(&models.Transaction{}).Where("company_id = ?", companyID).Count(&transactionCount).Error; err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to check transactions"})
-		return
-	}
-
-	if transactionCount > 0 {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"error":            "Cannot delete company with existing transactions",
-			"transactionCount": transactionCount,
-		})
-		return
-	}
-
-	// Delete the company
-	if err := h.DB.Delete(&company).Error; err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to delete company"})
 		return
 	}
 
@@ -247,10 +208,38 @@ func (h *CompanyHandler) DeleteCompany(c *gin.Context) {
 
 // ValidateUserCompany checks if user owns the specified company
 func (h *CompanyHandler) ValidateUserCompany(gtipID string, companyID uint) (*models.Company, error) {
-	var company models.Company
-	err := h.DB.Where("id = ? AND gt_ip_id = ?", companyID, gtipID).First(&company).Error
+	return h.CompanyService.ValidateUserCompanyAccess(gtipID, companyID)
+}
+
+// SyncCompanyWithERPNext forces synchronization with ERPNext
+func (h *CompanyHandler) SyncCompanyWithERPNext(c *gin.Context) {
+	companyID, err := strconv.ParseUint(c.Param("id"), 10, 32)
 	if err != nil {
-		return nil, err
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid company ID"})
+		return
 	}
-	return &company, nil
+
+	gtipID, exists := c.Get(models.GtipUserIDKey)
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
+		return
+	}
+
+	company, err := h.CompanyService.SyncCompanyWithERPNext(gtipID.(string), uint(companyID))
+	if err != nil {
+		if strings.Contains(err.Error(), "not found") {
+			c.JSON(http.StatusNotFound, gin.H{"error": "Company not found"})
+		} else {
+			c.JSON(http.StatusInternalServerError, gin.H{
+				"error":   "Failed to sync with ERPNext: " + err.Error(),
+				"company": company,
+			})
+		}
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"message": "Company successfully synchronized with ERPNext",
+		"company": company,
+	})
 }

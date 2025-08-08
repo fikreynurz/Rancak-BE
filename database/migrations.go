@@ -50,6 +50,11 @@ func RunAllMigrations(db *gorm.DB) error {
 		return err
 	}
 
+	// Add ERPNext sync fields to companies
+	if err := MigrationAddERPNextSyncToCompany(db); err != nil {
+		return err
+	}
+
 	return nil
 }
 

@@ -36,7 +36,6 @@ func (h *TransactionHandler) CreateTransaction(c *gin.Context) {
 	var input struct {
 		Type        models.TransactionType `json:"type" binding:"required"`
 		Description string                 `json:"description" binding:"required"`
-		CompanyID   uint                   `json:"companyId" binding:"required"`
 	}
 
 	if err := c.ShouldBindJSON(&input); err != nil {
@@ -56,13 +55,13 @@ func (h *TransactionHandler) CreateTransaction(c *gin.Context) {
 	// Get GTIP PK from context (untuk backward compatibility)
 	gtipUserPk := c.GetUint(models.GtipUserPkKey)
 
-	// Validate that the user owns the specified company
-	company, err := h.companyService.ValidateUserCompanyAccess(gtipUserID, input.CompanyID)
+	// Get user's default company automatically
+	company, err := h.companyService.GetDefaultCompanyForUser(gtipUserID)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
 			http.StatusBadRequest,
-			"Invalid company",
-			"You do not have access to this company or it does not exist",
+			"No company found",
+			"You must create a company before creating transactions",
 		))
 		return
 	}
@@ -89,10 +88,11 @@ func (h *TransactionHandler) CreateTransaction(c *gin.Context) {
 	}
 
 	// Create transaction with GTIP ID and Company ID
+	companyID := company.ID
 	transaction := &models.Transaction{
-		GTIPID:       gtipUserID,       // Gunakan GTIP ID
-		UserID:       gtipUserPk,       // Tetap simpan PK untuk backward compatibility
-		CompanyID:    &input.CompanyID, // Required company association (pointer)
+		GTIPID:       gtipUserID, // Gunakan GTIP ID
+		UserID:       gtipUserPk, // Tetap simpan PK untuk backward compatibility
+		CompanyID:    &companyID, // Auto-set company ID from user's default company
 		Type:         input.Type,
 		Description:  input.Description,
 		Status:       models.TransactionStatusPending,

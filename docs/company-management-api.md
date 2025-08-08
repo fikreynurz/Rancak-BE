@@ -166,8 +166,7 @@ Client dapat membuat dan mengelola company mereka sendiri. Setiap client harus m
 ```json
 {
     "type": "sales",
-    "description": "Invoice untuk penjualan produk A",
-    "companyId": 1
+    "description": "Invoice untuk penjualan produk A"
 }
 ```
 
@@ -217,8 +216,8 @@ Client dapat membuat dan mengelola company mereka sendiri. Setiap client harus m
 
 3. **Transaction Validation:**
    - Client harus memiliki minimal satu company sebelum dapat membuat transaksi
-   - Setiap transaksi harus dikaitkan dengan company yang valid
-   - Company ID wajib disertakan saat membuat transaksi
+   - Setiap transaksi akan secara otomatis dikaitkan dengan company milik user
+   - CompanyId tidak perlu disertakan karena sistem akan otomatis mengaitkan transaksi dengan company user
 
 4. **Company Deletion:**
    - Company tidak dapat dihapus jika masih memiliki transaksi

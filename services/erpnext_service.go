@@ -576,17 +576,20 @@ func (s *ERPNextService) createStockEntryForItems(items []map[string]interface{}
 	return nil
 }
 
-func (s *ERPNextService) CreateCompanyIfNotExists(userID, fullName string) error {
+func (s *ERPNextService) CreateCompanyIfNotExists(userID, fullName string, companyName string) error {
 	if userID == "" || fullName == "" {
 		return fmt.Errorf("userID and fullName cannot be empty")
 	}
 
-	// Format: 8-char prefix of userID + full name
-	shortID := userID
-	if len(userID) >= 8 {
-		shortID = userID[:8]
+	// Jika nama perusahaan tidak disediakan, gunakan format default
+	if companyName == "" {
+		// Format: 8-char prefix of userID + full name
+		shortID := userID
+		if len(userID) >= 8 {
+			shortID = userID[:8]
+		}
+		companyName = fmt.Sprintf("%s - %s", shortID, fullName)
 	}
-	companyName := fmt.Sprintf("%s - %s", shortID, fullName)
 
 	// Check if company exists
 	endpoint := fmt.Sprintf("%s/resource/Company/%s", s.BaseURL, companyName)
