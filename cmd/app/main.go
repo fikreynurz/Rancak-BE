@@ -51,7 +51,7 @@ func main() {
 	authCtrl := middleware.NewAuthMiddleware(db) // Initialize handlers
 	companyService := services.NewCompanyService(db, erpNextService)
 	transactionHandler := handlers.NewTransactionHandler(transactionService, quotaService, companyService)
-	userHandler := handlers.NewUserHandler(userService)
+	userHandler := handlers.NewUserHandler(userService, companyService)
 	reportHandler := handlers.NewReportHandler(erpNextService, reportService)
 	quotaHandler := handlers.NewQuotaHandler(quotaService)
 	fileHandler := handlers.NewFileHandler(fileService, transactionService)

@@ -19,12 +19,16 @@ import (
 
 // UserHandler handles user-related requests
 type UserHandler struct {
-	userService *services.UserService
+	userService    *services.UserService
+	companyService *services.CompanyService
 }
 
 // NewUserHandler creates a new user handler
-func NewUserHandler(userService *services.UserService) *UserHandler {
-	return &UserHandler{userService: userService}
+func NewUserHandler(userService *services.UserService, companyService *services.CompanyService) *UserHandler {
+	return &UserHandler{
+		userService:    userService,
+		companyService: companyService,
+	}
 }
 
 // Logout handles user logout redirection to GTIP auth system
@@ -120,6 +124,20 @@ func (h *UserHandler) GetProfile(c *gin.Context) {
 	if exists {
 		// Add userPk to the profile data
 		profileData["userPk"] = userPk
+	}
+
+	// Get user's GTIP ID from the context
+	gtipID, exists := c.Get(models.GtipUserIDKey)
+	if exists {
+		// Get the user's companies
+		companies, err := h.companyService.GetUserCompanies(gtipID.(string))
+		if err != nil {
+			log.Printf("Error fetching companies for user %s: %v", gtipID, err)
+			// Don't return an error, just continue without companies
+		} else {
+			// Add companies to the profile data
+			profileData["companies"] = companies
+		}
 	}
 
 	// Return data profil
