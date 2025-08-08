@@ -1,0 +1,170 @@
+package services
+
+import (
+	"errors"
+	"strings"
+
+	"finance-manager/models"
+
+	"gorm.io/gorm"
+)
+
+type CompanyService struct {
+	DB *gorm.DB
+}
+
+// NewCompanyService creates a new company service
+func NewCompanyService(db *gorm.DB) *CompanyService {
+	return &CompanyService{DB: db}
+}
+
+// CreateCompany creates a new company for a user
+func (s *CompanyService) CreateCompany(gtipID string, userID uint, name, address, phoneNumber string) (*models.Company, error) {
+	// Generate ERPNext ID from company name
+	erpNextID := s.generateERPNextID(name)
+
+	// Check for existing company with same name or ERPNext ID
+	var existingCompany models.Company
+	if err := s.DB.Where("name = ? OR erp_next_id = ?", name, erpNextID).First(&existingCompany).Error; err == nil {
+		return nil, errors.New("company with this name already exists")
+	}
+
+	// Create company
+	company := models.Company{
+		GTIPID:      gtipID,
+		UserID:      userID,
+		Name:        name,
+		Address:     address,
+		PhoneNumber: phoneNumber,
+		ERPNextID:   erpNextID,
+	}
+
+	if err := s.DB.Create(&company).Error; err != nil {
+		return nil, err
+	}
+
+	return &company, nil
+}
+
+// GetUserCompanies gets all companies owned by a user
+func (s *CompanyService) GetUserCompanies(gtipID string) ([]models.Company, error) {
+	var companies []models.Company
+	if err := s.DB.Where("gt_ip_id = ?", gtipID).Find(&companies).Error; err != nil {
+		return nil, err
+	}
+	return companies, nil
+}
+
+// GetCompanyByID gets a company by ID and validates ownership
+func (s *CompanyService) GetCompanyByID(gtipID string, companyID uint) (*models.Company, error) {
+	var company models.Company
+	if err := s.DB.Where("id = ? AND gt_ip_id = ?", companyID, gtipID).First(&company).Error; err != nil {
+		return nil, err
+	}
+	return &company, nil
+}
+
+// UpdateCompany updates a company
+func (s *CompanyService) UpdateCompany(gtipID string, companyID uint, name, address, phoneNumber string) (*models.Company, error) {
+	// Get existing company
+	company, err := s.GetCompanyByID(gtipID, companyID)
+	if err != nil {
+		return nil, err
+	}
+
+	// Update fields if provided
+	if name != "" && name != company.Name {
+		erpNextID := s.generateERPNextID(name)
+
+		// Check for conflicts
+		var existingCompany models.Company
+		if err := s.DB.Where("(name = ? OR erp_next_id = ?) AND id != ?", name, erpNextID, companyID).First(&existingCompany).Error; err == nil {
+			return nil, errors.New("company with this name already exists")
+		}
+
+		company.Name = name
+		company.ERPNextID = erpNextID
+	}
+
+	if address != "" {
+		company.Address = address
+	}
+
+	if phoneNumber != "" {
+		company.PhoneNumber = phoneNumber
+	}
+
+	// Save changes
+	if err := s.DB.Save(company).Error; err != nil {
+		return nil, err
+	}
+
+	return company, nil
+}
+
+// DeleteCompany deletes a company if it has no transactions
+func (s *CompanyService) DeleteCompany(gtipID string, companyID uint) error {
+	// Get company
+	company, err := s.GetCompanyByID(gtipID, companyID)
+	if err != nil {
+		return err
+	}
+
+	// Check for transactions
+	var transactionCount int64
+	if err := s.DB.Model(&models.Transaction{}).Where("company_id = ?", companyID).Count(&transactionCount).Error; err != nil {
+		return err
+	}
+
+	if transactionCount > 0 {
+		return errors.New("cannot delete company with existing transactions")
+	}
+
+	// Delete company
+	return s.DB.Delete(company).Error
+}
+
+// ValidateUserCompanyAccess validates that a user has access to a company
+func (s *CompanyService) ValidateUserCompanyAccess(gtipID string, companyID uint) (*models.Company, error) {
+	return s.GetCompanyByID(gtipID, companyID)
+}
+
+// CheckUserHasCompany checks if a user has at least one company
+func (s *CompanyService) CheckUserHasCompany(gtipID string) (bool, error) {
+	var count int64
+	if err := s.DB.Model(&models.Company{}).Where("gt_ip_id = ?", gtipID).Count(&count).Error; err != nil {
+		return false, err
+	}
+	return count > 0, nil
+}
+
+// GetDefaultCompanyForUser gets the first company for a user (can be used as default)
+func (s *CompanyService) GetDefaultCompanyForUser(gtipID string) (*models.Company, error) {
+	var company models.Company
+	if err := s.DB.Where("gt_ip_id = ?", gtipID).First(&company).Error; err != nil {
+		return nil, err
+	}
+	return &company, nil
+}
+
+// generateERPNextID generates an ERPNext-compatible ID from company name
+func (s *CompanyService) generateERPNextID(name string) string {
+	// Convert to lowercase and replace spaces/special chars with underscores
+	erpNextID := strings.ToLower(name)
+	erpNextID = strings.ReplaceAll(erpNextID, " ", "_")
+	erpNextID = strings.ReplaceAll(erpNextID, "-", "_")
+	erpNextID = strings.ReplaceAll(erpNextID, ".", "_")
+	erpNextID = strings.ReplaceAll(erpNextID, ",", "_")
+	erpNextID = strings.ReplaceAll(erpNextID, "'", "")
+	erpNextID = strings.ReplaceAll(erpNextID, "\"", "")
+
+	// Remove any multiple underscores
+	for strings.Contains(erpNextID, "__") {
+		erpNextID = strings.ReplaceAll(erpNextID, "__", "_")
+	}
+
+	// Trim underscores from start and end
+	erpNextID = strings.Trim(erpNextID, "_")
+
+	return erpNextID
+}

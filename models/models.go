@@ -1,6 +1,7 @@
 package models
 
 import (
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -25,15 +26,19 @@ type User struct {
 	TenantName  string `gorm:"column:tenant_name" json:"tenantName"` // Tenant name from GTIP
 	TenantID    string `gorm:"column:tenant_id" json:"tenantId"`     // Tenant ID from GTIP
 	Quota       Quota
+	Companies   []Company `gorm:"foreignKey:UserID" json:"companies,omitempty"` // User's companies
 }
 
 // Company represents a client company
 type Company struct {
 	Base
-	Name        string `json:"name"`
+	GTIPID      string `gorm:"column:gt_ip_id;index" json:"gtipId"` // Owner GTIP ID with index
+	UserID      uint   `gorm:"column:user_id" json:"userId"`        // Kept for backwards compatibility
+	Name        string `gorm:"unique" json:"name"`                  // Company name, same as ERPNextID
 	Address     string `json:"address"`
 	PhoneNumber string `json:"phoneNumber"`
-	ERPNextID   string `json:"erpNextId"` // ID in ERPNext system
+	ERPNextID   string `gorm:"unique" json:"erpNextId"`                 // ID in ERPNext system, same as Name
+	User        User   `gorm:"foreignKey:UserID" json:"user,omitempty"` // Company owner
 }
 
 // Quota tracks the quota available to a client
@@ -96,6 +101,8 @@ type Transaction struct {
 	Base
 	GTIPID         string                  `gorm:"column:gt_ip_id;index" json:"gtipId"` // GTIP ID with index for faster lookups
 	UserID         uint                    `gorm:"column:user_id" json:"userId"`        // Kept for backwards compatibility
+	CompanyID      *uint                   `gorm:"column:company_id" json:"companyId"`  // Company association (nullable during migration)
+	Company        Company                 `gorm:"foreignKey:CompanyID" json:"company,omitempty"`
 	Type           TransactionType         `json:"type"`
 	Status         TransactionStatus       `json:"status"`
 	Description    string                  `json:"description"`
@@ -177,4 +184,33 @@ type Report struct {
 	EndDate     time.Time `gorm:"column:end_date" json:"endDate"`
 	FilePath    string    `gorm:"column:file_path" json:"filePath"`
 	GeneratedAt time.Time `gorm:"column:generated_at" json:"generatedAt"`
+}
+
+// BeforeSave hook for Company to ensure Name and ERPNextID are the same
+func (c *Company) BeforeSave(tx *gorm.DB) error {
+	// Generate ERPNext ID from company name
+	c.ERPNextID = c.generateERPNextID(c.Name)
+	return nil
+}
+
+// generateERPNextID generates an ERPNext-compatible ID from company name
+func (c *Company) generateERPNextID(name string) string {
+	// Convert to lowercase and replace spaces/special chars with underscores
+	erpNextID := strings.ToLower(name)
+	erpNextID = strings.ReplaceAll(erpNextID, " ", "_")
+	erpNextID = strings.ReplaceAll(erpNextID, "-", "_")
+	erpNextID = strings.ReplaceAll(erpNextID, ".", "_")
+	erpNextID = strings.ReplaceAll(erpNextID, ",", "_")
+	erpNextID = strings.ReplaceAll(erpNextID, "'", "")
+	erpNextID = strings.ReplaceAll(erpNextID, "\"", "")
+
+	// Remove any multiple underscores
+	for strings.Contains(erpNextID, "__") {
+		erpNextID = strings.ReplaceAll(erpNextID, "__", "_")
+	}
+
+	// Trim underscores from start and end
+	erpNextID = strings.Trim(erpNextID, "_")
+
+	return erpNextID
 }
