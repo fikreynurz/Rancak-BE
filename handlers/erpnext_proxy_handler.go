@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"finance-manager/services"
+	"log"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -33,9 +34,15 @@ func (h *ERPNextProxyHandler) GetItems(c *gin.Context) {
 		// Default query kalau tidak ada query dari frontend
 		query = `limit_start=0&limit_page_length=20&fields=["name","item_name","description","stock_uom","item_group","disabled"]`
 	}
+	log.Printf("[DEBUG] GetItems: Using query: %s", query)
+
 	data, err := h.ProxyService.ProxyRequest("/resource/Item", query)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to fetch Items from ERPNext"})
+		log.Printf("[ERROR] GetItems: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"error":   "failed to fetch Items from ERPNext",
+			"details": err.Error(),
+		})
 		return
 	}
 	c.Data(http.StatusOK, "application/json", data)

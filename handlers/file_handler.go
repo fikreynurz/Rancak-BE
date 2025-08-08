@@ -6,6 +6,7 @@ import (
 	"finance-manager/models"
 	"finance-manager/services"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -42,8 +43,7 @@ func (h *FileHandler) UploadDocumentFile(c *gin.Context) {
 		))
 		return
 	}
-	// Get user IDs from context
-	userID := c.GetUint(models.GtipUserPkKey)
+	// Get user ID from context
 	gtipUserID := c.GetString(models.GtipUserIDKey)
 
 	// Get transaction to check if user has access
@@ -56,8 +56,9 @@ func (h *FileHandler) UploadDocumentFile(c *gin.Context) {
 		))
 		return
 	}
-	// Check if user is owner of the transaction
-	if transaction.UserID != userID {
+
+	// PERUBAHAN 1: Gunakan GTIP ID untuk konsistensi pengecekan kepemilikan
+	if transaction.GTIPID != gtipUserID {
 		c.JSON(http.StatusForbidden, models.NewErrorResponse(
 			http.StatusForbidden,
 			"Access denied",
@@ -66,12 +67,12 @@ func (h *FileHandler) UploadDocumentFile(c *gin.Context) {
 		return
 	}
 
-	// Check if transaction has already been assigned
-	if transaction.Status != models.TransactionStatusPending {
+	// PERUBAHAN 2 (PENTING): Izinkan upload saat status 'pending' ATAU 'clarification_needed'
+	if !(transaction.Status == models.TransactionStatusPending || transaction.Status == models.TransactionStatusClarificationNeeded) {
 		c.JSON(http.StatusForbidden, models.NewErrorResponse(
 			http.StatusForbidden,
 			"Transaction locked",
-			"Files cannot be uploaded after a transaction has been assigned or processed",
+			fmt.Sprintf("Files cannot be uploaded when transaction status is '%s'", transaction.Status),
 		))
 		return
 	}
@@ -87,7 +88,7 @@ func (h *FileHandler) UploadDocumentFile(c *gin.Context) {
 		return
 	}
 
-	// Validate file type
+	// ... (kode validasi ekstensi file tetap sama) ...
 	ext := filepath.Ext(file.Filename)
 	allowedExts := map[string]bool{
 		".jpg":  true,
@@ -98,7 +99,6 @@ func (h *FileHandler) UploadDocumentFile(c *gin.Context) {
 		".xls":  true,
 		".csv":  true,
 	}
-
 	if !allowedExts[ext] {
 		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
 			http.StatusBadRequest,
@@ -107,8 +107,11 @@ func (h *FileHandler) UploadDocumentFile(c *gin.Context) {
 		))
 		return
 	}
-	// Get GTIP user ID from context
-	gtipUserID = c.GetString(models.GtipUserIDKey) // Save the file with GTIP ID - this also saves to database
+
+	// UserID lama tetap disertakan untuk jaga-jaga jika ada ketergantungan lain
+	userID := c.GetUint(models.GtipUserPkKey)
+
+	// Save the file with GTIP ID
 	docFile, err := h.fileService.SaveFileWithGTIP(file, uint(transactionID), userID, gtipUserID)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
@@ -117,6 +120,13 @@ func (h *FileHandler) UploadDocumentFile(c *gin.Context) {
 			err.Error(),
 		))
 		return
+	}
+
+	// PERUBAHAN 3 (PENTING): Selesaikan status klarifikasi setelah file berhasil diunggah
+	if err := h.transactionService.ResolveClarification(uint(transactionID)); err != nil {
+		// Log error ini, tapi jangan sampai membuat proses upload gagal total bagi user.
+		// Upload file tetap berhasil, hanya statusnya yang gagal kembali.
+		log.Printf("WARNING: File uploaded for tx %d, but failed to resolve clarification status: %v", transactionID, err)
 	}
 
 	c.JSON(http.StatusOK, models.NewSuccessResponse(

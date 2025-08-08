@@ -45,6 +45,11 @@ func RunAllMigrations(db *gorm.DB) error {
 		return err
 	}
 
+	// Add clarification_notes column to transactions table
+	if err := AddClarificationNotesColumn(db); err != nil {
+		return err
+	}
+
 	// Add company relationship to transactions
 	if err := MigrationAddCompanyToTransaction(db); err != nil {
 		return err
