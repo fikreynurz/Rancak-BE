@@ -984,3 +984,29 @@ func parseDateWithMultipleFormats(dateStr string) (time.Time, error) {
 
 	return time.Time{}, fmt.Errorf("failed to parse date: %s", dateStr)
 }
+
+func (h *TransactionHandler) RequestClarification(c *gin.Context) {
+	idStr := c.Param("id")
+	id, err := strconv.ParseUint(idStr, 10, 64)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, models.NewErrorResponse(http.StatusBadRequest, "Invalid ID", "ID must be a number"))
+		return
+	}
+
+	var input struct {
+		Notes string `json:"notes" binding:"required"`
+	}
+
+	if err := c.ShouldBindJSON(&input); err != nil {
+		c.JSON(http.StatusBadRequest, models.NewErrorResponse(http.StatusBadRequest, "Invalid input", err.Error()))
+		return
+	}
+
+	// Panggil service untuk meminta klarifikasi
+	if err := h.transactionService.RequestClarification(uint(id), input.Notes); err != nil {
+		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(http.StatusInternalServerError, "Could not request clarification", err.Error()))
+		return
+	}
+
+	c.JSON(http.StatusOK, models.NewSuccessResponse(nil, "Clarification requested successfully"))
+}

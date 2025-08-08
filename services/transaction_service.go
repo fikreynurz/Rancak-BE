@@ -473,7 +473,7 @@ func (s *TransactionService) ReviewTransactionWithGTIPID(txID uint, reviewerGTIP
 		}
 
 		quotaUsed := len(fullTx.Items)
-		
+
 		// Kurangi quota dari user yang membuat transaksi (GTIPID), bukan reviewer
 		if quotaUsed > 0 {
 			// Cek quota tersedia dulu
@@ -484,7 +484,7 @@ func (s *TransactionService) ReviewTransactionWithGTIPID(txID uint, reviewerGTIP
 
 			// Validasi quota masih cukup
 			if user.Quota.Used+quotaUsed > user.Quota.Total {
-				return fmt.Errorf("quota exceeded: user %s needs %d quota but only has %d remaining", 
+				return fmt.Errorf("quota exceeded: user %s needs %d quota but only has %d remaining",
 					fullTx.GTIPID, quotaUsed, user.Quota.Total-user.Quota.Used)
 			}
 
@@ -1181,4 +1181,65 @@ func (s *TransactionService) convertItemsToERPNextFormat(items []models.Transact
 	}
 
 	return result
+}
+
+// RequestClarification allows a recorder to request more info from a user
+func (s *TransactionService) RequestClarification(txID uint, notes string) error {
+	// Cari transaksi yang dimaksud
+	var transaction models.Transaction
+	if err := s.db.First(&transaction, txID).Error; err != nil {
+		return errors.New("transaction not found")
+	}
+
+	// Pastikan hanya transaksi yang sedang dikerjakan yang bisa minta klarifikasi
+	// Mengizinkan status 'assigned' dan 'revision'
+	allowedStatuses := []models.TransactionStatus{
+		models.TransactionStatusAssigned,
+		models.TransactionStatusRevision,
+	}
+	isAllowed := false
+	for _, status := range allowedStatuses {
+		if transaction.Status == status {
+			isAllowed = true
+			break
+		}
+	}
+
+	if !isAllowed {
+		return fmt.Errorf("clarification can only be requested for 'assigned' or 'revision' status, but current status is '%s'", transaction.Status)
+	}
+
+	// Update status dan tambahkan catatan dari recorder
+	updates := map[string]interface{}{
+		"status":              models.TransactionStatusClarificationNeeded,
+		"clarification_notes": notes, // Gunakan kolom khusus untuk catatan klarifikasi
+	}
+
+	if err := s.db.Model(&transaction).Updates(updates).Error; err != nil {
+		return err
+	}
+
+	log.Printf("INFO: Clarification requested for transaction %d. Notes: %s", txID, notes)
+	// TODO: Di sini Anda bisa memicu pengiriman notifikasi ke user
+	return nil
+}
+
+// ResolveClarification changes status back to 'assigned' after user provides new files
+func (s *TransactionService) ResolveClarification(txID uint) error {
+	// Cari transaksi yang dimaksud
+	var transaction models.Transaction
+	if err := s.db.First(&transaction, txID).Error; err != nil {
+		return errors.New("transaction not found")
+	}
+
+	// Hanya ubah status jika sebelumnya adalah 'clarification_needed'
+	if transaction.Status == models.TransactionStatusClarificationNeeded {
+		if err := s.db.Model(&transaction).Update("status", models.TransactionStatusAssigned).Error; err != nil {
+			return err
+		}
+		log.Printf("INFO: Clarification resolved for transaction %d. Status reverted to 'assigned'.", txID)
+		// TODO: Di sini Anda bisa memicu notifikasi kembali ke recorder
+	}
+
+	return nil
 }

@@ -60,13 +60,14 @@ type QuotaPackage struct {
 type TransactionStatus string
 
 const (
-	TransactionStatusPending   TransactionStatus = "pending"
-	TransactionStatusAssigned  TransactionStatus = "assigned"
-	TransactionStatusRecorded  TransactionStatus = "recorded"
-	TransactionStatusRejected  TransactionStatus = "rejected"
-	TransactionStatusRevision  TransactionStatus = "revision"
-	TransactionStatusApproved  TransactionStatus = "approved"
-	TransactionStatusSubmitted TransactionStatus = "submitted"
+	TransactionStatusPending             TransactionStatus = "pending"
+	TransactionStatusAssigned            TransactionStatus = "assigned"
+	TransactionStatusRecorded            TransactionStatus = "recorded"
+	TransactionStatusClarificationNeeded TransactionStatus = "clarification_needed"
+	TransactionStatusRejected            TransactionStatus = "rejected"
+	TransactionStatusRevision            TransactionStatus = "revision"
+	TransactionStatusApproved            TransactionStatus = "approved"
+	TransactionStatusSubmitted           TransactionStatus = "submitted"
 )
 
 // TransactionType represents the type of transaction
@@ -94,27 +95,28 @@ const (
 // Transaction represents a financial transaction to be recorded
 type Transaction struct {
 	Base
-	GTIPID         string                  `gorm:"column:gt_ip_id;index" json:"gtipId"` // GTIP ID with index for faster lookups
-	UserID         uint                    `gorm:"column:user_id" json:"userId"`        // Kept for backwards compatibility
-	Type           TransactionType         `json:"type"`
-	Status         TransactionStatus       `json:"status"`
-	Description    string                  `json:"description"`
-	DocumentDate   time.Time               `gorm:"column:document_date" json:"documentDate"`
-	DocumentFiles  []DocumentFile          `gorm:"foreignKey:TransactionID" json:"documentFiles"`
-	Items          []TransactionItem       `gorm:"foreignKey:TransactionID" json:"items"` // Item-item dalam transaksi
-	ClientItems    []ClientTransactionItem `gorm:"foreignKey:TransactionID" json:"clientItems"`
-	RecorderGTIPID string                  `gorm:"column:recorder_gt_ip_id" json:"recorderGtipId"` // Use GTIP ID for recorder
-	RecorderID     *uint                   `gorm:"column:recorder_id" json:"recorderId"`           // Kept for backwards compatibility
-	ReviewerGTIPID string                  `gorm:"column:reviewer_gt_ip_id" json:"reviewerGtipId"` // Use GTIP ID for reviewer
-	ReviewerID     *uint                   `gorm:"column:reviewer_id" json:"reviewerId"`           // Kept for backwards compatibility
-	AssignedAt     *time.Time              `gorm:"column:assigned_at" json:"assignedAt"`
-	RecordedAt     *time.Time              `gorm:"column:recorded_at" json:"recordedAt"`
-	ReviewedAt     *time.Time              `gorm:"column:reviewed_at" json:"reviewedAt"`
-	SubmittedAt    *time.Time              `gorm:"column:submitted_at" json:"submittedAt"`
-	ReviewNotes    string                  `gorm:"column:review_notes" json:"reviewNotes"`
-	ERPNextDocType string                  `gorm:"column:erp_next_doc_type" json:"erpNextDocType"`
-	ERPNextDocName string                  `gorm:"column:erp_next_doc_name" json:"erpNextDocName"`
-	QuotaUsed      int                     `gorm:"column:quota_used" json:"quotaUsed"`
+	GTIPID             string                  `gorm:"column:gt_ip_id;index" json:"gtipId"` // GTIP ID with index for faster lookups
+	UserID             uint                    `gorm:"column:user_id" json:"userId"`        // Kept for backwards compatibility
+	Type               TransactionType         `json:"type"`
+	Status             TransactionStatus       `json:"status"`
+	Description        string                  `json:"description"`
+	DocumentDate       time.Time               `gorm:"column:document_date" json:"documentDate"`
+	DocumentFiles      []DocumentFile          `gorm:"foreignKey:TransactionID" json:"documentFiles"`
+	Items              []TransactionItem       `gorm:"foreignKey:TransactionID" json:"items"` // Item-item dalam transaksi
+	ClientItems        []ClientTransactionItem `gorm:"foreignKey:TransactionID" json:"clientItems"`
+	RecorderGTIPID     string                  `gorm:"column:recorder_gt_ip_id" json:"recorderGtipId"` // Use GTIP ID for recorder
+	RecorderID         *uint                   `gorm:"column:recorder_id" json:"recorderId"`           // Kept for backwards compatibility
+	ReviewerGTIPID     string                  `gorm:"column:reviewer_gt_ip_id" json:"reviewerGtipId"` // Use GTIP ID for reviewer
+	ReviewerID         *uint                   `gorm:"column:reviewer_id" json:"reviewerId"`           // Kept for backwards compatibility
+	AssignedAt         *time.Time              `gorm:"column:assigned_at" json:"assignedAt"`
+	RecordedAt         *time.Time              `gorm:"column:recorded_at" json:"recordedAt"`
+	ReviewedAt         *time.Time              `gorm:"column:reviewed_at" json:"reviewedAt"`
+	SubmittedAt        *time.Time              `gorm:"column:submitted_at" json:"submittedAt"`
+	ReviewNotes        string                  `gorm:"column:review_notes" json:"reviewNotes"`
+	ClarificationNotes string                  `gorm:"column:clarification_notes" json:"clarificationNotes"`
+	ERPNextDocType     string                  `gorm:"column:erp_next_doc_type" json:"erpNextDocType"`
+	ERPNextDocName     string                  `gorm:"column:erp_next_doc_name" json:"erpNextDocName"`
+	QuotaUsed          int                     `gorm:"column:quota_used" json:"quotaUsed"`
 }
 
 // DocumentFile represents a file attached to a transaction

@@ -84,7 +84,7 @@ func main() {
 
 		// ERPNext Docs
 		api.GET("/erpnext/uom", erpNextProxyHandler.GetUOM)
-		api.GET("/erpnext/items", erpNextProxyHandler.GetItems)
+		api.GET("/erpnext/items", middleware.APIAccessLogger("GET /api/erpnext/items"), erpNextProxyHandler.GetItems)
 		api.GET("/erpnext/item-groups", erpNextProxyHandler.GetItemGroups)
 		api.POST("/erpnext/items", erpNextProxyHandler.CreateItem)
 		api.GET("/erpnext/items/:item_code", erpNextProxyHandler.GetItemByCode)
@@ -165,6 +165,7 @@ func main() {
 			recorderTx.Use(authCtrl.GtipRolesGuard(middleware.RoleRecorder))
 			{
 				recorderTx.GET("/assignments", middleware.APIAccessLogger("GET /api/transactions/record/assignments"), transactionHandler.GetRecorderAssignmentsWithNames)
+				recorderTx.POST("/:id/request-clarification", middleware.APIAccessLogger("POST /api/transactions/record/:id/request-clarification"), transactionHandler.RequestClarification)
 				recorderTx.POST("/:id", transactionHandler.RecordTransaction)
 			}
 
