@@ -77,6 +77,10 @@ func (h *FileHandler) UploadDocumentFile(c *gin.Context) {
 		return
 	}
 
+	// Baca flag finalize dari query atau form (default: false)
+	finalizeStr := c.DefaultQuery("finalize", c.PostForm("finalize"))
+	finalize := strings.EqualFold(finalizeStr, "true") || finalizeStr == "1"
+
 	// Get the file from the request
 	file, err := c.FormFile("file")
 	if err != nil {
@@ -122,11 +126,11 @@ func (h *FileHandler) UploadDocumentFile(c *gin.Context) {
 		return
 	}
 
-	// PERUBAHAN 3 (PENTING): Selesaikan status klarifikasi setelah file berhasil diunggah
-	if err := h.transactionService.ResolveClarification(uint(transactionID)); err != nil {
-		// Log error ini, tapi jangan sampai membuat proses upload gagal total bagi user.
-		// Upload file tetap berhasil, hanya statusnya yang gagal kembali.
-		log.Printf("WARNING: File uploaded for tx %d, but failed to resolve clarification status: %v", transactionID, err)
+	// Finalize hanya jika diminta dan status saat ini memang clarification_needed
+	if finalize {
+		if err := h.transactionService.ResolveClarification(uint(transactionID)); err != nil {
+			log.Printf("WARNING: finalize failed for tx %d: %v", transactionID, err)
+		}
 	}
 
 	c.JSON(http.StatusOK, models.NewSuccessResponse(
