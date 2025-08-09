@@ -16,6 +16,7 @@ type TransactionDTO struct {
 	DocumentFiles    []DocumentFileDTO       `json:"documentFiles"`
 	Items            []TransactionItem       `json:"items"`
 	ClientItems      []ClientTransactionItem `gorm:"foreignKey:TransactionID" json:"clientItems"` // Client items for the transaction
+	TotalItemsPrice  float64                 `json:"totalItemsPrice"`                             // Total price of all items
 	RecorderGTIPID   string                  `json:"recorderGtipId"`
 	RecorderID       *uint                   `json:"recorderId"`
 	RecorderFullName string                  `json:"recorderFullName"` // Nama lengkap recorder
@@ -39,6 +40,12 @@ func TransactionDTOFromTransaction(tx Transaction, userNames map[string]string) 
 	// Convert DocumentFiles to DocumentFileDTOs
 	documentFileDTOs := DocumentFileDTOsFromDocumentFiles(tx.DocumentFiles, userNames)
 
+	// Calculate total price of all items
+	var totalItemsPrice float64 = 0
+	for _, item := range tx.Items {
+		totalItemsPrice += item.Total
+	}
+
 	dto := TransactionDTO{
 		ID:               tx.ID,
 		GTIPID:           tx.GTIPID,
@@ -50,6 +57,7 @@ func TransactionDTOFromTransaction(tx Transaction, userNames map[string]string) 
 		DocumentFiles:    documentFileDTOs,
 		Items:            tx.Items,
 		ClientItems:      tx.ClientItems,
+		TotalItemsPrice:  totalItemsPrice,
 		RecorderGTIPID:   tx.RecorderGTIPID,
 		RecorderID:       tx.RecorderID,
 		RecorderFullName: userNames[tx.RecorderGTIPID],
