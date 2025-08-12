@@ -60,6 +60,11 @@ func RunAllMigrations(db *gorm.DB) error {
 		return err
 	}
 
+	// Add stock and manufacturing fields
+	if err := AddStockAndManufacturingFields_20250812(db); err != nil {
+		return err
+	}
+
 	return nil
 }
 

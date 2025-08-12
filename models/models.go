@@ -32,16 +32,21 @@ type User struct {
 // Company represents a client company
 type Company struct {
 	Base
-	GTIPID              string `gorm:"column:gt_ip_id;index" json:"gtipId"` // Owner GTIP ID with index
-	UserID              uint   `gorm:"column:user_id" json:"userId"`        // Kept for backwards compatibility
-	Name                string `gorm:"unique" json:"name"`                  // Company name, same as ERPNextID
-	Address             string `json:"address"`
-	PhoneNumber         string `json:"phoneNumber"`
-	ERPNextID           string `gorm:"unique" json:"erpNextId"`                 // ID in ERPNext system, same as Name
-	ERPNextSynced       bool   `gorm:"default:false" json:"erpNextSynced"`      // Status sinkronisasi dengan ERPNext
-	ERPNextSyncError    string `gorm:"type:text" json:"erpNextSyncError"`       // Pesan error jika sinkronisasi gagal
-	ERPNextSyncAttempts int    `gorm:"default:0" json:"erpNextSyncAttempts"`    // Jumlah percobaan sinkronisasi
-	User                User   `gorm:"foreignKey:UserID" json:"user,omitempty"` // Company owner
+	GTIPID                        string `gorm:"column:gt_ip_id;index" json:"gtipId"` // Owner GTIP ID with index
+	UserID                        uint   `gorm:"column:user_id" json:"userId"`        // Kept for backwards compatibility
+	Name                          string `gorm:"unique" json:"name"`                  // Company name, same as ERPNextID
+	Address                       string `json:"address"`
+	PhoneNumber                   string `json:"phoneNumber"`
+	ERPNextID                     string `gorm:"unique" json:"erpNextId"`                                                     // ID in ERPNext system, same as Name
+	ERPNextSynced                 bool   `gorm:"default:false" json:"erpNextSynced"`                                          // Status sinkronisasi dengan ERPNext
+	ERPNextSyncError              string `gorm:"type:text" json:"erpNextSyncError"`                                           // Pesan error jika sinkronisasi gagal
+	ERPNextSyncAttempts           int    `gorm:"default:0" json:"erpNextSyncAttempts"`                                        // Jumlah percobaan sinkronisasi
+	MaintainStock                 bool   `gorm:"column:maintain_stock;default:false;not null" json:"maintainStock"`           // Stock tracking setting (immutable)
+	BusinessType                  string `gorm:"column:business_type;default:'service'" json:"businessType"`                  // service, trading, manufacturing, mixed
+	EnableManufacturing           bool   `gorm:"column:enable_manufacturing;default:false" json:"enableManufacturing"`        // Manufacturing capability
+	DefaultWarehouse              string `gorm:"column:default_warehouse" json:"defaultWarehouse"`                            // Default warehouse for stock
+	DefaultManufacturingWarehouse string `gorm:"column:default_manufacturing_warehouse" json:"defaultManufacturingWarehouse"` // WIP warehouse for manufacturing
+	User                          User   `gorm:"foreignKey:UserID" json:"user,omitempty"`                                     // Company owner
 }
 
 // Quota tracks the quota available to a client
@@ -89,6 +94,17 @@ const (
 	TransactionTypePayment   TransactionType = "payment"
 	TransactionTypeInventory TransactionType = "inventory"
 	TransactionTypeBankRecon TransactionType = "bank_reconciliation"
+	// Stock and Manufacturing transaction types
+	TransactionTypePurchaseReceipt   TransactionType = "purchase_receipt"
+	TransactionTypeDeliveryNote      TransactionType = "delivery_note"
+	TransactionTypeStockEntry        TransactionType = "stock_entry"
+	TransactionTypeStockAdjustment   TransactionType = "stock_adjustment"
+	TransactionTypeManufacturing     TransactionType = "manufacturing"
+	TransactionTypeMaterialRequest   TransactionType = "material_request"
+	TransactionTypeMaterialIssue     TransactionType = "material_issue"
+	TransactionTypeMaterialReceipt   TransactionType = "material_receipt"
+	TransactionTypeJobWork           TransactionType = "job_work"
+	TransactionTypeQualityInspection TransactionType = "quality_inspection"
 )
 
 // ServiceLevel represents the service level of the client
@@ -105,8 +121,8 @@ type Transaction struct {
 	Base
 	GTIPID             string                  `gorm:"column:gt_ip_id;index" json:"gtipId"` // GTIP ID with index for faster lookups
 	UserID             uint                    `gorm:"column:user_id" json:"userId"`        // Kept for backwards compatibility
-	CompanyID      *uint                   `gorm:"column:company_id" json:"companyId"`  // Company association (nullable during migration)
-	Company        Company                 `gorm:"foreignKey:CompanyID" json:"company,omitempty"`
+	CompanyID          *uint                   `gorm:"column:company_id" json:"companyId"`  // Company association (nullable during migration)
+	Company            Company                 `gorm:"foreignKey:CompanyID" json:"company,omitempty"`
 	Type               TransactionType         `json:"type"`
 	Status             TransactionStatus       `json:"status"`
 	Description        string                  `json:"description"`
@@ -127,6 +143,14 @@ type Transaction struct {
 	ERPNextDocType     string                  `gorm:"column:erp_next_doc_type" json:"erpNextDocType"`
 	ERPNextDocName     string                  `gorm:"column:erp_next_doc_name" json:"erpNextDocName"`
 	QuotaUsed          int                     `gorm:"column:quota_used" json:"quotaUsed"`
+	// Manufacturing and Stock specific fields
+	WorkOrderRef     string  `gorm:"column:work_order_ref" json:"workOrderRef"`         // Reference to Work Order
+	BOMRef           string  `gorm:"column:bom_ref" json:"bomRef"`                      // Bill of Materials reference
+	FinishedGoodItem string  `gorm:"column:finished_good_item" json:"finishedGoodItem"` // Target finished good
+	ProductionQty    float64 `gorm:"column:production_qty" json:"productionQty"`        // Quantity to produce
+	SourceWarehouse  string  `gorm:"column:source_warehouse" json:"sourceWarehouse"`    // Source warehouse
+	TargetWarehouse  string  `gorm:"column:target_warehouse" json:"targetWarehouse"`    // Target warehouse
+	WIPWarehouse     string  `gorm:"column:wip_warehouse" json:"wipWarehouse"`          // Work in Progress warehouse
 }
 
 // DocumentFile represents a file attached to a transaction

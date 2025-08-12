@@ -58,6 +58,7 @@ func main() {
 	healthHandler := handlers.NewHealthHandler(erpNextService) // Health check handler with ERPNext service
 	clientItemHandler := handlers.NewClientItemHandler(services.NewClientItemService(db))
 	companyHandler := handlers.NewCompanyHandler(db, companyService)
+	cleanupHandler := handlers.NewCleanupHandler(db) // Cleanup handler for data management
 
 	// Initialize router
 	router := gin.Default()
@@ -232,6 +233,15 @@ func main() {
 		debug.GET("/user", userHandler.DebugGtipUser)
 		debug.GET("/secret", userHandler.DebugSecret)
 		debug.GET("/roles", userHandler.DebugUserRoles) // Tambahkan ini
+
+		// Data cleanup routes (DEVELOPMENT ONLY - VERY DANGEROUS!)
+		cleanup := debug.Group("/cleanup")
+		cleanup.Use(authCtrl.GtipProtectedHandler)
+		cleanup.Use(authCtrl.GtipRolesGuard(middleware.RoleAdmin)) // Admin only
+		{
+			cleanup.GET("/status", cleanupHandler.GetCleanupStatus)
+			cleanup.POST("/execute", cleanupHandler.CleanupData)
+		}
 	}
 
 	// Start server

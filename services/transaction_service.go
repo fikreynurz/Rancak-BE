@@ -63,6 +63,14 @@ func (s *TransactionService) CreateTransaction(transaction *models.Transaction) 
 		if !company.ERPNextSynced {
 			return fmt.Errorf("company is not synchronized with ERPNext: please sync the company first")
 		}
+
+		// Validasi transaction type berdasarkan company settings
+		if err := s.validateTransactionTypeForCompany(transaction.Type, company); err != nil {
+			return err
+		}
+
+		// Store company in transaction for later reference
+		transaction.Company = company
 	} else {
 		return fmt.Errorf("company ID is required for creating transactions")
 	}
@@ -1257,4 +1265,51 @@ func (s *TransactionService) ResolveClarification(txID uint) error {
 	}
 
 	return nil
+}
+
+// validateTransactionTypeForCompany validates if a transaction type is allowed for a company based on its settings
+func (s *TransactionService) validateTransactionTypeForCompany(txType models.TransactionType, company models.Company) error {
+	if !company.MaintainStock {
+		// Non-stock companies: only allow basic transaction types
+		allowedTypes := []models.TransactionType{
+			models.TransactionTypeSales,
+			models.TransactionTypePurchase,
+			models.TransactionTypeExpense,
+			models.TransactionTypeJournal,
+			models.TransactionTypePayment,
+			models.TransactionTypeBankRecon,
+		}
+
+		for _, allowed := range allowedTypes {
+			if txType == allowed {
+				return nil
+			}
+		}
+		return fmt.Errorf("transaction type %s not allowed for non-stock companies", txType)
+
+	} else if company.BusinessType == "manufacturing" && company.EnableManufacturing {
+		// Manufacturing companies: allow all transaction types including manufacturing-specific ones
+		return nil // All types allowed for manufacturing companies
+
+	} else if company.MaintainStock {
+		// Stock companies (trading): allow stock transactions but not manufacturing-specific ones
+		manufacturingOnlyTypes := []models.TransactionType{
+			models.TransactionTypeManufacturing,
+			models.TransactionTypeMaterialRequest,
+			models.TransactionTypeMaterialIssue,
+			models.TransactionTypeMaterialReceipt,
+			models.TransactionTypeJobWork,
+			models.TransactionTypeQualityInspection,
+		}
+
+		for _, mfgType := range manufacturingOnlyTypes {
+			if txType == mfgType {
+				return fmt.Errorf("transaction type %s is only allowed for manufacturing companies", txType)
+			}
+		}
+
+		return nil // Other stock types allowed
+	}
+
+	return fmt.Errorf("invalid company configuration")
 }

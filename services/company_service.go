@@ -25,11 +25,33 @@ func NewCompanyService(db *gorm.DB, erpNextService *ERPNextService) *CompanyServ
 }
 
 // CreateCompany creates a new company for a user
-func (s *CompanyService) CreateCompany(gtipID string, userID uint, name, address, phoneNumber string) (*models.Company, error) {
+func (s *CompanyService) CreateCompany(gtipID string, userID uint, name, address, phoneNumber string, maintainStock bool, businessType string) (*models.Company, error) {
 	// Check if user already has a company (one company per user restriction)
 	var existingUserCompany models.Company
 	if err := s.DB.Where("gt_ip_id = ?", gtipID).First(&existingUserCompany).Error; err == nil {
 		return nil, errors.New("user already has a company. Only one company per user is allowed")
+	}
+
+	// Validate business type
+	validBusinessTypes := []string{"service", "trading", "manufacturing", "mixed"}
+	isValidBusinessType := false
+	for _, validType := range validBusinessTypes {
+		if businessType == validType {
+			isValidBusinessType = true
+			break
+		}
+	}
+	if !isValidBusinessType {
+		return nil, fmt.Errorf("invalid business type: %s. Allowed values: %v", businessType, validBusinessTypes)
+	}
+
+	// Manufacturing companies must maintain stock
+	enableManufacturing := false
+	if businessType == "manufacturing" {
+		if !maintainStock {
+			return nil, errors.New("manufacturing companies must maintain stock")
+		}
+		enableManufacturing = true
 	}
 
 	// Generate ERPNext ID from company name
@@ -41,16 +63,31 @@ func (s *CompanyService) CreateCompany(gtipID string, userID uint, name, address
 		return nil, errors.New("company with this name already exists")
 	}
 
+	// Set default warehouses for stock-enabled companies
+	var defaultWarehouse, defaultManufacturingWarehouse string
+	if maintainStock {
+		abbr := s.generateAbbr(name)
+		defaultWarehouse = fmt.Sprintf("Stores - %s", abbr)
+		if enableManufacturing {
+			defaultManufacturingWarehouse = fmt.Sprintf("Work In Progress - %s", abbr)
+		}
+	}
+
 	// Create company
 	company := models.Company{
-		GTIPID:              gtipID,
-		UserID:              userID,
-		Name:                name,
-		Address:             address,
-		PhoneNumber:         phoneNumber,
-		ERPNextID:           erpNextID,
-		ERPNextSynced:       false,
-		ERPNextSyncAttempts: 0,
+		GTIPID:                        gtipID,
+		UserID:                        userID,
+		Name:                          name,
+		Address:                       address,
+		PhoneNumber:                   phoneNumber,
+		ERPNextID:                     erpNextID,
+		ERPNextSynced:                 false,
+		ERPNextSyncAttempts:           0,
+		MaintainStock:                 maintainStock,
+		BusinessType:                  businessType,
+		EnableManufacturing:           enableManufacturing,
+		DefaultWarehouse:              defaultWarehouse,
+		DefaultManufacturingWarehouse: defaultManufacturingWarehouse,
 	}
 
 	if err := s.DB.Create(&company).Error; err != nil {
@@ -250,4 +287,13 @@ func (s *CompanyService) generateERPNextID(name string) string {
 	erpNextID = strings.Trim(erpNextID, "_")
 
 	return erpNextID
+}
+
+// generateAbbr generates a company abbreviation for warehouses
+func (s *CompanyService) generateAbbr(name string) string {
+	// Take first 3 characters of company name and uppercase
+	if len(name) >= 3 {
+		return strings.ToUpper(name[:3])
+	}
+	return strings.ToUpper(name)
 }
