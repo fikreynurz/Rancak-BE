@@ -697,6 +697,89 @@ func (s *ERPNextService) UpdateDocument(docType, docName string, data map[string
 	return fmt.Errorf("update failed: %s", string(body))
 }
 
+// UpdateCompanyName updates a company name in ERPNext
+func (s *ERPNextService) UpdateCompanyName(gtipID, oldName, newName string) error {
+	if gtipID == "" || oldName == "" || newName == "" {
+		return fmt.Errorf("gtipID, oldName and newName cannot be empty")
+	}
+
+	// Check if old company exists
+	oldCompanyEndpoint := fmt.Sprintf("%s/resource/Company/%s", s.BaseURL, url.PathEscape(oldName))
+	req, _ := http.NewRequest("GET", oldCompanyEndpoint, nil)
+	req.Header.Set("Authorization", fmt.Sprintf("token %s:%s", s.APIKey, s.Secret))
+
+	resp, err := s.Client.Do(req)
+	if err != nil {
+		return fmt.Errorf("failed to check old company existence: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != 200 {
+		// Old company doesn't exist, just create new one
+		log.Printf("Old company '%s' not found in ERPNext, creating new company '%s'", oldName, newName)
+		return s.CreateCompanyIfNotExists(gtipID, "User", newName)
+	}
+
+	// Check if new company name already exists
+	newCompanyEndpoint := fmt.Sprintf("%s/resource/Company/%s", s.BaseURL, url.PathEscape(newName))
+	req, _ = http.NewRequest("GET", newCompanyEndpoint, nil)
+	req.Header.Set("Authorization", fmt.Sprintf("token %s:%s", s.APIKey, s.Secret))
+
+	resp, err = s.Client.Do(req)
+	if err == nil && resp.StatusCode == 200 {
+		resp.Body.Close()
+		return fmt.Errorf("company with name '%s' already exists in ERPNext", newName)
+	}
+	if resp != nil {
+		resp.Body.Close()
+	}
+
+	// Update the company name using ERPNext's rename functionality
+	renameEndpoint := fmt.Sprintf("%s/method/frappe.model.rename_doc.rename_doc", s.BaseURL)
+	renameData := map[string]interface{}{
+		"doctype": "Company",
+		"old":     oldName,
+		"new":     newName,
+	}
+
+	jsonData, err := json.Marshal(renameData)
+	if err != nil {
+		return fmt.Errorf("failed to marshal rename data: %w", err)
+	}
+
+	req, err = http.NewRequest("POST", renameEndpoint, bytes.NewBuffer(jsonData))
+	if err != nil {
+		return fmt.Errorf("failed to create rename request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", fmt.Sprintf("token %s:%s", s.APIKey, s.Secret))
+
+	resp, err = s.Client.Do(req)
+	if err != nil {
+		return fmt.Errorf("rename request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	body, _ := ioutil.ReadAll(resp.Body)
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		log.Printf("✅ Successfully updated company name from '%s' to '%s' in ERPNext", oldName, newName)
+		return nil
+	}
+
+	// If rename fails, try updating the company_name field directly
+	log.Printf("⚠️ Rename failed, trying direct update: %s", string(body))
+	updateData := map[string]interface{}{
+		"company_name": newName,
+	}
+
+	if err := s.UpdateDocument("Company", oldName, updateData); err != nil {
+		return fmt.Errorf("failed to update company name in ERPNext: %w", err)
+	}
+
+	log.Printf("✅ Successfully updated company name from '%s' to '%s' in ERPNext using direct update", oldName, newName)
+	return nil
+}
+
 func (s *ERPNextService) UpdateExpenseAccountToCOGS(docType, docName, abbr string) error {
 	log.Printf("📝 Updating expense accounts to COGS for %s - %s", docType, docName)
 

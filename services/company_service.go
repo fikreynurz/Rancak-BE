@@ -139,13 +139,17 @@ func (s *CompanyService) GetCompanyByID(gtipID string, companyID uint) (*models.
 	return &company, nil
 }
 
-// UpdateCompany updates a company
+// UpdateCompany updates a company and syncs changes to ERPNext
 func (s *CompanyService) UpdateCompany(gtipID string, companyID uint, name, address, phoneNumber string) (*models.Company, error) {
 	// Get existing company
 	company, err := s.GetCompanyByID(gtipID, companyID)
 	if err != nil {
 		return nil, err
 	}
+
+	// Track original values for ERPNext sync
+	originalName := company.Name
+	nameChanged := false
 
 	// Update fields if provided
 	if name != "" && name != company.Name {
@@ -159,6 +163,7 @@ func (s *CompanyService) UpdateCompany(gtipID string, companyID uint, name, addr
 
 		company.Name = name
 		company.ERPNextID = erpNextID
+		nameChanged = true
 	}
 
 	if address != "" {
@@ -169,9 +174,48 @@ func (s *CompanyService) UpdateCompany(gtipID string, companyID uint, name, addr
 		company.PhoneNumber = phoneNumber
 	}
 
-	// Save changes
+	// Save changes to local database first
 	if err := s.DB.Save(company).Error; err != nil {
 		return nil, err
+	}
+
+	// Auto-sync to ERPNext if company name changed
+	if nameChanged && company.ERPNextSynced {
+		log.Printf("Company name changed from '%s' to '%s', syncing to ERPNext...", originalName, company.Name)
+
+		// Get user data for ERPNext sync
+		var user models.User
+		if err := s.DB.Where("id = ?", company.UserID).First(&user).Error; err != nil {
+			log.Printf("Warning: Failed to fetch user data for ERPNext sync: %v", err)
+			company.ERPNextSyncError = "Failed to fetch user data: " + err.Error()
+			company.ERPNextSynced = false
+			s.DB.Save(company)
+		} else {
+			// Try to update company name in ERPNext
+			if err := s.ERPNextService.UpdateCompanyName(user.GTIPID, originalName, company.Name); err != nil {
+				log.Printf("Warning: Failed to sync company name change to ERPNext: %v", err)
+				company.ERPNextSyncError = fmt.Sprintf("Failed to sync name change: %v", err)
+				company.ERPNextSynced = false
+				company.ERPNextSyncAttempts++
+				s.DB.Save(company)
+
+				// Don't return error - local update succeeded, ERPNext sync can be retried later
+				log.Printf("Local company update successful, but ERPNext sync failed. Use manual sync to retry.")
+			} else {
+				log.Printf("Successfully synced company name change to ERPNext: %s", company.Name)
+				company.ERPNextSyncError = ""
+				company.ERPNextSynced = true
+				company.ERPNextSyncAttempts++
+				s.DB.Save(company)
+			}
+		}
+	}
+
+	// If company wasn't previously synced but now we have changes, mark as needing sync
+	if !company.ERPNextSynced && (nameChanged || address != "" || phoneNumber != "") {
+		log.Printf("Company has changes but not synced to ERPNext, marking for sync")
+		company.ERPNextSynced = false
+		s.DB.Save(company)
 	}
 
 	return company, nil
