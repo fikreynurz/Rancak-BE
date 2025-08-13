@@ -65,6 +65,21 @@ func RunAllMigrations(db *gorm.DB) error {
 		return err
 	}
 
+	// Add notifications table
+	if err := MigrateNotifications(db); err != nil {
+		return err
+	}
+
+	// Fix notifications column name
+	if err := MigrateFixNotificationsColumn(db); err != nil {
+		return err
+	}
+
+	// Fix notification data by copying user_gt_ip_id to user_gtip_id
+	if err := MigrateFixNotificationData(db); err != nil {
+		return err
+	}
+
 	return nil
 }
 

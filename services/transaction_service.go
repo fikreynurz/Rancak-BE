@@ -23,9 +23,10 @@ import (
 //
 // Tujuannya adalah memastikan semua expense masuk ke COGS di P&L Statement ERPNext.
 type TransactionService struct {
-	db              *gorm.DB
-	erpNextService  *ERPNextService
-	userInfoService *UserInfoService // Added for user name resolution
+	db                  *gorm.DB
+	erpNextService      *ERPNextService
+	userInfoService     *UserInfoService     // Added for user name resolution
+	notificationService *NotificationService // Added for notification system
 }
 
 // CopyItemsToRevisions copies all items from transaction_items into transaction_revisions
@@ -35,8 +36,13 @@ func (s *TransactionService) CopyItemsToRevisions(transactionID uint) error {
 }
 
 // NewTransactionService creates a new transaction service
-func NewTransactionService(db *gorm.DB, erpNextService *ERPNextService, userInfoService *UserInfoService) *TransactionService {
-	return &TransactionService{db: db, erpNextService: erpNextService, userInfoService: userInfoService}
+func NewTransactionService(db *gorm.DB, erpNextService *ERPNextService, userInfoService *UserInfoService, notificationService *NotificationService) *TransactionService {
+	return &TransactionService{
+		db:                  db,
+		erpNextService:      erpNextService,
+		userInfoService:     userInfoService,
+		notificationService: notificationService,
+	}
 }
 
 // CreateTransaction creates a new transaction
@@ -479,6 +485,13 @@ func (s *TransactionService) RecordTransactionWithItemsAndGTIPID(
 
 // ReviewTransactionWithGTIPID reviews a transaction using reviewer's GTIP ID
 func (s *TransactionService) ReviewTransactionWithGTIPID(txID uint, reviewerGTIPID string, status models.TransactionStatus, notes string) error {
+	// Get transaction with old status for notification
+	var oldTx models.Transaction
+	if err := s.db.First(&oldTx, txID).Error; err != nil {
+		return fmt.Errorf("failed to get transaction: %w", err)
+	}
+	oldStatus := oldTx.Status
+
 	now := time.Now()
 	updates := map[string]interface{}{
 		"reviewer_gt_ip_id": reviewerGTIPID,
@@ -547,9 +560,25 @@ func (s *TransactionService) ReviewTransactionWithGTIPID(txID uint, reviewerGTIP
 		}
 	}
 
-	return s.db.Model(&models.Transaction{}).
+	// Update transaction
+	err := s.db.Model(&models.Transaction{}).
 		Where("id = ?", txID).
 		Updates(updates).Error
+
+	if err != nil {
+		return err
+	}
+
+	// Create notification after successful update
+	var updatedTx models.Transaction
+	if err := s.db.First(&updatedTx, txID).Error; err == nil && s.notificationService != nil {
+		if err := s.notificationService.CreateTransactionNotification(&updatedTx, oldStatus); err != nil {
+			log.Printf("Failed to create notification for transaction %d: %v", txID, err)
+			// Don't fail the whole operation just because notification failed
+		}
+	}
+
+	return nil
 }
 
 func (s *TransactionService) RefundQuotaForRejectedTransaction(txID uint) error {
@@ -1214,6 +1243,8 @@ func (s *TransactionService) RequestClarification(txID uint, notes string) error
 		return errors.New("transaction not found")
 	}
 
+	oldStatus := transaction.Status
+
 	// Pastikan hanya transaksi yang sedang dikerjakan yang bisa minta klarifikasi
 	// Mengizinkan status 'assigned' dan 'revision'
 	allowedStatuses := []models.TransactionStatus{
@@ -1243,7 +1274,16 @@ func (s *TransactionService) RequestClarification(txID uint, notes string) error
 	}
 
 	log.Printf("INFO: Clarification requested for transaction %d. Notes: %s", txID, notes)
-	// TODO: Di sini Anda bisa memicu pengiriman notifikasi ke user
+
+	// Create notification after successful update
+	var updatedTx models.Transaction
+	if err := s.db.First(&updatedTx, txID).Error; err == nil && s.notificationService != nil {
+		if err := s.notificationService.CreateTransactionNotification(&updatedTx, oldStatus); err != nil {
+			log.Printf("Failed to create notification for transaction %d: %v", txID, err)
+			// Don't fail the whole operation just because notification failed
+		}
+	}
+
 	return nil
 }
 

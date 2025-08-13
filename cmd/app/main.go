@@ -32,7 +32,8 @@ func main() {
 	erpNextProxyService := services.NewERPNextProxyService()
 	erpNextProxyHandler := handlers.NewERPNextProxyHandler(erpNextProxyService)
 	userInfoService := services.NewUserInfoService(db)
-	transactionService := services.NewTransactionService(db, erpNextService, userInfoService)
+	notificationService := services.NewNotificationService(db, userInfoService)
+	transactionService := services.NewTransactionService(db, erpNextService, userInfoService, notificationService)
 	quotaService := services.NewQuotaService(db)
 	userService := services.NewUserService(db)
 	fileService := services.NewFileService(os.Getenv("UPLOAD_DIR"), os.Getenv("API_URL_OPEN_FILE"), os.Getenv("OCR_API_KEY"), transactionService)
@@ -50,6 +51,7 @@ func main() {
 	// authHandler := handlers.NewAuthHandler(services.NewAuthService())
 	authCtrl := middleware.NewAuthMiddleware(db) // Initialize handlers
 	companyService := services.NewCompanyService(db, erpNextService)
+	notificationHandler := handlers.NewNotificationHandler(notificationService)
 	transactionHandler := handlers.NewTransactionHandler(transactionService, quotaService, companyService)
 	userHandler := handlers.NewUserHandler(userService, companyService)
 	reportHandler := handlers.NewReportHandler(erpNextService, reportService)
@@ -223,6 +225,15 @@ func main() {
 				adminQuota.POST("/set-limit", quotaHandler.SetQuotaLimit)
 				adminQuota.POST("/check-limit", quotaHandler.CheckQuotaLimit)
 			}
+		}
+
+		// Notification routes
+		notificationRoutes := protected.Group("/notifications")
+		{
+			notificationRoutes.GET("", middleware.APIAccessLogger("GET /api/notifications"), notificationHandler.GetNotifications)
+			notificationRoutes.PUT("/:id/mark-read", middleware.APIAccessLogger("PUT /api/notifications/:id/mark-read"), notificationHandler.MarkAsRead)
+			notificationRoutes.PUT("/mark-all-read", middleware.APIAccessLogger("PUT /api/notifications/mark-all-read"), notificationHandler.MarkAllAsRead)
+			notificationRoutes.GET("/unread-count", middleware.APIAccessLogger("GET /api/notifications/unread-count"), notificationHandler.GetUnreadCount)
 		}
 	}
 	// Debug routes for development
