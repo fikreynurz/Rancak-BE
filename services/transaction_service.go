@@ -965,19 +965,27 @@ func (s *TransactionService) submitToERPNext(tx *models.Transaction) (string, st
 
 	docType := getERPNextDocType(tx.Type)
 
-	// Get client name
-	email := s.getClientEmail(tx.GTIPID)
-	shortID := truncateID(tx.GTIPID)
-	companyName := fmt.Sprintf("%s - %s", shortID, email)
-	// Ensure company exists in ERPNext
-	if err := s.erpNextService.CreateCompanyIfNotExists(tx.GTIPID, email, companyName); err != nil {
-		log.Printf("❌ Failed to ensure company exists: %v", err)
-		return "", "", err
+	// Get company information from transaction
+	if tx.Company.Name == "" {
+		return "", "", errors.New("transaction must have a valid company")
+	}
+
+	companyName := tx.Company.Name
+	log.Printf("📋 Using company from transaction: %s", companyName)
+
+	// Verify company is synced to ERPNext
+	if !tx.Company.ERPNextSynced {
+		return "", "", fmt.Errorf("company '%s' is not synced to ERPNext. Please sync the company first", companyName)
 	}
 
 	// Get company abbreviation
 	abbr := s.getCompanyAbbrWithFallback(companyName)
-	defaultWarehouse := fmt.Sprintf("Stores - %s", abbr)
+
+	// Use company's default warehouse if available, otherwise fallback
+	defaultWarehouse := tx.Company.DefaultWarehouse
+	if defaultWarehouse == "" {
+		defaultWarehouse = fmt.Sprintf("Stores - %s", abbr)
+	}
 
 	// Prepare items with company-specific accounts
 	items := s.prepareERPNextItems(tx.Items, abbr, defaultWarehouse)
@@ -1056,25 +1064,6 @@ func (s *TransactionService) getClientName(gtipID string) string {
 		}
 	}
 	return "Unknown Client"
-}
-
-func (s *TransactionService) getClientEmail(gtipID string) string {
-	userEmails, err := s.userInfoService.GetUserEmailsMap([]string{gtipID})
-	if err == nil {
-		if email, ok := userEmails[gtipID]; ok && email != "" {
-			log.Printf("getClientEmail result: %s", email)
-			return email
-		}
-	}
-	log.Printf("getClientEmail result: Unknown Client")
-	return "Unknown Client"
-}
-
-func truncateID(id string) string {
-	if len(id) > 8 {
-		return id[:8]
-	}
-	return id
 }
 
 func (s *TransactionService) getCompanyAbbrWithFallback(company string) string {

@@ -715,9 +715,22 @@ func (s *ERPNextService) UpdateCompanyName(gtipID, oldName, newName string) erro
 	defer resp.Body.Close()
 
 	if resp.StatusCode != 200 {
-		// Old company doesn't exist, just create new one
+		// Old company doesn't exist, create new one with default settings
 		log.Printf("Old company '%s' not found in ERPNext, creating new company '%s'", oldName, newName)
-		return s.CreateCompanyIfNotExists(gtipID, "User", newName)
+		payload := map[string]interface{}{
+			"doctype":          "Company",
+			"company_name":     newName,
+			"default_currency": "IDR",
+			"country":          "Indonesia",
+		}
+
+		_, err := s.CreateDocument("Company", payload)
+		if err != nil {
+			return fmt.Errorf("failed to create new company: %w", err)
+		}
+
+		log.Printf("✅ New company created successfully: %s", newName)
+		return nil
 	}
 
 	// Check if new company name already exists
