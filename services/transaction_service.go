@@ -45,6 +45,39 @@ func NewTransactionService(db *gorm.DB, erpNextService *ERPNextService, userInfo
 	}
 }
 
+// GetCompanyByUserID retrieves company information for a user from database
+func (s *TransactionService) GetCompanyByUserID(userGTIPID string) (*models.Company, error) {
+	var user models.User
+	if err := s.db.Preload("Companies").Where("gt_ip_id = ?", userGTIPID).First(&user).Error; err != nil {
+		return nil, fmt.Errorf("user not found: %w", err)
+	}
+
+	if len(user.Companies) == 0 {
+		return nil, fmt.Errorf("no company found for user: %s", userGTIPID)
+	}
+
+	// Return the first company (or you can add logic to select specific company)
+	company := user.Companies[0]
+	log.Printf("✅ Found company for user %s: %s", userGTIPID, company.Name)
+	return &company, nil
+}
+
+// GetUserCompanies retrieves all companies for a user from database
+func (s *TransactionService) GetUserCompanies(userGTIPID string) ([]models.Company, error) {
+	var user models.User
+	if err := s.db.Preload("Companies").Where("gt_ip_id = ?", userGTIPID).First(&user).Error; err != nil {
+		return nil, fmt.Errorf("user not found: %w", err)
+	}
+
+	log.Printf("✅ Found %d companies for user %s", len(user.Companies), userGTIPID)
+	return user.Companies, nil
+}
+
+// GetERPNextCompanyByUser retrieves company from ERPNext based on user ID
+func (s *TransactionService) GetERPNextCompanyByUser(userGTIPID string) (map[string]interface{}, error) {
+	return s.erpNextService.GetCompanyByUser(userGTIPID)
+}
+
 // CreateTransaction creates a new transaction
 func (s *TransactionService) CreateTransaction(transaction *models.Transaction) error {
 	// Ambil user dan preload quota
@@ -96,6 +129,7 @@ func (s *TransactionService) GetTransactionByID(id uint) (*models.Transaction, e
 		Preload("DocumentFiles").
 		Preload("Items").
 		Preload("ClientItems").
+		Preload("Company").
 		First(&tx, id).Error
 	return &tx, err
 }
@@ -502,9 +536,9 @@ func (s *TransactionService) ReviewTransactionWithGTIPID(txID uint, reviewerGTIP
 
 	// BARU: Kurangi quota jika approved
 	if status == models.TransactionStatusApproved {
-		// Get full transaction untuk ambil GTIPID dan Items
+		// Get full transaction dengan preload Company dan Items
 		var fullTx models.Transaction
-		if err := s.db.Preload("Items").First(&fullTx, txID).Error; err != nil {
+		if err := s.db.Preload("Items").Preload("Company").First(&fullTx, txID).Error; err != nil {
 			return fmt.Errorf("failed to get transaction: %w", err)
 		}
 
@@ -971,7 +1005,8 @@ func (s *TransactionService) submitToERPNext(tx *models.Transaction) (string, st
 	}
 
 	companyName := tx.Company.Name
-	log.Printf("📋 Using company from transaction: %s", companyName)
+	log.Printf("📋 Using company from transaction: %s (Business Type: %s, Manufacturing: %v)",
+		companyName, tx.Company.BusinessType, tx.Company.EnableManufacturing)
 
 	// Verify company is synced to ERPNext
 	if !tx.Company.ERPNextSynced {
@@ -980,12 +1015,16 @@ func (s *TransactionService) submitToERPNext(tx *models.Transaction) (string, st
 
 	// Get company abbreviation
 	abbr := s.getCompanyAbbrWithFallback(companyName)
+	log.Printf("🏭 Company abbreviation: %s", abbr)
 
-	// Use company's default warehouse if available, otherwise fallback
-	defaultWarehouse := tx.Company.DefaultWarehouse
-	if defaultWarehouse == "" {
-		defaultWarehouse = fmt.Sprintf("Stores - %s", abbr)
+	// Always use the correct abbreviation for warehouse name
+	// Don't rely on stored DefaultWarehouse as it might have outdated abbreviation
+	defaultWarehouse := fmt.Sprintf("Stores - %s", abbr)
+	if tx.Company.DefaultWarehouse != "" && !strings.Contains(tx.Company.DefaultWarehouse, "Stores - ") {
+		// Only use company's default warehouse if it's not a generic "Stores" warehouse
+		defaultWarehouse = tx.Company.DefaultWarehouse
 	}
+	log.Printf("📦 Using warehouse: %s", defaultWarehouse)
 
 	// Prepare items with company-specific accounts
 	items := s.prepareERPNextItems(tx.Items, abbr, defaultWarehouse)
@@ -1000,10 +1039,20 @@ func (s *TransactionService) submitToERPNext(tx *models.Transaction) (string, st
 		return "", "", err
 	}
 
+	// Ensure supplier/customer exists before creating the document
+	if err := s.ensureSupplierCustomerExists(tx.Type, companyName); err != nil {
+		return "", "", err
+	}
+
 	docName, err := s.erpNextService.CreateDocument(docType, erpData)
 	if err != nil {
+		log.Printf("❌ Failed to create %s in ERPNext for company %s (abbr: %s): %v",
+			docType, companyName, abbr, err)
+		log.Printf("📋 Document data sent to ERPNext: %+v", erpData)
 		return "", "", fmt.Errorf("failed to create document in ERPNext: %w", err)
 	}
+
+	log.Printf("✅ Successfully created %s in ERPNext: %s", docType, docName)
 
 	// Penting: Update expense account ke COGS sebelum submit
 	// Ini untuk mengatasi ERPNext yang otomatis mengubah expense account
@@ -1069,10 +1118,52 @@ func (s *TransactionService) getClientName(gtipID string) string {
 func (s *TransactionService) getCompanyAbbrWithFallback(company string) string {
 	abbr, err := s.erpNextService.GetCompanyAbbr(company)
 	if err != nil {
-		log.Printf("⚠️ Failed to fetch company abbreviation: %v", err)
-		return err.Error()
+		log.Printf("⚠️ Failed to fetch company abbreviation for '%s': %v", company, err)
+
+		// Generate fallback abbreviation from company name
+		fallbackAbbr := s.generateAbbrFromCompanyName(company)
+		log.Printf("🔄 Using fallback abbreviation: %s", fallbackAbbr)
+		return fallbackAbbr
 	}
 	return abbr
+}
+
+// generateAbbrFromCompanyName generates abbreviation from company name as fallback
+func (s *TransactionService) generateAbbrFromCompanyName(companyName string) string {
+	// Remove common prefixes and suffixes
+	name := companyName
+	name = strings.ReplaceAll(name, "PT ", "")
+	name = strings.ReplaceAll(name, "CV ", "")
+	name = strings.ReplaceAll(name, "Ltd", "")
+	name = strings.ReplaceAll(name, "Inc", "")
+
+	// Split by space and take first letters
+	words := strings.Fields(name)
+	if len(words) == 0 {
+		return "COM" // default fallback
+	}
+
+	var abbr strings.Builder
+	for i, word := range words {
+		if i >= 3 { // max 3 letters
+			break
+		}
+		if len(word) > 0 {
+			abbr.WriteString(strings.ToUpper(string(word[0])))
+		}
+	}
+
+	result := abbr.String()
+	if len(result) < 2 {
+		// If too short, pad with company name chars
+		cleanName := strings.ReplaceAll(strings.ToUpper(companyName), " ", "")
+		if len(cleanName) >= 3 {
+			return cleanName[:3]
+		}
+		return "COM"
+	}
+
+	return result
 }
 
 func (s *TransactionService) prepareERPNextItems(srcItems []models.TransactionItem, abbr, defaultWarehouse string) []map[string]interface{} {
@@ -1122,7 +1213,12 @@ func (s *TransactionService) prepareERPNextDoc(tx *models.Transaction, docType s
 		doc["credit_to"] = fmt.Sprintf("Creditors - %s", abbr)
 		doc["update_stock"] = 0 // Tidak update stok fisik
 		doc["total"] = total
-		doc["stock_received_but_not_billed"] = fmt.Sprintf("Stock Received But Not Billed - %s", abbr)
+
+		// Manufacturing companies might need additional fields
+		if tx.Company.EnableManufacturing {
+			log.Printf("🏭 Adding manufacturing-specific fields for Purchase Invoice")
+			doc["is_subcontracted"] = 0 // Explicitly set to avoid issues
+		}
 
 	case models.TransactionTypePayment:
 		doc["payment_type"] = "Receive"
@@ -1155,6 +1251,76 @@ func (s *TransactionService) ensureERPItemsExist(items []map[string]interface{})
 			log.Printf("✅ Created missing item: %s", itemCode)
 		}
 	}
+	return nil
+}
+
+// ensureSupplierCustomerExists ensures that the default supplier and customer exist in ERPNext
+func (s *TransactionService) ensureSupplierCustomerExists(txType models.TransactionType, companyName string) error {
+	switch txType {
+	case models.TransactionTypePurchase:
+		return s.ensureSupplierExists("PT Rancak Supplier", companyName)
+	case models.TransactionTypeSales:
+		return s.ensureCustomerExists("PT Rancak Customer", companyName)
+	}
+	return nil
+}
+
+// ensureSupplierExists ensures that a supplier exists in ERPNext
+func (s *TransactionService) ensureSupplierExists(supplierName, companyName string) error {
+	// Check if supplier exists
+	_, err := s.erpNextService.GetDocument("Supplier", supplierName)
+	if err == nil {
+		log.Printf("✅ Supplier '%s' already exists", supplierName)
+		return nil
+	}
+
+	// Supplier doesn't exist, create it
+	log.Printf("🔄 Creating supplier '%s' in ERPNext...", supplierName)
+
+	supplierData := map[string]interface{}{
+		"doctype":          "Supplier",
+		"supplier_name":    supplierName,
+		"supplier_type":    "Company",
+		"country":          "Indonesia",
+		"default_currency": "IDR",
+	}
+
+	_, err = s.erpNextService.CreateDocument("Supplier", supplierData)
+	if err != nil {
+		return fmt.Errorf("failed to create supplier '%s': %w", supplierName, err)
+	}
+
+	log.Printf("✅ Successfully created supplier '%s'", supplierName)
+	return nil
+}
+
+// ensureCustomerExists ensures that a customer exists in ERPNext
+func (s *TransactionService) ensureCustomerExists(customerName, companyName string) error {
+	// Check if customer exists
+	_, err := s.erpNextService.GetDocument("Customer", customerName)
+	if err == nil {
+		log.Printf("✅ Customer '%s' already exists", customerName)
+		return nil
+	}
+
+	// Customer doesn't exist, create it
+	log.Printf("🔄 Creating customer '%s' in ERPNext...", customerName)
+
+	customerData := map[string]interface{}{
+		"doctype":          "Customer",
+		"customer_name":    customerName,
+		"customer_type":    "Company",
+		"customer_group":   "All Customer Groups",
+		"territory":        "All Territories",
+		"default_currency": "IDR",
+	}
+
+	_, err = s.erpNextService.CreateDocument("Customer", customerData)
+	if err != nil {
+		return fmt.Errorf("failed to create customer '%s': %w", customerName, err)
+	}
+
+	log.Printf("✅ Successfully created customer '%s'", customerName)
 	return nil
 }
 

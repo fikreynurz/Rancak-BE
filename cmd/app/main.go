@@ -59,7 +59,7 @@ func main() {
 	fileHandler := handlers.NewFileHandler(fileService, transactionService)
 	healthHandler := handlers.NewHealthHandler(erpNextService) // Health check handler with ERPNext service
 	clientItemHandler := handlers.NewClientItemHandler(services.NewClientItemService(db))
-	companyHandler := handlers.NewCompanyHandler(db, companyService)
+	companyHandler := handlers.NewCompanyHandler(db, companyService, transactionService)
 	cleanupHandler := handlers.NewCleanupHandler(db) // Cleanup handler for data management
 
 	// Initialize router
@@ -141,6 +141,9 @@ func main() {
 		{
 			companyRoutes.POST("", middleware.APIAccessLogger("POST /api/companies"), companyHandler.CreateCompany)
 			companyRoutes.GET("", middleware.APIAccessLogger("GET /api/companies"), companyHandler.GetUserCompanies)
+			companyRoutes.GET("/current", middleware.APIAccessLogger("GET /api/companies/current"), companyHandler.GetCurrentUserCompany)
+			companyRoutes.GET("/erp-next", middleware.APIAccessLogger("GET /api/companies/erp-next"), companyHandler.GetCompanyForERPNext)
+			companyRoutes.GET("/all-erp-next", middleware.APIAccessLogger("GET /api/companies/all-erp-next"), companyHandler.GetUserCompaniesERPNext)
 			companyRoutes.GET("/:id", middleware.APIAccessLogger("GET /api/companies/:id"), companyHandler.GetCompanyByID)
 			companyRoutes.PUT("/:id", middleware.APIAccessLogger("PUT /api/companies/:id"), companyHandler.UpdateCompany)
 			companyRoutes.DELETE("/:id", middleware.APIAccessLogger("DELETE /api/companies/:id"), companyHandler.DeleteCompany)

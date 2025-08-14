@@ -252,6 +252,131 @@ func (s *ERPNextService) GetProfitAndLossStatement(
 	return &wrapper.Message, nil
 }
 
+// GetCompanyByUser retrieves company information based on user ID/GTIP ID
+// Note: This function assumes you have a custom field in ERPNext Company doctype to link to GTIP user ID
+func (s *ERPNextService) GetCompanyByUser(userID string) (map[string]interface{}, error) {
+	if userID == "" {
+		return nil, fmt.Errorf("user ID cannot be empty")
+	}
+
+	log.Printf("🔍 Fetching company for user from ERPNext: %s", userID)
+
+	// Query companies where the user is associated
+	// This assumes there's a custom field "gtip_user_id" or similar in Company doctype
+	endpoint := fmt.Sprintf("%s/method/frappe.client.get_list", s.BaseURL)
+
+	// Prepare filters to find company associated with the user
+	filters := map[string]interface{}{
+		"doctype": "Company",
+		"filters": map[string]interface{}{
+			// Assuming you have a custom field "gtip_user_id" in ERPNext Company doctype
+			// that stores the GTIP user ID. Adjust this field name based on your ERPNext setup
+			"gtip_user_id": userID,
+		},
+		"fields": []string{"name", "company_name", "abbr", "default_currency", "country", "gtip_user_id"},
+		"limit":  1,
+	}
+
+	jsonData, err := json.Marshal(filters)
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal request data: %w", err)
+	}
+
+	req, err := http.NewRequest("POST", endpoint, bytes.NewBuffer(jsonData))
+	if err != nil {
+		return nil, fmt.Errorf("failed to create request: %w", err)
+	}
+
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", fmt.Sprintf("token %s:%s", s.APIKey, s.Secret))
+
+	resp, err := s.Client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	body, _ := ioutil.ReadAll(resp.Body)
+	if resp.StatusCode >= 400 {
+		log.Printf("ERPNext API error when fetching company for user %s: %s", userID, string(body))
+		return nil, fmt.Errorf("failed to fetch company for user: %s", string(body))
+	}
+
+	var response struct {
+		Message []map[string]interface{} `json:"message"`
+	}
+
+	if err := json.Unmarshal(body, &response); err != nil {
+		return nil, fmt.Errorf("failed to decode response: %w", err)
+	}
+
+	if len(response.Message) == 0 {
+		log.Printf("No company found in ERPNext for user: %s", userID)
+		return nil, fmt.Errorf("no company found for user: %s", userID)
+	}
+
+	company := response.Message[0]
+	log.Printf("✅ Found company in ERPNext for user %s: %s", userID, company["company_name"])
+	return company, nil
+}
+
+// GetUserCompanies retrieves all companies associated with a user ID from ERPNext
+func (s *ERPNextService) GetUserCompanies(userID string) ([]map[string]interface{}, error) {
+	if userID == "" {
+		return nil, fmt.Errorf("user ID cannot be empty")
+	}
+
+	log.Printf("🔍 Fetching all companies for user from ERPNext: %s", userID)
+
+	endpoint := fmt.Sprintf("%s/method/frappe.client.get_list", s.BaseURL)
+
+	// Prepare filters to find all companies associated with the user
+	filters := map[string]interface{}{
+		"doctype": "Company",
+		"filters": map[string]interface{}{
+			"gtip_user_id": userID,
+		},
+		"fields":   []string{"name", "company_name", "abbr", "default_currency", "country", "creation", "modified", "gtip_user_id"},
+		"order_by": "creation desc",
+	}
+
+	jsonData, err := json.Marshal(filters)
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal request data: %w", err)
+	}
+
+	req, err := http.NewRequest("POST", endpoint, bytes.NewBuffer(jsonData))
+	if err != nil {
+		return nil, fmt.Errorf("failed to create request: %w", err)
+	}
+
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", fmt.Sprintf("token %s:%s", s.APIKey, s.Secret))
+
+	resp, err := s.Client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	body, _ := ioutil.ReadAll(resp.Body)
+	if resp.StatusCode >= 400 {
+		log.Printf("ERPNext API error when fetching companies for user %s: %s", userID, string(body))
+		return nil, fmt.Errorf("failed to fetch companies for user: %s", string(body))
+	}
+
+	var response struct {
+		Message []map[string]interface{} `json:"message"`
+	}
+
+	if err := json.Unmarshal(body, &response); err != nil {
+		return nil, fmt.Errorf("failed to decode response: %w", err)
+	}
+
+	log.Printf("✅ Found %d companies in ERPNext for user %s", len(response.Message), userID)
+	return response.Message, nil
+}
+
 // TestConnection tests the connection to ERPNext
 func (s *ERPNextService) TestConnection() (bool, error) {
 	log.Printf("Testing ERPNext connection to %s", s.BaseURL)
