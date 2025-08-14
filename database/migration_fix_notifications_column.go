@@ -6,9 +6,21 @@ import (
 
 // MigrateFixNotificationsColumn fixes the column name for user_gtip_id
 func MigrateFixNotificationsColumn(db *gorm.DB) error {
+	// Check if table exists first
+	var tableExists bool
+	err := db.Raw("SELECT COUNT(*) > 0 FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'notifications'").Scan(&tableExists).Error
+	if err != nil {
+		return err
+	}
+
+	if !tableExists {
+		// Table doesn't exist, skip this migration - let AutoMigrate handle it
+		return nil
+	}
+
 	// Check if old column exists and rename it
 	var columnExists bool
-	err := db.Raw("SELECT COUNT(*) > 0 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'notifications' AND COLUMN_NAME = 'user_g_t_i_p_i_d'").Scan(&columnExists).Error
+	err = db.Raw("SELECT COUNT(*) > 0 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'notifications' AND COLUMN_NAME = 'user_g_t_i_p_i_d'").Scan(&columnExists).Error
 	if err != nil {
 		return err
 	}
@@ -18,7 +30,7 @@ func MigrateFixNotificationsColumn(db *gorm.DB) error {
 		return db.Exec("ALTER TABLE notifications CHANGE COLUMN user_g_t_i_p_i_d user_gtip_id VARCHAR(255) NOT NULL").Error
 	}
 
-	// Check if the table needs to be created or if column already has correct name
+	// Check if the correct column already exists
 	var correctColumnExists bool
 	err = db.Raw("SELECT COUNT(*) > 0 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'notifications' AND COLUMN_NAME = 'user_gtip_id'").Scan(&correctColumnExists).Error
 	if err != nil {
@@ -26,8 +38,8 @@ func MigrateFixNotificationsColumn(db *gorm.DB) error {
 	}
 
 	if !correctColumnExists {
-		// Table might not exist yet, let AutoMigrate handle it
-		return db.Exec("CREATE TABLE IF NOT EXISTS notifications (id INT PRIMARY KEY AUTO_INCREMENT, user_gtip_id VARCHAR(255) NOT NULL, transaction_id INT, title VARCHAR(255) NOT NULL, message TEXT NOT NULL, type VARCHAR(50) DEFAULT 'info', is_read BOOLEAN DEFAULT FALSE, metadata TEXT, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP, deleted_at TIMESTAMP NULL, INDEX idx_user_gtip_id (user_gtip_id), INDEX idx_transaction_id (transaction_id), INDEX idx_is_read (is_read), INDEX idx_deleted_at (deleted_at))").Error
+		// Add the user_gtip_id column if it doesn't exist
+		return db.Exec("ALTER TABLE notifications ADD COLUMN user_gtip_id VARCHAR(255) NOT NULL DEFAULT ''").Error
 	}
 
 	return nil

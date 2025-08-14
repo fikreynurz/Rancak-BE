@@ -75,7 +75,7 @@ func RunAllMigrations(db *gorm.DB) error {
 		return err
 	}
 
-	// Fix notification data by copying user_gt_ip_id to user_gtip_id
+	// Fix notification data by copying gt_ip_id to user_gtip_id
 	if err := MigrateFixNotificationData(db); err != nil {
 		return err
 	}
