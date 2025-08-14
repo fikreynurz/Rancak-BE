@@ -80,6 +80,11 @@ func RunAllMigrations(db *gorm.DB) error {
 		return err
 	}
 
+	// Unify notification user id column to gt_ip_id and backfill from legacy columns
+	if err := MigrateFixNotificationUnify(db); err != nil {
+		return err
+	}
+
 	return nil
 }
 

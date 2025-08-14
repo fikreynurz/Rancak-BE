@@ -16,8 +16,10 @@ const (
 )
 
 type Notification struct {
-	ID            uint             `json:"id" gorm:"primaryKey"`
-	UserGTIPID    string           `json:"user_gtip_id" gorm:"column:user_gtip_id;not null;index"`
+	ID uint `json:"id" gorm:"primaryKey"`
+	// UserGTIPID represents the GTIP ID of the user who owns the notification.
+	// DB column standardized to gt_ip_id (was previously user_gtip_id / user_gt_ip_id variants during early migrations).
+	UserGTIPID    string           `json:"user_gtip_id" gorm:"column:gt_ip_id;not null;index"`
 	TransactionID *uint            `json:"transaction_id" gorm:"index"`
 	Title         string           `json:"title" gorm:"not null"`
 	Message       string           `json:"message" gorm:"not null"`

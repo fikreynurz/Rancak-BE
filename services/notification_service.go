@@ -102,7 +102,8 @@ func (s *NotificationService) GetNotificationsByUserGTIPID(gtipID string, page, 
 	var total int64
 
 	offset := (page - 1) * pageSize
-	query := s.db.Model(&models.Notification{}).Where("user_gtip_id = ?", gtipID)
+	// Use standardized column name gt_ip_id. Keep alias in struct json tag for backward compat.
+	query := s.db.Model(&models.Notification{}).Where("gt_ip_id = ?", gtipID)
 
 	if onlyUnread {
 		query = query.Where("is_read = ?", false)
@@ -127,14 +128,14 @@ func (s *NotificationService) GetNotificationsByUserGTIPID(gtipID string, page, 
 // MarkAsRead menandai notifikasi sebagai sudah dibaca
 func (s *NotificationService) MarkAsRead(notificationID uint, userGTIPID string) error {
 	return s.db.Model(&models.Notification{}).
-		Where("id = ? AND user_gtip_id = ?", notificationID, userGTIPID).
+		Where("id = ? AND gt_ip_id = ?", notificationID, userGTIPID).
 		Update("is_read", true).Error
 }
 
 // MarkAllAsRead menandai semua notifikasi user sebagai sudah dibaca
 func (s *NotificationService) MarkAllAsRead(userGTIPID string) error {
 	return s.db.Model(&models.Notification{}).
-		Where("user_gtip_id = ? AND is_read = ?", userGTIPID, false).
+		Where("gt_ip_id = ? AND is_read = ?", userGTIPID, false).
 		Update("is_read", true).Error
 }
 
@@ -142,7 +143,7 @@ func (s *NotificationService) MarkAllAsRead(userGTIPID string) error {
 func (s *NotificationService) GetUnreadCount(userGTIPID string) (int64, error) {
 	var count int64
 	err := s.db.Model(&models.Notification{}).
-		Where("user_gtip_id = ? AND is_read = ?", userGTIPID, false).
+		Where("gt_ip_id = ? AND is_read = ?", userGTIPID, false).
 		Count(&count).Error
 	return count, err
 }
