@@ -207,47 +207,217 @@ type ProfitAndLossData struct {
 func (s *ERPNextService) GetProfitAndLossStatement(
 	company, periodStart, periodEnd string,
 ) (*ProfitAndLossData, error) {
-	// 1. Siapkan payload body
+	log.Printf("🔍 Fetching P&L Statement for company: %s, period: %s to %s", company, periodStart, periodEnd)
+
+	// Validate inputs
+	if company == "" {
+		return nil, fmt.Errorf("company name cannot be empty")
+	}
+	if periodStart == "" || periodEnd == "" {
+		return nil, fmt.Errorf("period dates cannot be empty")
+	}
+
+	// 1. Siapkan payload body dengan format yang benar untuk ERPNext
 	payload := map[string]interface{}{
 		"report_name": "Profit and Loss Statement",
 		"filters": map[string]interface{}{
-			"company":                   company,
-			"period_start_date":         periodStart,
-			"period_end_date":           periodEnd,
-			"periodicity":               "Monthly",
-			"accumulated_values":        1,
-			"ignore_closing_entries":    1,
-			"with_period_closing_entry": 0,
-			"show_income_and_expense":   1,
+			"company":                      company,
+			"from_date":                    periodStart, // ERPNext menggunakan from_date bukan period_start_date
+			"to_date":                      periodEnd,   // ERPNext menggunakan to_date bukan period_end_date
+			"periodicity":                  "Yearly",    // Changed to match screenshot (Yearly)
+			"accumulated_values":           1,
+			"include_default_book_entries": 1, // Add this parameter
 		},
+		"ignore_prepared_report": false,
+		"are_default_filters":    false,
 	}
+
+	log.Printf("📤 P&L Request payload: %+v", payload)
+
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return nil, fmt.Errorf("marshal P&L payload: %w", err)
 	}
 
-	// 2. Kirim request ke ERPNext
-	endpoint := fmt.Sprintf("%s/method/frappe.desk.query_report.run", s.BaseURL)
-	req, err := http.NewRequest("POST", endpoint, bytes.NewReader(body))
-	if err != nil {
-		return nil, fmt.Errorf("create P&L request: %w", err)
+	// 2. Kirim request ke ERPNext - coba beberapa endpoint
+	endpoints := []string{
+		fmt.Sprintf("%s/method/frappe.desk.query_report.run", s.BaseURL),
+		fmt.Sprintf("%s/method/frappe.desk.query_report.run", s.BaseURL),
+		fmt.Sprintf("%s/method/frappe.desk.reportview.run", s.BaseURL),
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", fmt.Sprintf("token %s:%s", s.APIKey, s.Secret))
 
-	resp, err := s.Client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("exec P&L request: %w", err)
+	var lastErr error
+	var respBody []byte
+
+	for i, endpoint := range endpoints {
+		log.Printf("📡 P&L Request attempt %d, endpoint: %s", i+1, endpoint)
+
+		req, err := http.NewRequest("POST", endpoint, bytes.NewReader(body))
+		if err != nil {
+			lastErr = fmt.Errorf("create P&L request: %w", err)
+			continue
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", fmt.Sprintf("token %s:%s", s.APIKey, s.Secret))
+
+		resp, err := s.Client.Do(req)
+		if err != nil {
+			lastErr = fmt.Errorf("exec P&L request: %w", err)
+			continue
+		}
+
+		// Log response status
+		log.Printf("📡 P&L Response status: %d", resp.StatusCode)
+
+		// Read response body for logging
+		respBody, err = ioutil.ReadAll(resp.Body)
+		resp.Body.Close()
+
+		if err != nil {
+			lastErr = fmt.Errorf("read P&L response body: %w", err)
+			continue
+		}
+
+		// Check for error status codes
+		if resp.StatusCode >= 400 {
+			log.Printf("❌ ERPNext P&L API error (status %d): %s", resp.StatusCode, string(respBody))
+			lastErr = fmt.Errorf("ERPNext P&L API error (status %d): %s", resp.StatusCode, string(respBody))
+			continue
+		}
+
+		// Success! Break the loop
+		log.Printf("✅ P&L Request successful with endpoint %d", i+1)
+		break
 	}
-	defer resp.Body.Close()
 
-	// 3. Decode response
+	if lastErr != nil {
+		return nil, lastErr
+	}
+
+	log.Printf("📥 P&L Raw response (first 1000 chars): %s", func() string {
+		if len(respBody) > 1000 {
+			return string(respBody[:1000]) + "..."
+		}
+		return string(respBody)
+	}())
+
+	// 3. Decode response - try different response structures
 	var wrapper struct {
 		Message ProfitAndLossData `json:"message"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&wrapper); err != nil {
-		return nil, fmt.Errorf("decode P&L response: %w", err)
+
+	// First, let's see what the raw structure looks like
+	var rawResponse map[string]interface{}
+	if err := json.Unmarshal(respBody, &rawResponse); err == nil {
+		log.Printf("📊 RAW P&L Response structure keys: %v", func() []string {
+			keys := make([]string, 0, len(rawResponse))
+			for k := range rawResponse {
+				keys = append(keys, k)
+			}
+			return keys
+		}())
+
+		// Check different possible locations for the data
+		if message, ok := rawResponse["message"]; ok {
+			log.Printf("📊 Found 'message' field, type: %T", message)
+			if msgMap, isMap := message.(map[string]interface{}); isMap {
+				log.Printf("📊 Message field keys: %v", func() []string {
+					keys := make([]string, 0, len(msgMap))
+					for k := range msgMap {
+						keys = append(keys, k)
+					}
+					return keys
+				}())
+
+				// Check for result field in message
+				if result, hasResult := msgMap["result"]; hasResult {
+					log.Printf("📊 Found 'result' in message, type: %T, length: %d", result, func() int {
+						if resultSlice, ok := result.([]interface{}); ok {
+							return len(resultSlice)
+						}
+						return 0
+					}())
+				}
+			}
+		}
+
+		// Check if result is at top level
+		if result, ok := rawResponse["result"]; ok {
+			log.Printf("📊 Found top-level 'result' field, type: %T", result)
+		}
 	}
+
+	if err := json.Unmarshal(respBody, &wrapper); err != nil {
+		log.Printf("❌ Failed to unmarshal as wrapper, trying direct format: %v", err)
+
+		// Try direct format
+		var direct ProfitAndLossData
+		if err2 := json.Unmarshal(respBody, &direct); err2 != nil {
+			log.Printf("❌ Failed to unmarshal as direct format: %v", err2)
+
+			// Try to extract data manually from the raw response
+			if rawResponse != nil {
+				if message, ok := rawResponse["message"]; ok {
+					if msgMap, isMap := message.(map[string]interface{}); isMap {
+						// Create a ProfitAndLossData from the message content
+						plData := &ProfitAndLossData{}
+
+						if result, hasResult := msgMap["result"]; hasResult {
+							if resultSlice, ok := result.([]interface{}); ok {
+								plData.Result = make([]map[string]interface{}, len(resultSlice))
+								for i, item := range resultSlice {
+									if itemMap, ok := item.(map[string]interface{}); ok {
+										plData.Result[i] = itemMap
+									}
+								}
+							}
+						}
+
+						if columns, hasColumns := msgMap["columns"]; hasColumns {
+							if columnsSlice, ok := columns.([]interface{}); ok {
+								plData.Columns = make([]map[string]interface{}, len(columnsSlice))
+								for i, col := range columnsSlice {
+									if colMap, ok := col.(map[string]interface{}); ok {
+										plData.Columns[i] = colMap
+									}
+								}
+							}
+						}
+
+						if chart, hasChart := msgMap["chart"]; hasChart {
+							if chartMap, ok := chart.(map[string]interface{}); ok {
+								plData.Chart = chartMap
+							}
+						}
+
+						if summary, hasSummary := msgMap["report_summary"]; hasSummary {
+							if summarySlice, ok := summary.([]interface{}); ok {
+								plData.ReportSummary = make([]map[string]interface{}, len(summarySlice))
+								for i, sum := range summarySlice {
+									if sumMap, ok := sum.(map[string]interface{}); ok {
+										plData.ReportSummary[i] = sumMap
+									}
+								}
+							}
+						}
+
+						log.Printf("✅ P&L Statement manually parsed. Result count: %d, Columns count: %d",
+							len(plData.Result), len(plData.Columns))
+						return plData, nil
+					}
+				}
+			}
+
+			return nil, fmt.Errorf("decode P&L response failed: %w", err)
+		}
+
+		log.Printf("✅ P&L Statement retrieved using direct format. Result count: %d, Columns count: %d",
+			len(direct.Result), len(direct.Columns))
+		return &direct, nil
+	}
+
+	log.Printf("✅ P&L Statement retrieved successfully. Result count: %d, Columns count: %d",
+		len(wrapper.Message.Result), len(wrapper.Message.Columns))
 
 	return &wrapper.Message, nil
 }
@@ -375,6 +545,129 @@ func (s *ERPNextService) GetUserCompanies(userID string) ([]map[string]interface
 
 	log.Printf("✅ Found %d companies in ERPNext for user %s", len(response.Message), userID)
 	return response.Message, nil
+}
+
+// TestProfitAndLossConnection tests P&L report access with simpler payload
+func (s *ERPNextService) TestProfitAndLossConnection(company string) (map[string]interface{}, error) {
+	log.Printf("🧪 Testing P&L connection for company: %s", company)
+
+	// Try different payload formats - fiscal year approach like in the screenshot
+	payloads := []map[string]interface{}{
+		// First try: Exactly match the screenshot settings
+		{
+			"report_name": "Profit and Loss Statement",
+			"filters": map[string]interface{}{
+				"company":                      company,
+				"fiscal_year":                  "2025",
+				"periodicity":                  "Yearly",
+				"accumulated_values":           1,
+				"include_default_book_entries": 1,
+			},
+		},
+		// Second try: Use from/to dates covering full 2025
+		{
+			"report_name": "Profit and Loss Statement",
+			"filters": map[string]interface{}{
+				"company":                      company,
+				"from_date":                    "2025-01-01",
+				"to_date":                      "2025-12-31",
+				"periodicity":                  "Yearly",
+				"accumulated_values":           1,
+				"include_default_book_entries": 1,
+			},
+		},
+		// Third try: Use current date range (since GL entries exist in 2025)
+		{
+			"report_name": "Profit and Loss Statement",
+			"filters": map[string]interface{}{
+				"company":                      company,
+				"from_date":                    "2025-01-01",
+				"to_date":                      "2025-08-15", // Current date
+				"periodicity":                  "Yearly",
+				"accumulated_values":           1,
+				"include_default_book_entries": 1,
+			},
+		},
+		// Fourth try: Add presentation_currency
+		{
+			"report_name": "Profit and Loss Statement",
+			"filters": map[string]interface{}{
+				"company":                      company,
+				"fiscal_year":                  "2025",
+				"periodicity":                  "Yearly",
+				"accumulated_values":           1,
+				"include_default_book_entries": 1,
+				"presentation_currency":        "IDR",
+			},
+		},
+		// Fifth try: Minimal approach
+		{
+			"report_name": "Profit and Loss Statement",
+			"filters": map[string]interface{}{
+				"company": company,
+			},
+		},
+	}
+
+	for i, payload := range payloads {
+		log.Printf("🧪 Trying P&L payload format %d: %+v", i+1, payload)
+
+		body, _ := json.Marshal(payload)
+		endpoint := fmt.Sprintf("%s/method/frappe.desk.query_report.run", s.BaseURL)
+
+		req, _ := http.NewRequest("POST", endpoint, bytes.NewBuffer(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", fmt.Sprintf("token %s:%s", s.APIKey, s.Secret))
+
+		resp, err := s.Client.Do(req)
+		if err != nil {
+			log.Printf("❌ P&L test attempt %d failed: %v", i+1, err)
+			continue
+		}
+		defer resp.Body.Close()
+
+		respBody, _ := ioutil.ReadAll(resp.Body)
+		log.Printf("🧪 Test P&L Response attempt %d: %s", i+1, string(respBody))
+
+		var result map[string]interface{}
+		json.Unmarshal(respBody, &result)
+
+		// Check if this attempt has data
+		if msg, ok := result["message"]; ok {
+			if msgMap, isMap := msg.(map[string]interface{}); isMap {
+				if doc, hasDoc := msgMap["doc"]; hasDoc && doc != nil {
+					log.Printf("✅ Found data with payload format %d!", i+1)
+					return result, nil
+				}
+				if resultData, hasResult := msgMap["result"]; hasResult {
+					if resultSlice, ok := resultData.([]interface{}); ok && len(resultSlice) > 0 {
+						log.Printf("✅ Found result data with payload format %d!", i+1)
+						return result, nil
+					}
+				}
+			}
+		}
+
+		log.Printf("⚠️ Payload format %d returned no data, trying next...", i+1)
+	}
+
+	// If we get here, return the last result
+	var finalResult map[string]interface{}
+	if len(payloads) > 0 {
+		body, _ := json.Marshal(payloads[0])
+		endpoint := fmt.Sprintf("%s/method/frappe.desk.query_report.run", s.BaseURL)
+		req, _ := http.NewRequest("POST", endpoint, bytes.NewBuffer(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", fmt.Sprintf("token %s:%s", s.APIKey, s.Secret))
+		resp, _ := s.Client.Do(req)
+		if resp != nil {
+			defer resp.Body.Close()
+			respBody, _ := ioutil.ReadAll(resp.Body)
+			json.Unmarshal(respBody, &finalResult)
+		}
+	}
+
+	return finalResult, nil
 }
 
 // TestConnection tests the connection to ERPNext
@@ -1593,4 +1886,490 @@ func (s *ERPNextService) CreateCOGSAdjustmentJournalEntry(docType, docName, comp
 
 	log.Printf("✅ COGS adjustment Journal Entry created and submitted: %s", jeName)
 	return jeName, nil
+}
+
+// ListAllCompanies mengambil daftar semua company yang ada di ERPNext
+func (s *ERPNextService) ListAllCompanies() ([]map[string]interface{}, error) {
+	log.Printf("🔍 Listing all companies in ERPNext")
+
+	// Query untuk mengambil semua company
+	endpoint := fmt.Sprintf("%s/resource/Company", s.BaseURL)
+
+	req, err := http.NewRequest("GET", endpoint, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create request: %w", err)
+	}
+
+	req.Header.Set("Authorization", "token "+s.APIKey+":"+s.Secret)
+	req.Header.Set("Content-Type", "application/json")
+
+	// Tambahkan query parameters untuk mengambil fields yang dibutuhkan
+	q := req.URL.Query()
+	q.Add("fields", `["name", "company_name", "abbr", "country", "default_currency"]`)
+	q.Add("limit_page_length", "0") // Ambil semua data
+	req.URL.RawQuery = q.Encode()
+
+	log.Printf("📤 GET %s", req.URL.String())
+
+	client := &http.Client{Timeout: 30 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("failed to send request: %w", err)
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read response: %w", err)
+	}
+
+	log.Printf("📥 Response status: %s", resp.Status)
+	log.Printf("📥 Response body: %s", string(body))
+
+	if resp.StatusCode != 200 {
+		return nil, fmt.Errorf("API request failed with status %d: %s", resp.StatusCode, string(body))
+	}
+
+	var result struct {
+		Data []map[string]interface{} `json:"data"`
+	}
+
+	if err := json.Unmarshal(body, &result); err != nil {
+		return nil, fmt.Errorf("failed to parse response: %w", err)
+	}
+
+	log.Printf("✅ Found %d companies", len(result.Data))
+	return result.Data, nil
+}
+
+// ListAllReports mengambil daftar semua laporan yang tersedia di ERPNext
+func (s *ERPNextService) ListAllReports() ([]map[string]interface{}, error) {
+	log.Printf("🔍 Listing all reports in ERPNext")
+
+	// Query untuk mengambil semua report
+	endpoint := fmt.Sprintf("%s/resource/Report", s.BaseURL)
+
+	req, err := http.NewRequest("GET", endpoint, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create request: %w", err)
+	}
+
+	req.Header.Set("Authorization", "token "+s.APIKey+":"+s.Secret)
+	req.Header.Set("Content-Type", "application/json")
+
+	// Tambahkan query parameters untuk mengambil fields yang dibutuhkan
+	q := req.URL.Query()
+	q.Add("fields", `["name", "report_name", "report_type", "module", "is_standard"]`)
+	q.Add("limit_page_length", "0")                                                // Ambil semua data
+	q.Add("filters", `[["name", "like", "%profit%"], ["name", "like", "%loss%"]]`) // Filter untuk P&L reports
+	req.URL.RawQuery = q.Encode()
+
+	log.Printf("📤 GET %s", req.URL.String())
+
+	client := &http.Client{Timeout: 30 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("failed to send request: %w", err)
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read response: %w", err)
+	}
+
+	log.Printf("📥 Response status: %s", resp.Status)
+	log.Printf("📥 Response body: %s", string(body))
+
+	if resp.StatusCode != 200 {
+		return nil, fmt.Errorf("API request failed with status %d: %s", resp.StatusCode, string(body))
+	}
+
+	var result struct {
+		Data []map[string]interface{} `json:"data"`
+	}
+
+	if err := json.Unmarshal(body, &result); err != nil {
+		return nil, fmt.Errorf("failed to parse response: %w", err)
+	}
+
+	log.Printf("✅ Found %d reports", len(result.Data))
+	return result.Data, nil
+}
+
+// TestAccountStructure checks what accounts exist for a company
+func (s *ERPNextService) TestAccountStructure(company string) ([]map[string]interface{}, error) {
+	log.Printf("🔍 Testing account structure for company: %s", company)
+
+	// Query untuk mengambil semua accounts untuk company ini
+	endpoint := fmt.Sprintf("%s/resource/Account", s.BaseURL)
+
+	req, err := http.NewRequest("GET", endpoint, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create request: %w", err)
+	}
+
+	req.Header.Set("Authorization", "token "+s.APIKey+":"+s.Secret)
+	req.Header.Set("Content-Type", "application/json")
+
+	// Tambahkan query parameters
+	q := req.URL.Query()
+	q.Add("fields", `["name", "account_name", "account_type", "root_type", "company", "is_group"]`)
+	q.Add("filters", fmt.Sprintf(`[["company", "=", "%s"], ["root_type", "in", ["Income", "Expense"]]]`, company))
+	q.Add("limit_page_length", "0")
+	req.URL.RawQuery = q.Encode()
+
+	log.Printf("📤 GET %s", req.URL.String())
+
+	client := &http.Client{Timeout: 30 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("failed to send request: %w", err)
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read response: %w", err)
+	}
+
+	log.Printf("📥 Response status: %s", resp.Status)
+	log.Printf("📥 Response body: %s", string(body))
+
+	if resp.StatusCode != 200 {
+		return nil, fmt.Errorf("API request failed with status %d: %s", resp.StatusCode, string(body))
+	}
+
+	var result struct {
+		Data []map[string]interface{} `json:"data"`
+	}
+
+	if err := json.Unmarshal(body, &result); err != nil {
+		return nil, fmt.Errorf("failed to parse response: %w", err)
+	}
+
+	log.Printf("✅ Found %d accounts", len(result.Data))
+	return result.Data, nil
+}
+
+// TestTransactionData checks if there are any transactions for a company
+func (s *ERPNextService) TestTransactionData(company string) (map[string]interface{}, error) {
+	log.Printf("🔍 Testing transaction data for company: %s", company)
+
+	// Check Journal Entries for this company
+	endpoint := fmt.Sprintf("%s/resource/Journal Entry", s.BaseURL)
+
+	req, err := http.NewRequest("GET", endpoint, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create request: %w", err)
+	}
+
+	req.Header.Set("Authorization", "token "+s.APIKey+":"+s.Secret)
+	req.Header.Set("Content-Type", "application/json")
+
+	// Tambahkan query parameters
+	q := req.URL.Query()
+	q.Add("fields", `["name", "posting_date", "total_debit", "total_credit", "company"]`)
+	q.Add("filters", fmt.Sprintf(`[["company", "=", "%s"], ["posting_date", ">=", "2025-01-01"]]`, company))
+	q.Add("limit_page_length", "10") // Limit to 10 untuk test
+	req.URL.RawQuery = q.Encode()
+
+	log.Printf("📤 GET %s", req.URL.String())
+
+	client := &http.Client{Timeout: 30 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("failed to send request: %w", err)
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read response: %w", err)
+	}
+
+	log.Printf("📥 Response status: %s", resp.Status)
+	log.Printf("📥 Response body: %s", string(body))
+
+	if resp.StatusCode != 200 {
+		return nil, fmt.Errorf("API request failed with status %d: %s", resp.StatusCode, string(body))
+	}
+
+	var jeResult struct {
+		Data []map[string]interface{} `json:"data"`
+	}
+
+	if err := json.Unmarshal(body, &jeResult); err != nil {
+		return nil, fmt.Errorf("failed to parse response: %w", err)
+	}
+
+	// Also check GL Entries (General Ledger)
+	glEndpoint := fmt.Sprintf("%s/resource/GL Entry", s.BaseURL)
+
+	glReq, err := http.NewRequest("GET", glEndpoint, nil)
+	if err != nil {
+		return map[string]interface{}{
+			"journal_entries": jeResult.Data,
+			"je_count":        len(jeResult.Data),
+			"gl_entries":      nil,
+			"gl_error":        err.Error(),
+		}, nil
+	}
+
+	glReq.Header.Set("Authorization", "token "+s.APIKey+":"+s.Secret)
+	glReq.Header.Set("Content-Type", "application/json")
+
+	glQ := glReq.URL.Query()
+	glQ.Add("fields", `["name", "posting_date", "account", "debit", "credit", "company"]`)
+	glQ.Add("filters", fmt.Sprintf(`[["company", "=", "%s"], ["posting_date", ">=", "2025-01-01"]]`, company))
+	glQ.Add("limit_page_length", "10")
+	glReq.URL.RawQuery = glQ.Encode()
+
+	glResp, err := client.Do(glReq)
+	if err != nil {
+		return map[string]interface{}{
+			"journal_entries": jeResult.Data,
+			"je_count":        len(jeResult.Data),
+			"gl_entries":      nil,
+			"gl_error":        err.Error(),
+		}, nil
+	}
+	defer glResp.Body.Close()
+
+	glBody, err := io.ReadAll(glResp.Body)
+	if err != nil {
+		return map[string]interface{}{
+			"journal_entries": jeResult.Data,
+			"je_count":        len(jeResult.Data),
+			"gl_entries":      nil,
+			"gl_error":        err.Error(),
+		}, nil
+	}
+
+	var glResult struct {
+		Data []map[string]interface{} `json:"data"`
+	}
+
+	json.Unmarshal(glBody, &glResult)
+
+	result := map[string]interface{}{
+		"journal_entries": jeResult.Data,
+		"je_count":        len(jeResult.Data),
+		"gl_entries":      glResult.Data,
+		"gl_count":        len(glResult.Data),
+		"message":         fmt.Sprintf("Found %d Journal Entries and %d GL Entries", len(jeResult.Data), len(glResult.Data)),
+	}
+
+	log.Printf("✅ Transaction check complete: %d JE, %d GL entries", len(jeResult.Data), len(glResult.Data))
+	return result, nil
+}
+
+// TestGeneralLedgerReport tries to get GL report as alternative to P&L
+func (s *ERPNextService) TestGeneralLedgerReport(company string) (map[string]interface{}, error) {
+	log.Printf("🔍 Testing General Ledger report for company: %s", company)
+
+	// Try General Ledger report which we know has data
+	payload := map[string]interface{}{
+		"report_name": "General Ledger",
+		"filters": map[string]interface{}{
+			"company":   company,
+			"from_date": "2025-01-01",
+			"to_date":   "2025-12-31",
+		},
+	}
+
+	body, _ := json.Marshal(payload)
+	endpoint := fmt.Sprintf("%s/method/frappe.desk.query_report.run", s.BaseURL)
+
+	req, _ := http.NewRequest("POST", endpoint, bytes.NewBuffer(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", fmt.Sprintf("token %s:%s", s.APIKey, s.Secret))
+
+	resp, err := s.Client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	respBody, _ := ioutil.ReadAll(resp.Body)
+	log.Printf("🧪 GL Report Response: %s", string(respBody))
+
+	var result map[string]interface{}
+	json.Unmarshal(respBody, &result)
+	return result, nil
+}
+
+// ConstructProfitAndLossFromGL creates a P&L report from General Ledger data
+func (s *ERPNextService) ConstructProfitAndLossFromGL(company string) (map[string]interface{}, error) {
+	log.Printf("🔨 Constructing P&L report from General Ledger data for: %s", company)
+
+	// First get the General Ledger data
+	glData, err := s.TestGeneralLedgerReport(company)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get GL data: %w", err)
+	}
+
+	// Extract GL entries from the response
+	var glEntries []map[string]interface{}
+	if message, ok := glData["message"].(map[string]interface{}); ok {
+		if result, ok := message["result"].([]interface{}); ok {
+			for _, entry := range result {
+				if entryMap, ok := entry.(map[string]interface{}); ok {
+					glEntries = append(glEntries, entryMap)
+				}
+			}
+		}
+	}
+
+	log.Printf("📊 Processing %d GL entries for P&L construction", len(glEntries))
+
+	// Initialize P&L structure
+	plData := map[string]interface{}{
+		"income":         map[string]float64{},
+		"expenses":       map[string]float64{},
+		"total_income":   0.0,
+		"total_expenses": 0.0,
+		"net_profit":     0.0,
+		"source":         "constructed_from_gl",
+		"company":        company,
+		"period":         "2025-01-01 to 2025-12-31",
+	}
+
+	incomeAccounts := make(map[string]float64)
+	expenseAccounts := make(map[string]float64)
+
+	// Process each GL entry
+	for _, entry := range glEntries {
+		account, _ := entry["account"].(string)
+		if account == "" || account == "'Opening'" || account == "'Total'" || account == "'Closing (Opening + Total)'" {
+			continue // Skip totals and opening entries
+		}
+
+		debit := 0.0
+		credit := 0.0
+
+		// Handle different number formats
+		if d, ok := entry["debit"].(float64); ok {
+			debit = d
+		} else if d, ok := entry["debit"].(string); ok {
+			if parsed, err := strconv.ParseFloat(d, 64); err == nil {
+				debit = parsed
+			}
+		}
+
+		if c, ok := entry["credit"].(float64); ok {
+			credit = c
+		} else if c, ok := entry["credit"].(string); ok {
+			if parsed, err := strconv.ParseFloat(c, 64); err == nil {
+				credit = parsed
+			}
+		}
+
+		// Categorize accounts based on typical P&L structure
+		// In ERPNext: Income accounts typically have credits, Expense accounts have debits
+		if strings.Contains(strings.ToLower(account), "income") ||
+			strings.Contains(strings.ToLower(account), "sales") ||
+			strings.Contains(strings.ToLower(account), "revenue") {
+			// Income account - credits increase income
+			if credit > 0 {
+				incomeAccounts[account] = incomeAccounts[account] + credit
+			}
+			if debit > 0 {
+				incomeAccounts[account] = incomeAccounts[account] - debit
+			}
+		} else if strings.Contains(strings.ToLower(account), "cost") ||
+			strings.Contains(strings.ToLower(account), "expense") ||
+			strings.Contains(strings.ToLower(account), "goods sold") ||
+			account == "Cost of Goods Sold - PEB" {
+			// Expense account - debits increase expenses
+			if debit > 0 {
+				expenseAccounts[account] = expenseAccounts[account] + debit
+			}
+			if credit > 0 {
+				expenseAccounts[account] = expenseAccounts[account] - credit
+			}
+		}
+		// Other accounts (like Creditors, Stock, etc.) are typically balance sheet items
+	}
+
+	// Calculate totals
+	var totalIncome, totalExpenses float64
+	for _, amount := range incomeAccounts {
+		totalIncome += amount
+	}
+	for _, amount := range expenseAccounts {
+		totalExpenses += amount
+	}
+
+	// Update P&L data
+	plData["income"] = incomeAccounts
+	plData["expenses"] = expenseAccounts
+	plData["total_income"] = totalIncome
+	plData["total_expenses"] = totalExpenses
+	plData["net_profit"] = totalIncome - totalExpenses
+
+	log.Printf("💰 P&L Summary - Income: %.2f, Expenses: %.2f, Net Profit: %.2f",
+		totalIncome, totalExpenses, totalIncome-totalExpenses)
+
+	// Return in a format similar to ERPNext P&L response
+	result := map[string]interface{}{
+		"message": map[string]interface{}{
+			"doc": plData,
+			"columns": []map[string]interface{}{
+				{"fieldname": "account", "label": "Account", "width": 200},
+				{"fieldname": "amount", "label": "Amount (IDR)", "width": 150, "fieldtype": "Currency"},
+			},
+			"result": []map[string]interface{}{
+				{
+					"account": "== INCOME ==",
+					"amount":  totalIncome,
+					"indent":  0,
+				},
+			},
+		},
+		"status": "success",
+		"source": "constructed_from_general_ledger",
+	}
+
+	// Add income accounts to result
+	resultData := result["message"].(map[string]interface{})["result"].([]map[string]interface{})
+	for account, amount := range incomeAccounts {
+		if amount != 0 {
+			resultData = append(resultData, map[string]interface{}{
+				"account": account,
+				"amount":  amount,
+				"indent":  1,
+			})
+		}
+	}
+
+	// Add expenses section
+	resultData = append(resultData, map[string]interface{}{
+		"account": "== EXPENSES ==",
+		"amount":  totalExpenses,
+		"indent":  0,
+	})
+
+	for account, amount := range expenseAccounts {
+		if amount != 0 {
+			resultData = append(resultData, map[string]interface{}{
+				"account": account,
+				"amount":  amount,
+				"indent":  1,
+			})
+		}
+	}
+
+	// Add net profit
+	resultData = append(resultData, map[string]interface{}{
+		"account": "== NET PROFIT ==",
+		"amount":  totalIncome - totalExpenses,
+		"indent":  0,
+	})
+
+	// Update the result with the complete data
+	resultMessage := result["message"].(map[string]interface{})
+	resultMessage["result"] = resultData
+
+	return result, nil
 }

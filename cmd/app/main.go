@@ -54,7 +54,7 @@ func main() {
 	notificationHandler := handlers.NewNotificationHandler(notificationService)
 	transactionHandler := handlers.NewTransactionHandler(transactionService, quotaService, companyService)
 	userHandler := handlers.NewUserHandler(userService, companyService)
-	reportHandler := handlers.NewReportHandler(erpNextService, reportService)
+	reportHandler := handlers.NewReportHandler(erpNextService, reportService, transactionService)
 	quotaHandler := handlers.NewQuotaHandler(quotaService)
 	fileHandler := handlers.NewFileHandler(fileService, transactionService)
 	healthHandler := handlers.NewHealthHandler(erpNextService) // Health check handler with ERPNext service
@@ -86,6 +86,15 @@ func main() {
 		api.GET("/health/erpnext/create", middleware.APIAccessLogger("GET /api/health/erpnext/create"), healthHandler.TestERPNextCreateDocument)
 		api.POST("/health/erpnext/document/submit", middleware.APIAccessLogger("POST /api/health/erpnext/document/submit"), healthHandler.TestSubmitDocument)
 		api.POST("/health/erpnext/document/workflow-submit", middleware.APIAccessLogger("POST /api/health/erpnext/document/workflow-submit"), healthHandler.TestWorkflowSubmitDocument)
+
+		// Debug routes (no authentication required)
+		api.GET("/test-pl", middleware.APIAccessLogger("GET /api/test-pl"), reportHandler.TestPL)
+		api.GET("/test-companies", middleware.APIAccessLogger("GET /api/test-companies"), reportHandler.ListERPNextCompanies)
+		api.GET("/test-reports", middleware.APIAccessLogger("GET /api/test-reports"), reportHandler.ListERPNextReports)
+		api.GET("/test-accounts", middleware.APIAccessLogger("GET /api/test-accounts"), reportHandler.TestAccountStructure)
+		api.GET("/test-transactions", middleware.APIAccessLogger("GET /api/test-transactions"), reportHandler.TestTransactionData)
+		api.GET("/test-gl", middleware.APIAccessLogger("GET /api/test-gl"), reportHandler.TestGeneralLedger)
+		api.GET("/test-constructed-pl", middleware.APIAccessLogger("GET /api/test-constructed-pl"), reportHandler.TestConstructedPL)
 
 		// ERPNext Docs
 		api.GET("/erpnext/uom", erpNextProxyHandler.GetUOM)
