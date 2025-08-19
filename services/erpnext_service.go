@@ -217,82 +217,84 @@ func (s *ERPNextService) GetProfitAndLossStatement(
 		return nil, fmt.Errorf("period dates cannot be empty")
 	}
 
-	// 1. Siapkan payload body dengan format yang benar untuk ERPNext
-	payload := map[string]interface{}{
-		"report_name": "Profit and Loss Statement",
-		"filters": map[string]interface{}{
-			"company":                      company,
-			"from_date":                    periodStart, // ERPNext menggunakan from_date bukan period_start_date
-			"to_date":                      periodEnd,   // ERPNext menggunakan to_date bukan period_end_date
-			"periodicity":                  "Yearly",    // Changed to match screenshot (Yearly)
-			"accumulated_values":           1,
-			"include_default_book_entries": 1, // Add this parameter
-		},
-		"ignore_prepared_report": false,
-		"are_default_filters":    false,
+	// Use GET request with URL parameters based on working example
+	// The working format: http://192.168.102.140:8080/api/method/frappe.desk.query_report.run?report_name=...&filters=...
+
+	// Convert the period dates to fiscal year format
+	// Extract year from periodStart (e.g., "2025-08-01" -> "2025")
+	year := strings.Split(periodStart, "-")[0]
+
+	// Create filters object matching the working example
+	filters := map[string]interface{}{
+		"company":                      company,
+		"filter_based_on":              "Fiscal Year",
+		"period_start_date":            year + "-01-01", // Start of fiscal year
+		"period_end_date":              year + "-12-31", // End of fiscal year
+		"from_fiscal_year":             year,
+		"to_fiscal_year":               year,
+		"periodicity":                  "Yearly",
+		"cost_center":                  []string{},
+		"project":                      []string{},
+		"selected_view":                "Report",
+		"accumulated_values":           1,
+		"include_default_book_entries": 1,
 	}
 
-	log.Printf("📤 P&L Request payload: %+v", payload)
-
-	body, err := json.Marshal(payload)
+	// Convert filters to JSON string
+	filtersJSON, err := json.Marshal(filters)
 	if err != nil {
-		return nil, fmt.Errorf("marshal P&L payload: %w", err)
+		return nil, fmt.Errorf("marshal P&L filters: %w", err)
 	}
 
-	// 2. Kirim request ke ERPNext - coba beberapa endpoint
-	endpoints := []string{
-		fmt.Sprintf("%s/method/frappe.desk.query_report.run", s.BaseURL),
-		fmt.Sprintf("%s/method/frappe.desk.query_report.run", s.BaseURL),
-		fmt.Sprintf("%s/method/frappe.desk.reportview.run", s.BaseURL),
+	// Create URL with query parameters
+	baseURL := fmt.Sprintf("%s/method/frappe.desk.query_report.run", s.BaseURL)
+	params := url.Values{}
+	params.Set("report_name", "Profit and Loss Statement")
+	params.Set("filters", string(filtersJSON))
+	params.Set("ignore_prepared_report", "false")
+	params.Set("is_tree", "true")
+	params.Set("parent_field", "parent_account")
+	params.Set("are_default_filters", "false")
+	params.Set("_", fmt.Sprintf("%d", time.Now().UnixMilli())) // Cache buster
+
+	fullURL := baseURL + "?" + params.Encode()
+
+	log.Printf("� P&L Request URL: %s", fullURL)
+	log.Printf("📤 P&L Request filters: %s", string(filtersJSON))
+
+	// Create GET request
+	req, err := http.NewRequest("GET", fullURL, nil)
+	if err != nil {
+		return nil, fmt.Errorf("create P&L request: %w", err)
 	}
 
-	var lastErr error
-	var respBody []byte
+	req.Header.Set("Authorization", fmt.Sprintf("token %s:%s", s.APIKey, s.Secret))
+	req.Header.Set("Accept", "application/json")
 
-	for i, endpoint := range endpoints {
-		log.Printf("📡 P&L Request attempt %d, endpoint: %s", i+1, endpoint)
+	log.Printf("📡 P&L GET Request to: %s", fullURL)
 
-		req, err := http.NewRequest("POST", endpoint, bytes.NewReader(body))
-		if err != nil {
-			lastErr = fmt.Errorf("create P&L request: %w", err)
-			continue
-		}
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Authorization", fmt.Sprintf("token %s:%s", s.APIKey, s.Secret))
+	// Execute request
+	resp, err := s.Client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("exec P&L request: %w", err)
+	}
+	defer resp.Body.Close()
 
-		resp, err := s.Client.Do(req)
-		if err != nil {
-			lastErr = fmt.Errorf("exec P&L request: %w", err)
-			continue
-		}
+	log.Printf("📡 P&L Response status: %d", resp.StatusCode)
 
-		// Log response status
-		log.Printf("📡 P&L Response status: %d", resp.StatusCode)
-
-		// Read response body for logging
-		respBody, err = ioutil.ReadAll(resp.Body)
-		resp.Body.Close()
-
-		if err != nil {
-			lastErr = fmt.Errorf("read P&L response body: %w", err)
-			continue
-		}
-
-		// Check for error status codes
-		if resp.StatusCode >= 400 {
-			log.Printf("❌ ERPNext P&L API error (status %d): %s", resp.StatusCode, string(respBody))
-			lastErr = fmt.Errorf("ERPNext P&L API error (status %d): %s", resp.StatusCode, string(respBody))
-			continue
-		}
-
-		// Success! Break the loop
-		log.Printf("✅ P&L Request successful with endpoint %d", i+1)
-		break
+	// Read response body
+	respBody, err := ioutil.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("read P&L response body: %w", err)
 	}
 
-	if lastErr != nil {
-		return nil, lastErr
+	// Check for error status codes
+	if resp.StatusCode >= 400 {
+		log.Printf("❌ ERPNext P&L API error (status %d): %s", resp.StatusCode, string(respBody))
+		return nil, fmt.Errorf("ERPNext P&L API error (status %d): %s", resp.StatusCode, string(respBody))
 	}
+
+	log.Printf("✅ P&L Request successful!")
 
 	log.Printf("📥 P&L Raw response (first 1000 chars): %s", func() string {
 		if len(respBody) > 1000 {
