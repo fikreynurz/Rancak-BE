@@ -13,15 +13,17 @@ import (
 )
 
 type CompanyHandler struct {
-	DB             *gorm.DB
-	CompanyService *services.CompanyService
+	DB                 *gorm.DB
+	CompanyService     *services.CompanyService
+	TransactionService *services.TransactionService
 }
 
 // NewCompanyHandler creates a new CompanyHandler
-func NewCompanyHandler(db *gorm.DB, companyService *services.CompanyService) *CompanyHandler {
+func NewCompanyHandler(db *gorm.DB, companyService *services.CompanyService, transactionService *services.TransactionService) *CompanyHandler {
 	return &CompanyHandler{
-		DB:             db,
-		CompanyService: companyService,
+		DB:                 db,
+		CompanyService:     companyService,
+		TransactionService: transactionService,
 	}
 }
 
@@ -258,5 +260,147 @@ func (h *CompanyHandler) SyncCompanyWithERPNext(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"message": "Company successfully synchronized with ERPNext",
 		"company": company,
+	})
+}
+
+// GetCurrentUserCompany gets the primary company for the authenticated user
+func (h *CompanyHandler) GetCurrentUserCompany(c *gin.Context) {
+	gtipID, exists := c.Get(models.GtipUserIDKey)
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
+		return
+	}
+
+	companies, err := h.CompanyService.GetUserCompanies(gtipID.(string))
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to fetch companies: " + err.Error()})
+		return
+	}
+
+	if len(companies) == 0 {
+		c.JSON(http.StatusNotFound, gin.H{"error": "No company found for user"})
+		return
+	}
+
+	// Return the first company as the primary company
+	// You can add logic here to determine which company is "primary" based on your business rules
+	primaryCompany := companies[0]
+
+	c.JSON(http.StatusOK, gin.H{
+		"company": primaryCompany,
+		"message": "Primary company retrieved successfully",
+	})
+}
+
+// GetCompanyForERPNext gets company information formatted for ERPNext queries
+// This endpoint uses TransactionService to get company data based on user authentication token
+func (h *CompanyHandler) GetCompanyForERPNext(c *gin.Context) {
+	gtipID, exists := c.Get(models.GtipUserIDKey)
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
+		return
+	}
+
+	userGTIPID := gtipID.(string)
+
+	// Use TransactionService to get company information for the authenticated user
+	company, err := h.TransactionService.GetCompanyByUserID(userGTIPID)
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "Company not found for user: " + err.Error()})
+		return
+	}
+
+	// Try to get ERPNext company information for enhanced data
+	erpNextCompany, erpErr := h.TransactionService.GetERPNextCompanyByUser(userGTIPID)
+
+	// Format response for ERPNext compatibility
+	response := gin.H{
+		"company_id":           company.ID,
+		"name":                 company.Name,
+		"company_name":         company.Name,
+		"abbr":                 "", // Will be filled from ERPNext if available
+		"erp_next_id":          company.ERPNextID,
+		"erp_next_synced":      company.ERPNextSynced,
+		"business_type":        company.BusinessType,
+		"maintain_stock":       company.MaintainStock,
+		"enable_manufacturing": company.EnableManufacturing,
+		"gtip_id":              company.GTIPID,
+		"user_id":              company.UserID,
+		"source":               "database",
+	}
+
+	// Enhance with ERPNext data if available
+	if erpErr == nil {
+		response["erp_next_data"] = erpNextCompany
+		if abbr, ok := erpNextCompany["abbr"].(string); ok && abbr != "" {
+			response["abbr"] = abbr
+		}
+		if currency, ok := erpNextCompany["default_currency"].(string); ok {
+			response["default_currency"] = currency
+		}
+		if country, ok := erpNextCompany["country"].(string); ok {
+			response["country"] = country
+		}
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"company":      response,
+		"user_gtip_id": userGTIPID,
+		"message":      "Company information retrieved successfully for authenticated user",
+	})
+}
+
+// GetUserCompaniesERPNext gets all companies for authenticated user with ERPNext data
+func (h *CompanyHandler) GetUserCompaniesERPNext(c *gin.Context) {
+	gtipID, exists := c.Get(models.GtipUserIDKey)
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
+		return
+	}
+
+	userGTIPID := gtipID.(string)
+
+	// Get companies from database using TransactionService
+	companies, err := h.TransactionService.GetUserCompanies(userGTIPID)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to fetch user companies: " + err.Error()})
+		return
+	}
+
+	if len(companies) == 0 {
+		c.JSON(http.StatusOK, gin.H{
+			"companies": []interface{}{},
+			"count":     0,
+			"message":   "No companies found for user",
+		})
+		return
+	}
+
+	// Format companies for response
+	var responseCompanies []gin.H
+	for _, company := range companies {
+		companyData := gin.H{
+			"company_id":           company.ID,
+			"name":                 company.Name,
+			"company_name":         company.Name,
+			"abbr":                 "", // Will be filled from ERPNext if available
+			"erp_next_id":          company.ERPNextID,
+			"erp_next_synced":      company.ERPNextSynced,
+			"business_type":        company.BusinessType,
+			"maintain_stock":       company.MaintainStock,
+			"enable_manufacturing": company.EnableManufacturing,
+			"gtip_id":              company.GTIPID,
+			"user_id":              company.UserID,
+			"created_at":           company.CreatedAt,
+			"updated_at":           company.UpdatedAt,
+		}
+		responseCompanies = append(responseCompanies, companyData)
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"companies":    responseCompanies,
+		"count":        len(responseCompanies),
+		"user_gtip_id": userGTIPID,
+		"message":      "User companies retrieved successfully",
 	})
 }
