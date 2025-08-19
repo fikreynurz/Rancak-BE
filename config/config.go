@@ -20,6 +20,10 @@ type Config struct {
 	APIURLTransaction string
 	APIURLOpenFile    string
 
+	// Firebase
+	FirebaseServiceAccountPath string
+	FirebaseProjectID          string
+
 	// App
 	AppName      string
 	AppVersion   string
@@ -48,6 +52,10 @@ func LoadConfig() *Config {
 		APIURLAuth:        getEnv("API_URL_AUTH", "http://192.168.102.10:3101/api/auth"),
 		APIURLTransaction: getEnv("API_URL_TRANSACTION", "http://192.168.102.10:3105/api/transactions"),
 		APIURLOpenFile:    getEnv("API_URL_OPEN_FILE", "https://g6rak.xyz.co.id/api/files/open"),
+
+		// Firebase
+		FirebaseServiceAccountPath: getEnv("FIREBASE_SERVICE_ACCOUNT_PATH", ""),
+		FirebaseProjectID:          getEnv("FIREBASE_PROJECT_ID", ""),
 
 		// App
 		AppName:      getEnv("APP_NAME", "Financial Record Manager"),

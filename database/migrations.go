@@ -85,6 +85,11 @@ func RunAllMigrations(db *gorm.DB) error {
 		return err
 	}
 
+	// Add FCM tokens table for push notifications
+	if err := MigrateFCMTokens(db); err != nil {
+		return err
+	}
+
 	return nil
 }
 

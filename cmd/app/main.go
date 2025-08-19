@@ -32,7 +32,14 @@ func main() {
 	erpNextProxyService := services.NewERPNextProxyService()
 	erpNextProxyHandler := handlers.NewERPNextProxyHandler(erpNextProxyService)
 	userInfoService := services.NewUserInfoService(db)
-	notificationService := services.NewNotificationService(db, userInfoService)
+
+	// Initialize FCM service
+	fcmService, err := services.NewFCMService(db, cfg.FirebaseServiceAccountPath, cfg.FirebaseProjectID)
+	if err != nil {
+		log.Printf("Warning: Failed to initialize FCM service: %v", err)
+	}
+
+	notificationService := services.NewNotificationService(db, userInfoService, fcmService)
 	transactionService := services.NewTransactionService(db, erpNextService, userInfoService, notificationService)
 	quotaService := services.NewQuotaService(db)
 	userService := services.NewUserService(db)
@@ -49,8 +56,11 @@ func main() {
 	authExchangeService := services.NewAuthExchangeService()
 	authExchangeHandler := handlers.NewAuthExchangeHandler(authExchangeService)
 	// authHandler := handlers.NewAuthHandler(services.NewAuthService())
-	authCtrl := middleware.NewAuthMiddleware(db) // Initialize handlers
+	authCtrl := middleware.NewAuthMiddleware(db)
+
+	// Initialize handlers
 	companyService := services.NewCompanyService(db, erpNextService)
+	fcmHandler := handlers.NewFCMHandler(fcmService)
 	notificationHandler := handlers.NewNotificationHandler(notificationService)
 	transactionHandler := handlers.NewTransactionHandler(transactionService, quotaService, companyService)
 	userHandler := handlers.NewUserHandler(userService, companyService)
@@ -234,6 +244,14 @@ func main() {
 			notificationRoutes.PUT("/:id/mark-read", middleware.APIAccessLogger("PUT /api/notifications/:id/mark-read"), notificationHandler.MarkAsRead)
 			notificationRoutes.PUT("/mark-all-read", middleware.APIAccessLogger("PUT /api/notifications/mark-all-read"), notificationHandler.MarkAllAsRead)
 			notificationRoutes.GET("/unread-count", middleware.APIAccessLogger("GET /api/notifications/unread-count"), notificationHandler.GetUnreadCount)
+		}
+
+		// FCM routes for push notifications
+		fcmRoutes := protected.Group("/fcm")
+		{
+			fcmRoutes.POST("/register", middleware.APIAccessLogger("POST /api/fcm/register"), fcmHandler.RegisterToken)
+			fcmRoutes.POST("/unregister", middleware.APIAccessLogger("POST /api/fcm/unregister"), fcmHandler.UnregisterToken)
+			fcmRoutes.POST("/test", middleware.APIAccessLogger("POST /api/fcm/test"), fcmHandler.TestPushNotification)
 		}
 	}
 	// Debug routes for development

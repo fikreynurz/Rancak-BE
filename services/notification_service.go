@@ -12,12 +12,14 @@ import (
 type NotificationService struct {
 	db              *gorm.DB
 	userInfoService *UserInfoService
+	fcmService      *FCMService
 }
 
-func NewNotificationService(db *gorm.DB, userInfoService *UserInfoService) *NotificationService {
+func NewNotificationService(db *gorm.DB, userInfoService *UserInfoService, fcmService *FCMService) *NotificationService {
 	return &NotificationService{
 		db:              db,
 		userInfoService: userInfoService,
+		fcmService:      fcmService,
 	}
 }
 
@@ -49,6 +51,15 @@ func (s *NotificationService) CreateTransactionNotification(tx *models.Transacti
 	}
 
 	log.Printf("✅ Notification created for user %s: %s", tx.GTIPID, title)
+
+	// Send push notification if FCM service is available
+	if s.fcmService != nil {
+		if err := s.fcmService.SendNotificationToUser(tx.GTIPID, notification); err != nil {
+			log.Printf("Failed to send push notification: %v", err)
+			// Don't fail the whole operation just because push notification failed
+		}
+	}
+
 	return nil
 }
 
