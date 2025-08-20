@@ -186,6 +186,7 @@ func (s *TransactionService) GetAllTransactions(status string, page, pageSize in
 	// Get paginated transactions
 	err := query.
 		Preload("DocumentFiles").
+		Preload("Company").
 		Order("created_at desc").
 		Offset(offset).
 		Limit(pageSize).
@@ -791,6 +792,7 @@ func (s *TransactionService) GetTransactionsDTOByUserGTIPID(gtipID string, page,
 	err := query.
 		Preload("DocumentFiles").
 		Preload("Items").
+		Preload("Company").
 		Order("created_at desc").
 		Offset(offset).
 		Limit(pageSize).
@@ -873,6 +875,7 @@ func (s *TransactionService) GetRecorderAssignmentsByGTIPID(
 		Preload("DocumentFiles").
 		Preload("Items").
 		Preload("ClientItems"). // ✅ Tambahan penting
+		Preload("Company").
 		Order("created_at desc").
 		Offset(offset).
 		Limit(pageSize).
@@ -953,6 +956,7 @@ func (s *TransactionService) GetReviewerAssignmentsByGTIPID(reviewerGTIPID strin
 		Preload("DocumentFiles").
 		Preload("Items").
 		Preload("ClientItems"). // ✅ Tambahan penting
+		Preload("Company").
 		Order("created_at desc").
 		Offset(offset).
 		Limit(pageSize).

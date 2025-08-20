@@ -7,6 +7,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 )
 
@@ -104,4 +105,88 @@ func (s *ERPNextProxyService) GetItemByCode(itemCode string) ([]byte, error) {
 	defer resp.Body.Close()
 
 	return io.ReadAll(resp.Body)
+}
+
+// GetItemsByCompany retrieves items filtered by company name
+func (s *ERPNextProxyService) GetItemsByCompany(companyName string, query string) ([]byte, error) {
+	// Build the filter for company name using custom_company field
+	companyFilter := fmt.Sprintf(`[["Item","custom_company","=","%s"]]`, companyName)
+
+	// Create URL values for proper encoding
+	params := url.Values{}
+
+	// If there are existing query parameters, parse them first
+	if query != "" {
+		existingParams, err := url.ParseQuery(query)
+		if err != nil {
+			log.Printf("[ERROR] GetItemsByCompany: Failed to parse existing query: %v", err)
+			return nil, fmt.Errorf("invalid query parameters: %v", err)
+		}
+		// Add existing parameters
+		for key, values := range existingParams {
+			for _, value := range values {
+				params.Add(key, value)
+			}
+		}
+		// Add the company filter
+		params.Set("filters", companyFilter)
+	} else {
+		// Default query with company filter and essential fields
+		params.Set("limit_start", "0")
+		params.Set("limit_page_length", "20")
+		params.Set("fields", `["name","item_name","description","stock_uom","item_group","disabled","custom_company"]`)
+		params.Set("filters", companyFilter)
+	}
+
+	// Encode the parameters
+	encodedQuery := params.Encode()
+
+	log.Printf("[DEBUG] GetItemsByCompany: Using query for company '%s': %s", companyName, encodedQuery)
+
+	data, err := s.ProxyRequest("/resource/Item", encodedQuery)
+	if err != nil {
+		log.Printf("[ERROR] GetItemsByCompany: %v", err)
+		return nil, err
+	}
+
+	return data, nil
+}
+
+// GetCompanies retrieves all companies from ERPNext
+func (s *ERPNextProxyService) GetCompanies(query string) ([]byte, error) {
+	// Create URL values for proper encoding
+	params := url.Values{}
+
+	// If there are existing query parameters, parse them first
+	if query != "" {
+		existingParams, err := url.ParseQuery(query)
+		if err != nil {
+			log.Printf("[ERROR] GetCompanies: Failed to parse existing query: %v", err)
+			return nil, fmt.Errorf("invalid query parameters: %v", err)
+		}
+		// Add existing parameters
+		for key, values := range existingParams {
+			for _, value := range values {
+				params.Add(key, value)
+			}
+		}
+	} else {
+		// Default query with essential fields
+		params.Set("limit_start", "0")
+		params.Set("limit_page_length", "100")
+		params.Set("fields", `["name"]`)
+	}
+
+	// Encode the parameters
+	encodedQuery := params.Encode()
+
+	log.Printf("[DEBUG] GetCompanies: Using query: %s", encodedQuery)
+
+	data, err := s.ProxyRequest("/resource/Company", encodedQuery)
+	if err != nil {
+		log.Printf("[ERROR] GetCompanies: %v", err)
+		return nil, err
+	}
+
+	return data, nil
 }

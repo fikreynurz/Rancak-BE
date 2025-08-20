@@ -106,14 +106,15 @@ func main() {
 		api.GET("/test-gl", middleware.APIAccessLogger("GET /api/test-gl"), reportHandler.TestGeneralLedger)
 		api.GET("/test-constructed-pl", middleware.APIAccessLogger("GET /api/test-constructed-pl"), reportHandler.TestConstructedPL)
 
-		// ERPNext Docs
+		// ERPNext proxy routes
 		api.GET("/erpnext/uom", erpNextProxyHandler.GetUOM)
 		api.GET("/erpnext/items", middleware.APIAccessLogger("GET /api/erpnext/items"), erpNextProxyHandler.GetItems)
 		api.GET("/erpnext/item-groups", erpNextProxyHandler.GetItemGroups)
+		api.GET("/erpnext/companies", middleware.APIAccessLogger("GET /api/erpnext/companies"), erpNextProxyHandler.GetCompanies)
 		api.POST("/erpnext/items", erpNextProxyHandler.CreateItem)
+		api.GET("/erpnext/items/company/:company_name", middleware.APIAccessLogger("GET /api/erpnext/items/company/:company_name"), erpNextProxyHandler.GetItemsByCompany)
 		api.GET("/erpnext/items/:item_code", erpNextProxyHandler.GetItemByCode)
 		api.POST("/erpnext/update-expense-account", handlers.NewExpenseAccountHandler(erpNextService).UpdateDocumentExpenseAccount)
-
 		// Auth routes
 		auth := api.Group("/auth")
 		{

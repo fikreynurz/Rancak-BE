@@ -90,3 +90,45 @@ func (h *ERPNextProxyHandler) GetItemByCode(c *gin.Context) {
 
 	c.Data(http.StatusOK, "application/json", data)
 }
+
+func (h *ERPNextProxyHandler) GetItemsByCompany(c *gin.Context) {
+	companyName := c.Param("company_name")
+	if companyName == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "company_name is required"})
+		return
+	}
+
+	// Forward query string parameters
+	query := c.Request.URL.RawQuery
+	log.Printf("[DEBUG] GetItemsByCompany: Company: %s, Query: %s", companyName, query)
+
+	data, err := h.ProxyService.GetItemsByCompany(companyName, query)
+	if err != nil {
+		log.Printf("[ERROR] GetItemsByCompany: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"error":   "failed to fetch Items by company from ERPNext",
+			"details": err.Error(),
+		})
+		return
+	}
+
+	c.Data(http.StatusOK, "application/json", data)
+}
+
+func (h *ERPNextProxyHandler) GetCompanies(c *gin.Context) {
+	// Forward query string parameters
+	query := c.Request.URL.RawQuery
+	log.Printf("[DEBUG] GetCompanies: Query: %s", query)
+
+	data, err := h.ProxyService.GetCompanies(query)
+	if err != nil {
+		log.Printf("[ERROR] GetCompanies: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"error":   "failed to fetch Companies from ERPNext",
+			"details": err.Error(),
+		})
+		return
+	}
+
+	c.Data(http.StatusOK, "application/json", data)
+}
