@@ -423,6 +423,13 @@ func (s *TransactionService) GetTransactionsByUserGTIPID(gtipID string, page, pa
 
 // AssignTransactionWithGTIPIDs assigns a transaction to a recorder and reviewer using GTIP IDs
 func (s *TransactionService) AssignTransactionWithGTIPIDs(txID uint, recorderGTIPID, reviewerGTIPID string) error {
+	// Get transaction with old status for notification
+	var oldTx models.Transaction
+	if err := s.db.First(&oldTx, txID).Error; err != nil {
+		return fmt.Errorf("failed to get transaction: %w", err)
+	}
+	oldStatus := oldTx.Status
+
 	now := time.Now()
 	err := s.db.Model(&models.Transaction{}).
 		Where("id = ?", txID).
@@ -432,10 +439,28 @@ func (s *TransactionService) AssignTransactionWithGTIPIDs(txID uint, recorderGTI
 			"assigned_at":       now,
 			"status":            models.TransactionStatusAssigned,
 		}).Error
-	if err == nil {
-		_ = s.CopyItemsToRevisions(txID)
+	if err != nil {
+		return err
 	}
-	return err
+
+	_ = s.CopyItemsToRevisions(txID)
+
+	// Create notification after successful update (send to the user who created the transaction)
+	log.Printf("🔄 AssignTransaction: Attempting to create notification for transaction %d", txID)
+	var updatedTx models.Transaction
+	if err := s.db.First(&updatedTx, txID).Error; err == nil && s.notificationService != nil {
+		log.Printf("📧 AssignTransaction: Calling CreateTransactionNotification for tx %d (%s → %s)", txID, oldStatus, updatedTx.Status)
+		if err := s.notificationService.CreateTransactionNotification(&updatedTx, oldStatus); err != nil {
+			log.Printf("❌ AssignTransaction: Failed to create notification for transaction %d: %v", txID, err)
+			// Don't fail the whole operation just because notification failed
+		}
+	} else if err != nil {
+		log.Printf("⚠️ AssignTransaction: Failed to get updated transaction %d: %v", txID, err)
+	} else if s.notificationService == nil {
+		log.Printf("⚠️ AssignTransaction: NotificationService is nil for transaction %d", txID)
+	}
+
+	return nil
 }
 
 // SaveTransactionItems saves items for a transaction
@@ -476,6 +501,13 @@ func (s *TransactionService) RecordTransactionWithItemsAndGTIPID(
 	erpNextDocName string,
 	items []models.TransactionItem) error {
 
+	// Get transaction with old status for notification
+	var oldTx models.Transaction
+	if err := s.db.First(&oldTx, txID).Error; err != nil {
+		return fmt.Errorf("failed to get transaction: %w", err)
+	}
+	oldStatus := oldTx.Status
+
 	tx := s.db.Begin()
 	if tx.Error != nil {
 		return tx.Error
@@ -515,7 +547,26 @@ func (s *TransactionService) RecordTransactionWithItemsAndGTIPID(
 		}
 	}
 
-	return tx.Commit().Error
+	if err := tx.Commit().Error; err != nil {
+		return err
+	}
+
+	// Create notification after successful update (send to reviewer)
+	log.Printf("🔄 RecordTransaction: Attempting to create notification for transaction %d", txID)
+	var updatedTx models.Transaction
+	if err := s.db.First(&updatedTx, txID).Error; err == nil && s.notificationService != nil {
+		log.Printf("📧 RecordTransaction: Calling CreateTransactionNotification for tx %d (%s → %s)", txID, oldStatus, updatedTx.Status)
+		if err := s.notificationService.CreateTransactionNotification(&updatedTx, oldStatus); err != nil {
+			log.Printf("❌ RecordTransaction: Failed to create notification for transaction %d: %v", txID, err)
+			// Don't fail the whole operation just because notification failed
+		}
+	} else if err != nil {
+		log.Printf("⚠️ RecordTransaction: Failed to get updated transaction %d: %v", txID, err)
+	} else if s.notificationService == nil {
+		log.Printf("⚠️ RecordTransaction: NotificationService is nil for transaction %d", txID)
+	}
+
+	return nil
 }
 
 // ReviewTransactionWithGTIPID reviews a transaction using reviewer's GTIP ID
@@ -605,12 +656,18 @@ func (s *TransactionService) ReviewTransactionWithGTIPID(txID uint, reviewerGTIP
 	}
 
 	// Create notification after successful update
+	log.Printf("🔄 ReviewTransactionWithGTIPID: Attempting to create notification for transaction %d", txID)
 	var updatedTx models.Transaction
 	if err := s.db.First(&updatedTx, txID).Error; err == nil && s.notificationService != nil {
+		log.Printf("📧 ReviewTransactionWithGTIPID: Calling CreateTransactionNotification for tx %d (%s → %s)", txID, oldStatus, updatedTx.Status)
 		if err := s.notificationService.CreateTransactionNotification(&updatedTx, oldStatus); err != nil {
-			log.Printf("Failed to create notification for transaction %d: %v", txID, err)
+			log.Printf("❌ ReviewTransactionWithGTIPID: Failed to create notification for transaction %d: %v", txID, err)
 			// Don't fail the whole operation just because notification failed
 		}
+	} else if err != nil {
+		log.Printf("⚠️ ReviewTransactionWithGTIPID: Failed to get updated transaction %d: %v", txID, err)
+	} else if s.notificationService == nil {
+		log.Printf("⚠️ ReviewTransactionWithGTIPID: NotificationService is nil for transaction %d", txID)
 	}
 
 	return nil
@@ -1454,13 +1511,23 @@ func (s *TransactionService) ResolveClarification(txID uint) error {
 		return errors.New("transaction not found")
 	}
 
+	oldStatus := transaction.Status
+
 	// Hanya ubah status jika sebelumnya adalah 'clarification_needed'
 	if transaction.Status == models.TransactionStatusClarificationNeeded {
 		if err := s.db.Model(&transaction).Update("status", models.TransactionStatusAssigned).Error; err != nil {
 			return err
 		}
 		log.Printf("INFO: Clarification resolved for transaction %d. Status reverted to 'assigned'.", txID)
-		// TODO: Di sini Anda bisa memicu notifikasi kembali ke recorder
+
+		// Create notification to notify recorder that clarification has been resolved
+		var updatedTx models.Transaction
+		if err := s.db.First(&updatedTx, txID).Error; err == nil && s.notificationService != nil {
+			if err := s.notificationService.CreateTransactionNotification(&updatedTx, oldStatus); err != nil {
+				log.Printf("Failed to create notification for transaction %d: %v", txID, err)
+				// Don't fail the whole operation just because notification failed
+			}
+		}
 	}
 
 	return nil

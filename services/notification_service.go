@@ -25,6 +25,14 @@ func NewNotificationService(db *gorm.DB, userInfoService *UserInfoService, fcmSe
 
 // CreateTransactionNotification membuat notifikasi berdasarkan perubahan status transaksi
 func (s *NotificationService) CreateTransactionNotification(tx *models.Transaction, oldStatus models.TransactionStatus) error {
+	// Skip if no actual status change
+	if tx.Status == oldStatus {
+		log.Printf("ℹ️ No status change for transaction %d (%s), skipping notification", tx.ID, tx.Status)
+		return nil
+	}
+
+	log.Printf("📢 Creating notification for transaction %d: %s → %s", tx.ID, oldStatus, tx.Status)
+
 	title, message, notifType := s.generateNotificationContent(tx, oldStatus)
 
 	metadata := map[string]interface{}{
@@ -35,8 +43,20 @@ func (s *NotificationService) CreateTransactionNotification(tx *models.Transacti
 
 	metadataJSON, _ := json.Marshal(metadata)
 
+	// Always notify the user who created the transaction (customer)
+	// Only users have mobile devices with FCM, not admin/recorder/reviewer
+	targetUserGTIPID := tx.GTIPID
+
+	// Skip if target user is empty
+	if targetUserGTIPID == "" {
+		log.Printf("⚠️ No target user for notification (tx %d, status %s)", tx.ID, tx.Status)
+		return nil
+	}
+
+	log.Printf("🎯 Target user for notification: %s", targetUserGTIPID)
+
 	notification := &models.Notification{
-		UserGTIPID:    tx.GTIPID,
+		UserGTIPID:    targetUserGTIPID,
 		TransactionID: &tx.ID,
 		Title:         title,
 		Message:       message,
@@ -46,18 +66,21 @@ func (s *NotificationService) CreateTransactionNotification(tx *models.Transacti
 	}
 
 	if err := s.db.Create(notification).Error; err != nil {
-		log.Printf("Failed to create notification: %v", err)
+		log.Printf("❌ Failed to create notification: %v", err)
 		return err
 	}
 
-	log.Printf("✅ Notification created for user %s: %s", tx.GTIPID, title)
+	log.Printf("✅ Notification created for user %s: %s", targetUserGTIPID, title)
 
-	// Send push notification if FCM service is available
+	// Send FCM push notification
 	if s.fcmService != nil {
-		if err := s.fcmService.SendNotificationToUser(tx.GTIPID, notification); err != nil {
-			log.Printf("Failed to send push notification: %v", err)
+		log.Printf("🔥 FCM: Sending notification to user %s: %s", targetUserGTIPID, title)
+		if err := s.fcmService.SendNotificationToUser(targetUserGTIPID, notification); err != nil {
+			log.Printf("❌ Failed to send push notification: %v", err)
 			// Don't fail the whole operation just because push notification failed
 		}
+	} else {
+		log.Printf("⚠️ FCM service not available, skipping push notification")
 	}
 
 	return nil
@@ -68,41 +91,56 @@ func (s *NotificationService) generateNotificationContent(tx *models.Transaction
 	switch tx.Status {
 	case models.TransactionStatusPending:
 		return "Transaksi Menunggu Diproses",
-			fmt.Sprintf("Transaksi \"%s\" sedang menunggu diproses.", tx.Description),
+			fmt.Sprintf("Transaksi \"%s\" telah dibuat dan menunggu diproses oleh admin.", tx.Description),
 			models.NotificationTypeWarning
+
+	case models.TransactionStatusAssigned:
+		if oldStatus == models.TransactionStatusClarificationNeeded {
+			return "Klarifikasi Selesai",
+				fmt.Sprintf("Transaksi \"%s\" - klarifikasi telah diselesaikan dan sedang diproses kembali.", tx.Description),
+				models.NotificationTypeInfo
+		}
+		return "Transaksi Sedang Diproses",
+			fmt.Sprintf("Transaksi \"%s\" telah ditugaskan ke tim dan sedang dalam proses pencatatan.", tx.Description),
+			models.NotificationTypeInfo
+
+	case models.TransactionStatusRecorded:
+		return "Transaksi Telah Dicatat",
+			fmt.Sprintf("Transaksi \"%s\" telah dicatat dan sedang menunggu review dari reviewer.", tx.Description),
+			models.NotificationTypeInfo
 
 	case models.TransactionStatusApproved:
 		return "Transaksi Disetujui",
-			fmt.Sprintf("Transaksi \"%s\" telah disetujui!", tx.Description),
+			fmt.Sprintf("Selamat! Transaksi \"%s\" telah disetujui dan akan segera diproses ke ERPNext.", tx.Description),
 			models.NotificationTypeSuccess
-
-	case models.TransactionStatusRecorded:
-		return "Transaksi Dicatat",
-			fmt.Sprintf("Transaksi \"%s\" telah berhasil dicatat.", tx.Description),
-			models.NotificationTypeInfo
-
-	case models.TransactionStatusRejected:
-		return "Transaksi Ditolak",
-			fmt.Sprintf("Transaksi \"%s\" ditolak. Silakan cek ulang data!", tx.Description),
-			models.NotificationTypeError
-
-	case models.TransactionStatusRevision:
-		clarificationText := ""
-		if tx.ClarificationNotes != "" {
-			clarificationText = fmt.Sprintf(": %s", tx.ClarificationNotes)
-		}
-		return "Transaksi Butuh Klarifikasi",
-			fmt.Sprintf("Transaksi \"%s\" memerlukan klarifikasi%s", tx.Description, clarificationText),
-			models.NotificationTypeWarning
 
 	case models.TransactionStatusSubmitted:
 		return "Transaksi Selesai",
-			fmt.Sprintf("Transaksi \"%s\" selesai diproses.", tx.Description),
+			fmt.Sprintf("Transaksi \"%s\" telah selesai diproses dan berhasil dikirim ke sistem ERPNext.", tx.Description),
 			models.NotificationTypeSuccess
 
+	case models.TransactionStatusRejected:
+		return "Transaksi Ditolak",
+			fmt.Sprintf("Maaf, transaksi \"%s\" ditolak. Silakan periksa kembali data dan dokumen Anda.", tx.Description),
+			models.NotificationTypeError
+
+	case models.TransactionStatusRevision:
+		return "Transaksi Butuh Perbaikan",
+			fmt.Sprintf("Transaksi \"%s\" memerlukan perbaikan. Tim perlu melakukan pemeriksaan ulang pada transaksi.", tx.Description),
+			models.NotificationTypeWarning
+
+	case models.TransactionStatusClarificationNeeded:
+		clarificationText := ""
+		if tx.ClarificationNotes != "" {
+			clarificationText = fmt.Sprintf("\n\nCatatan: %s", tx.ClarificationNotes)
+		}
+		return "Butuh Klarifikasi Data",
+			fmt.Sprintf("Transaksi \"%s\" memerlukan klarifikasi tambahan dari Anda. Mohon lengkapi data atau dokumen yang diperlukan.%s", tx.Description, clarificationText),
+			models.NotificationTypeWarning
+
 	default:
-		return fmt.Sprintf("Status Transaksi: %s", tx.Status),
-			fmt.Sprintf("Transaksi \"%s\" status terbaru: %s", tx.Description, tx.Status),
+		return fmt.Sprintf("Update Transaksi: %s", tx.Status),
+			fmt.Sprintf("Status terbaru transaksi \"%s\": %s", tx.Description, tx.Status),
 			models.NotificationTypeInfo
 	}
 }
