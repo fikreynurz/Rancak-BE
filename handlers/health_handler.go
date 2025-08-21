@@ -3,6 +3,7 @@ package handlers
 import (
 	"bytes"
 	"encoding/json"
+	"finance-manager/middleware"
 	"finance-manager/services"
 	"fmt"
 	"io/ioutil"
@@ -26,13 +27,32 @@ func NewHealthHandler(erpNextService *services.ERPNextService) *HealthHandler {
 
 // TestConnection is a simple endpoint to check if the API is up and running
 func (h *HealthHandler) TestConnection(c *gin.Context) {
+	// Ambil metadata client dari middleware GTIP-Client-Id
+	var clientMeta middleware.ClientMeta
+	if meta, exists := c.Get("clientMeta"); exists {
+		clientMeta = meta.(middleware.ClientMeta)
+	}
+
+	responseData := gin.H{
+		"service": "Finance Manager API",
+		"version": "1.0.0",
+	}
+
+	// Tambahkan informasi GTIP-Client-Id jika ada
+	if clientMeta.Raw != "" {
+		responseData["gtip_client"] = gin.H{
+			"raw":              clientMeta.Raw,
+			"app_name":         clientMeta.AppName,
+			"platform":         clientMeta.Platform,
+			"platform_version": clientMeta.PlatformVersion,
+			"app_version":      clientMeta.AppVersion,
+		}
+	}
+
 	c.JSON(http.StatusOK, gin.H{
 		"status":  "success",
 		"message": "API connection is working",
-		"data": gin.H{
-			"service": "Finance Manager API",
-			"version": "1.0.0",
-		},
+		"data":    responseData,
 	})
 }
 

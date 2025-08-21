@@ -76,8 +76,9 @@ func main() {
 	router := gin.Default()
 	// Setup CORS and other middleware
 	router.Use(gin.Recovery())
-	router.Use(middleware.CORSMiddleware()) // Add CORS support
-	router.Use(middleware.RequestLogger())  // Tambahkan global request logger
+	router.Use(middleware.CORSMiddleware())       // Add CORS support
+	router.Use(middleware.GTIPClientMiddleware()) // Add GTIP-Client-Id middleware
+	router.Use(middleware.RequestLogger())        // Tambahkan global request logger
 
 	// Health check endpoint (public)
 	router.GET("/health", middleware.APIAccessLogger("GET /health"), healthHandler.TestConnection)
