@@ -1162,6 +1162,20 @@ func (s *TransactionService) submitToERPNext(tx *models.Transaction) (string, st
 		}
 	}
 
+	// Setelah Purchase Invoice berhasil disubmit, periksa apakah ada item aset yang perlu dibuat.
+	if docType == "Purchase Invoice" {
+		log.Printf("Checking for asset items in transaction %d", tx.ID)
+		for _, item := range tx.Items {
+			if item.IsAsset {
+				log.Printf("Found asset item: %s. Creating asset in ERPNext.", item.Name)
+				err := s.createERPNextAssetFromItem(&item, docName, companyName, tx.DocumentDate)
+				if err != nil {
+					log.Printf("⚠️ WARNING: Failed to create Asset doc for item %s: %v", item.Name, err)
+				}
+			}
+		}
+	}
+
 	log.Printf("✅ Successfully submitted transaction %d to ERPNext as %s: %s", tx.ID, docType, docName)
 	return docType, docName, nil
 }
@@ -1232,6 +1246,11 @@ func (s *TransactionService) prepareERPNextItems(srcItems []models.TransactionIt
 	for _, item := range items {
 		if _, ok := item["warehouse"]; !ok {
 			item["warehouse"] = defaultWarehouse
+		}
+		// Jika item adalah aset, pastikan item di ERPNext juga ditandai sebagai aset.
+		// Asumsikan ada field `IsAsset` di `srcItems`
+		if isAsset, ok := item["IsAsset"].(bool); ok && isAsset {
+			item["is_fixed_asset"] = 1
 		}
 		// Set account fields dinamis sesuai abbr
 		item["income_account"] = fmt.Sprintf("Sales - %s", abbr)
@@ -1578,4 +1597,48 @@ func (s *TransactionService) validateTransactionTypeForCompany(txType models.Tra
 	}
 
 	return fmt.Errorf("invalid company configuration")
+}
+
+// createERPNextAssetFromItem membuat dokumen Asset di ERPNext dari item transaksi
+// yang telah dibeli melalui Purchase Invoice.
+func (s *TransactionService) createERPNextAssetFromItem(item *models.TransactionItem, purchaseInvoice, company string, purchaseDate time.Time) error {
+	log.Printf("Creating Asset document for Item Code: %s", item.ItemCode)
+
+	// 1. Siapkan data untuk dokumen Asset
+	assetData := map[string]interface{}{
+		"doctype":               "Asset",
+		"asset_name":            item.AssetName, // Nama aset spesifik, e.g., "Laptop Dell Kantor"
+		"item_code":             item.ItemCode,
+		"company":               company,
+		"purchase_invoice":      purchaseInvoice,
+		"purchase_date":         purchaseDate.Format("2006-01-02"),
+		"gross_purchase_amount": item.Total,
+		"asset_category":        item.AssetCategory, // e.g., "Electronic Equipments"
+		// Informasi Depresiasi
+		"calculate_depreciation":        1,
+		"depreciation_method":           "Straight Line",       // atau ambil dari item.DepreciationMethod
+		"total_number_of_depreciations": item.UsefulLifeMonths, // e.g., 36 (untuk 3 tahun)
+		"frequency_of_depreciation":     1,                     // Depresiasi per bulan
+		"depreciation_start_date":       purchaseDate.Format("2006-01-02"),
+	}
+
+	// 2. Buat dokumen Asset di ERPNext
+	assetName, err := s.erpNextService.CreateDocument("Asset", assetData)
+	if err != nil {
+		log.Printf("❌ Failed to create Asset doc for item %s. Data: %+v, Error: %v", item.ItemCode, assetData, err)
+		return fmt.Errorf("failed to create asset document in ERPNext: %w", err)
+	}
+	log.Printf("✅ Successfully created Asset document: %s", assetName)
+
+	// 3. Submit dokumen Asset untuk memulai depresiasi
+	err = s.erpNextService.SubmitDocument("Asset", assetName)
+	if err != nil {
+		log.Printf("❌ Failed to submit Asset doc %s. Error: %v", assetName, err)
+		// Walaupun gagal submit, asetnya sudah terbuat. Bisa disubmit manual.
+		// Mengembalikan error agar bisa ditangani lebih lanjut jika perlu.
+		return fmt.Errorf("failed to submit asset document %s: %w", assetName, err)
+	}
+
+	log.Printf("✅ Successfully submitted Asset document: %s", assetName)
+	return nil
 }
