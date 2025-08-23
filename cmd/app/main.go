@@ -41,7 +41,11 @@ func main() {
 	}
 
 	// Initialize GTIP Payment client
-	gtipClient := gtip.NewClient(cfg.GtipBaseURL, cfg.GtipSecurityKey)
+	// Use generated security key like other services
+	gtipSecurityKey := middleware.GetServiceSecret("finance-manager")
+	log.Printf("GTIP Configuration - BaseURL: %s, SecurityKey: %s, TenantPK: %d",
+		cfg.GtipBaseURL, gtipSecurityKey, cfg.GtipTenantPK)
+	gtipClient := gtip.NewClient(cfg.GtipBaseURL, gtipSecurityKey)
 	paymentService := services.NewPaymentService(db, gtipClient, cfg.GtipTenantPK)
 
 	notificationService := services.NewNotificationService(db, userInfoService, fcmService)

@@ -42,6 +42,14 @@ func (s *PaymentService) CreatePaymentTransaction(ctx context.Context, userPk in
 			return nil, fmt.Errorf("invoice %d must have at least one item", i+1)
 		}
 
+		// Validate userPk and tenantPk match in invoice
+		if invoice.UserPk != 0 && invoice.UserPk != userPk {
+			return nil, fmt.Errorf("invoice %d userPk mismatch: expected %d, got %d", i+1, userPk, invoice.UserPk)
+		}
+		if invoice.TenantPk != 0 && invoice.TenantPk != req.TenantPk {
+			return nil, fmt.Errorf("invoice %d tenantPk mismatch: expected %d, got %d", i+1, req.TenantPk, invoice.TenantPk)
+		}
+
 		// Convert items
 		var gtipItems []gtip.InvoiceItemDto
 		var itemsTotal float64
@@ -95,11 +103,17 @@ func (s *PaymentService) CreatePaymentTransaction(ctx context.Context, userPk in
 		totalAmount += invoice.Amount
 	}
 
+	// Set default duration if not provided (12 hours = 43200 seconds)
+	duration := req.Duration
+	if duration == 0 {
+		duration = 43200
+	}
+
 	// Create GTIP transaction request
 	gtipReq := gtip.CreateTransactionDto{
 		UserPk:   userPk,
 		TenantPk: req.TenantPk,
-		Duration: 43200, // 12 hours
+		Duration: duration,
 		Invoices: gtipInvoices,
 	}
 
@@ -109,8 +123,8 @@ func (s *PaymentService) CreatePaymentTransaction(ctx context.Context, userPk in
 		return nil, fmt.Errorf("failed to create GTIP transaction: %v", err)
 	}
 
-	// Calculate expiry time
-	expiresAt := time.Now().Add(12 * time.Hour)
+	// Calculate expiry time based on duration
+	expiresAt := time.Now().Add(time.Duration(duration) * time.Second)
 
 	// Save to database
 	paymentTx := models.PaymentTransaction{

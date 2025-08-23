@@ -34,50 +34,50 @@ func NewPaymentHandler(paymentService *services.PaymentService) *PaymentHandler 
 // @Failure 500 {object} models.ResponseBody
 // @Router /api/payments/transactions [post]
 func (h *PaymentHandler) CreatePaymentTransaction(c *gin.Context) {
-	// Get user from context (from JWT middleware)
-	userPkInterface, exists := c.Get(models.GtipUserPkKey)
-	if !exists {
-		c.JSON(http.StatusUnauthorized, models.NewErrorResponse(
-			http.StatusUnauthorized,
-			"User not authenticated",
-			"Missing user information",
-		))
-		return
-	}
-
-	userPk, ok := userPkInterface.(int64)
-	if !ok {
-		c.JSON(http.StatusUnauthorized, models.NewErrorResponse(
-			http.StatusUnauthorized,
-			"Invalid user information",
-			"User PK is not valid",
-		))
+	// Get user from context (from JWT middleware) - consistent with other handlers
+	userPk := c.GetUint(models.GtipUserPkKey)
+	if userPk == 0 {
+		c.JSON(http.StatusUnauthorized, gin.H{
+			"isSuccess": false,
+			"message":   "User not authenticated",
+			"errorCode": "0001",
+		})
 		return
 	}
 
 	// Parse request body
 	var req models.CreatePaymentTransactionRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
-			http.StatusBadRequest,
-			"Invalid request",
-			err.Error(),
-		))
+		c.JSON(http.StatusBadRequest, gin.H{
+			"isSuccess": false,
+			"message":   "Invalid request body: " + err.Error(),
+			"errorCode": "0003",
+		})
 		return
 	}
 
-	// Create payment transaction
-	resp, err := h.paymentService.CreatePaymentTransaction(c.Request.Context(), userPk, req)
+	// Add default duration if not provided (12 hours = 43200 seconds)
+	if req.Duration == 0 {
+		req.Duration = 43200
+	}
+
+	// Create payment transaction (convert uint to int64)
+	resp, err := h.paymentService.CreatePaymentTransaction(c.Request.Context(), int64(userPk), req)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
-			http.StatusInternalServerError,
-			"Failed to create payment transaction",
-			err.Error(),
-		))
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"isSuccess": false,
+			"message":   "Failed to create payment transaction: " + err.Error(),
+			"errorCode": "0004",
+		})
 		return
 	}
 
-	c.JSON(http.StatusOK, models.NewSuccessResponse(resp, "Payment transaction created successfully"))
+	// Return GTIP-PAYMENT format response
+	c.JSON(http.StatusOK, gin.H{
+		"isSuccess": true,
+		"message":   "OK",
+		"data":      resp,
+	})
 }
 
 // GetPaymentTransaction retrieves a payment transaction by ID

@@ -3,12 +3,15 @@ package models
 // CreatePaymentTransactionRequest represents the request to create a payment transaction
 type CreatePaymentTransactionRequest struct {
 	TenantPk int64                         `json:"tenantPk" binding:"required"`
+	Duration int64                         `json:"duration,omitempty"` // Duration in seconds, defaults to 43200 (12 hours)
 	Invoices []CreatePaymentInvoiceRequest `json:"invoices" binding:"required,min=1"`
 }
 
 // CreatePaymentInvoiceRequest represents an invoice in the payment request
 type CreatePaymentInvoiceRequest struct {
 	OrderId    string                      `json:"orderId" binding:"required"`
+	UserPk     int64                       `json:"userPk" binding:"required"`
+	TenantPk   int64                       `json:"tenantPk" binding:"required"`
 	Items      []PaymentTransactionItemDto `json:"items" binding:"required,min=1"`
 	Fees       []PaymentTransactionFeeDto  `json:"fees,omitempty"`
 	Deductions []PaymentTransactionFeeDto  `json:"deductions,omitempty"`
