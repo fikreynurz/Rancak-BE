@@ -1,0 +1,68 @@
+package models
+
+// CreatePaymentTransactionRequest represents the request to create a payment transaction
+type CreatePaymentTransactionRequest struct {
+	TenantPk int64                         `json:"tenantPk" binding:"required"`
+	Invoices []CreatePaymentInvoiceRequest `json:"invoices" binding:"required,min=1"`
+}
+
+// CreatePaymentInvoiceRequest represents an invoice in the payment request
+type CreatePaymentInvoiceRequest struct {
+	OrderId    string                      `json:"orderId" binding:"required"`
+	Items      []PaymentTransactionItemDto `json:"items" binding:"required,min=1"`
+	Fees       []PaymentTransactionFeeDto  `json:"fees,omitempty"`
+	Deductions []PaymentTransactionFeeDto  `json:"deductions,omitempty"`
+	Amount     float64                     `json:"amount" binding:"required,gt=0"`
+}
+
+// PaymentTransactionItemDto represents an item DTO
+type PaymentTransactionItemDto struct {
+	Name     string  `json:"name" binding:"required"`
+	Quantity int     `json:"quantity" binding:"required,gt=0"`
+	Price    float64 `json:"price" binding:"required,gt=0"`
+}
+
+// PaymentTransactionFeeDto represents a fee or deduction DTO
+type PaymentTransactionFeeDto struct {
+	Name  string  `json:"name" binding:"required"`
+	Value float64 `json:"value" binding:"required,gt=0"`
+}
+
+// CreatePaymentTransactionResponse represents the response after creating a payment transaction
+type CreatePaymentTransactionResponse struct {
+	TransactionId string  `json:"transactionId"`
+	PaymentUrl    string  `json:"paymentUrl"`            // template with {skey}
+	RedirectUrl   string  `json:"redirectUrl,omitempty"` // optional: ready-to-use URL
+	ExpiresAt     string  `json:"expiresAt"`
+	Amount        float64 `json:"amount"`
+	Status        string  `json:"status"`
+}
+
+// GetPaymentTransactionResponse represents payment transaction details
+type GetPaymentTransactionResponse struct {
+	TransactionId string                     `json:"transactionId"`
+	OrderId       string                     `json:"orderId"`
+	Amount        float64                    `json:"amount"`
+	Status        string                     `json:"status"`
+	PaymentUrl    string                     `json:"paymentUrl,omitempty"`
+	ExpiresAt     string                     `json:"expiresAt"`
+	CreatedAt     string                     `json:"createdAt"`
+	PaidAt        *string                    `json:"paidAt,omitempty"`
+	Items         []PaymentTransactionItem   `json:"items"`
+	Fees          []PaymentTransactionFeeDto `json:"fees"`
+	Deductions    []PaymentTransactionFeeDto `json:"deductions"`
+}
+
+// PaymentTransactionListResponse represents paginated payment transactions
+type PaymentTransactionListResponse struct {
+	Transactions []GetPaymentTransactionResponse `json:"transactions"`
+	Pagination   Pagination                      `json:"pagination"`
+}
+
+// UpdatePaymentStatusRequest represents request to update payment status (for webhook/callback)
+type UpdatePaymentStatusRequest struct {
+	TransactionId string `json:"transactionId" binding:"required"`
+	Status        string `json:"status" binding:"required"`
+	PaidAt        string `json:"paidAt,omitempty"`
+	ErrorMessage  string `json:"errorMessage,omitempty"`
+}

@@ -1,0 +1,371 @@
+package services
+
+import (
+	"context"
+	"finance-manager/models"
+	"finance-manager/services/gtip"
+	"fmt"
+	"time"
+
+	"gorm.io/gorm"
+)
+
+// PaymentService handles payment operations
+type PaymentService struct {
+	db         *gorm.DB
+	gtipClient *gtip.Client
+	tenantPK   int64
+}
+
+// NewPaymentService creates a new payment service
+func NewPaymentService(db *gorm.DB, gtipClient *gtip.Client, tenantPK int64) *PaymentService {
+	return &PaymentService{
+		db:         db,
+		gtipClient: gtipClient,
+		tenantPK:   tenantPK,
+	}
+}
+
+// CreatePaymentTransaction creates a new payment transaction
+func (s *PaymentService) CreatePaymentTransaction(ctx context.Context, userPk int64, req models.CreatePaymentTransactionRequest) (*models.CreatePaymentTransactionResponse, error) {
+	// Validate request
+	if len(req.Invoices) == 0 {
+		return nil, fmt.Errorf("at least one invoice is required")
+	}
+
+	// Calculate total amount and validate
+	var totalAmount float64
+	var gtipInvoices []gtip.CreateInvoiceDto
+
+	for i, invoice := range req.Invoices {
+		if len(invoice.Items) == 0 {
+			return nil, fmt.Errorf("invoice %d must have at least one item", i+1)
+		}
+
+		// Convert items
+		var gtipItems []gtip.InvoiceItemDto
+		var itemsTotal float64
+		for _, item := range invoice.Items {
+			gtipItems = append(gtipItems, gtip.InvoiceItemDto{
+				Name:     item.Name,
+				Quantity: item.Quantity,
+				Price:    item.Price,
+			})
+			itemsTotal += item.Price
+		}
+
+		// Convert fees
+		var gtipFees []gtip.OrderFeeDto
+		var feesTotal float64
+		for _, fee := range invoice.Fees {
+			gtipFees = append(gtipFees, gtip.OrderFeeDto{
+				Name:  fee.Name,
+				Value: fee.Value,
+			})
+			feesTotal += fee.Value
+		}
+
+		// Convert deductions
+		var gtipDeductions []gtip.OrderFeeDto
+		var deductionsTotal float64
+		for _, deduction := range invoice.Deductions {
+			gtipDeductions = append(gtipDeductions, gtip.OrderFeeDto{
+				Name:  deduction.Name,
+				Value: deduction.Value,
+			})
+			deductionsTotal += deduction.Value
+		}
+
+		// Validate amount calculation
+		calculatedAmount := itemsTotal + feesTotal - deductionsTotal
+		if calculatedAmount != invoice.Amount {
+			return nil, fmt.Errorf("invoice %d amount mismatch: expected %.2f, got %.2f", i+1, calculatedAmount, invoice.Amount)
+		}
+
+		gtipInvoices = append(gtipInvoices, gtip.CreateInvoiceDto{
+			OrderId:    invoice.OrderId,
+			UserPk:     userPk,
+			TenantPk:   req.TenantPk,
+			Items:      gtipItems,
+			Fees:       gtipFees,
+			Deductions: gtipDeductions,
+			Amount:     invoice.Amount,
+		})
+
+		totalAmount += invoice.Amount
+	}
+
+	// Create GTIP transaction request
+	gtipReq := gtip.CreateTransactionDto{
+		UserPk:   userPk,
+		TenantPk: req.TenantPk,
+		Duration: 43200, // 12 hours
+		Invoices: gtipInvoices,
+	}
+
+	// Call GTIP API
+	gtipResp, err := s.gtipClient.CreateTransaction(ctx, gtipReq)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create GTIP transaction: %v", err)
+	}
+
+	// Calculate expiry time
+	expiresAt := time.Now().Add(12 * time.Hour)
+
+	// Save to database
+	paymentTx := models.PaymentTransaction{
+		TransactionId: gtipResp.TransactionId,
+		OrderId:       req.Invoices[0].OrderId, // Use first invoice order ID as main reference
+		UserPk:        userPk,
+		TenantPk:      req.TenantPk,
+		Amount:        totalAmount,
+		Status:        models.PaymentStatusPending,
+		PaymentUrl:    gtipResp.PaymentUrl,
+		ExpiresAt:     expiresAt,
+	}
+
+	if err := s.db.Create(&paymentTx).Error; err != nil {
+		return nil, fmt.Errorf("failed to save payment transaction: %v", err)
+	}
+
+	// Save items, fees, and deductions
+	for _, invoice := range req.Invoices {
+		// Save items
+		for _, item := range invoice.Items {
+			paymentItem := models.PaymentTransactionItem{
+				PaymentTransactionID: paymentTx.ID,
+				Name:                 item.Name,
+				Quantity:             item.Quantity,
+				Price:                item.Price,
+			}
+			if err := s.db.Create(&paymentItem).Error; err != nil {
+				return nil, fmt.Errorf("failed to save payment item: %v", err)
+			}
+		}
+
+		// Save fees
+		for _, fee := range invoice.Fees {
+			paymentFee := models.PaymentTransactionFee{
+				PaymentTransactionID: paymentTx.ID,
+				Name:                 fee.Name,
+				Value:                fee.Value,
+				Type:                 "fee",
+			}
+			if err := s.db.Create(&paymentFee).Error; err != nil {
+				return nil, fmt.Errorf("failed to save payment fee: %v", err)
+			}
+		}
+
+		// Save deductions
+		for _, deduction := range invoice.Deductions {
+			paymentDeduction := models.PaymentTransactionFee{
+				PaymentTransactionID: paymentTx.ID,
+				Name:                 deduction.Name,
+				Value:                deduction.Value,
+				Type:                 "deduction",
+			}
+			if err := s.db.Create(&paymentDeduction).Error; err != nil {
+				return nil, fmt.Errorf("failed to save payment deduction: %v", err)
+			}
+		}
+	}
+
+	return &models.CreatePaymentTransactionResponse{
+		TransactionId: gtipResp.TransactionId,
+		PaymentUrl:    gtipResp.PaymentUrl,
+		ExpiresAt:     expiresAt.Format(time.RFC3339),
+		Amount:        totalAmount,
+		Status:        string(models.PaymentStatusPending),
+	}, nil
+}
+
+// GetPaymentTransaction retrieves a payment transaction by ID
+func (s *PaymentService) GetPaymentTransaction(ctx context.Context, userPk int64, transactionId string) (*models.GetPaymentTransactionResponse, error) {
+	var paymentTx models.PaymentTransaction
+
+	query := s.db.Where("transaction_id = ?", transactionId)
+	// If userPk is provided, filter by user
+	if userPk > 0 {
+		query = query.Where("user_pk = ?", userPk)
+	}
+
+	if err := query.Preload("Items").Preload("Fees").Preload("Deductions").First(&paymentTx).Error; err != nil {
+		if err == gorm.ErrRecordNotFound {
+			return nil, fmt.Errorf("payment transaction not found")
+		}
+		return nil, fmt.Errorf("failed to get payment transaction: %v", err)
+	}
+
+	// Convert fees and deductions
+	var fees []models.PaymentTransactionFeeDto
+	var deductions []models.PaymentTransactionFeeDto
+
+	for _, fee := range paymentTx.Fees {
+		if fee.Type == "fee" {
+			fees = append(fees, models.PaymentTransactionFeeDto{
+				Name:  fee.Name,
+				Value: fee.Value,
+			})
+		}
+	}
+
+	for _, deduction := range paymentTx.Deductions {
+		if deduction.Type == "deduction" {
+			deductions = append(deductions, models.PaymentTransactionFeeDto{
+				Name:  deduction.Name,
+				Value: deduction.Value,
+			})
+		}
+	}
+
+	resp := &models.GetPaymentTransactionResponse{
+		TransactionId: paymentTx.TransactionId,
+		OrderId:       paymentTx.OrderId,
+		Amount:        paymentTx.Amount,
+		Status:        string(paymentTx.Status),
+		PaymentUrl:    paymentTx.PaymentUrl,
+		ExpiresAt:     paymentTx.ExpiresAt.Format(time.RFC3339),
+		CreatedAt:     paymentTx.CreatedAt.Format(time.RFC3339),
+		Items:         paymentTx.Items,
+		Fees:          fees,
+		Deductions:    deductions,
+	}
+
+	if paymentTx.PaidAt != nil {
+		paidAtStr := paymentTx.PaidAt.Format(time.RFC3339)
+		resp.PaidAt = &paidAtStr
+	}
+
+	return resp, nil
+}
+
+// ListPaymentTransactions retrieves payment transactions with pagination
+func (s *PaymentService) ListPaymentTransactions(ctx context.Context, userPk int64, page, pageSize int, status string) (*models.PaymentTransactionListResponse, error) {
+	query := s.db.Model(&models.PaymentTransaction{}).Where("user_pk = ?", userPk)
+
+	// Filter by status if provided
+	if status != "" {
+		query = query.Where("status = ?", status)
+	}
+
+	// Count total records
+	var total int64
+	if err := query.Count(&total).Error; err != nil {
+		return nil, fmt.Errorf("failed to count payment transactions: %v", err)
+	}
+
+	// Calculate pagination
+	if page <= 0 {
+		page = 1
+	}
+	if pageSize <= 0 {
+		pageSize = 10
+	}
+	offset := (page - 1) * pageSize
+	totalPages := (int(total) + pageSize - 1) / pageSize
+
+	// Get records
+	var paymentTxs []models.PaymentTransaction
+	if err := query.Preload("Items").Preload("Fees").Preload("Deductions").
+		Offset(offset).Limit(pageSize).
+		Order("created_at DESC").Find(&paymentTxs).Error; err != nil {
+		return nil, fmt.Errorf("failed to get payment transactions: %v", err)
+	}
+
+	// Convert to response format
+	var transactions []models.GetPaymentTransactionResponse
+	for _, paymentTx := range paymentTxs {
+		// Convert fees and deductions
+		var fees []models.PaymentTransactionFeeDto
+		var deductions []models.PaymentTransactionFeeDto
+
+		for _, fee := range paymentTx.Fees {
+			if fee.Type == "fee" {
+				fees = append(fees, models.PaymentTransactionFeeDto{
+					Name:  fee.Name,
+					Value: fee.Value,
+				})
+			}
+		}
+
+		for _, deduction := range paymentTx.Deductions {
+			if deduction.Type == "deduction" {
+				deductions = append(deductions, models.PaymentTransactionFeeDto{
+					Name:  deduction.Name,
+					Value: deduction.Value,
+				})
+			}
+		}
+
+		resp := models.GetPaymentTransactionResponse{
+			TransactionId: paymentTx.TransactionId,
+			OrderId:       paymentTx.OrderId,
+			Amount:        paymentTx.Amount,
+			Status:        string(paymentTx.Status),
+			ExpiresAt:     paymentTx.ExpiresAt.Format(time.RFC3339),
+			CreatedAt:     paymentTx.CreatedAt.Format(time.RFC3339),
+			Items:         paymentTx.Items,
+			Fees:          fees,
+			Deductions:    deductions,
+		}
+
+		if paymentTx.PaidAt != nil {
+			paidAtStr := paymentTx.PaidAt.Format(time.RFC3339)
+			resp.PaidAt = &paidAtStr
+		}
+
+		transactions = append(transactions, resp)
+	}
+
+	return &models.PaymentTransactionListResponse{
+		Transactions: transactions,
+		Pagination: models.Pagination{
+			Page:       page,
+			PageSize:   pageSize,
+			TotalRows:  int(total),
+			TotalPages: totalPages,
+		},
+	}, nil
+}
+
+// UpdatePaymentStatus updates the status of a payment transaction (for webhook)
+func (s *PaymentService) UpdatePaymentStatus(ctx context.Context, req models.UpdatePaymentStatusRequest) error {
+	var paymentTx models.PaymentTransaction
+	if err := s.db.Where("transaction_id = ?", req.TransactionId).First(&paymentTx).Error; err != nil {
+		if err == gorm.ErrRecordNotFound {
+			return fmt.Errorf("payment transaction not found")
+		}
+		return fmt.Errorf("failed to get payment transaction: %v", err)
+	}
+
+	// Update status
+	updates := map[string]interface{}{
+		"status": req.Status,
+	}
+
+	// Set timestamps based on status
+	now := time.Now()
+	switch models.PaymentStatus(req.Status) {
+	case models.PaymentStatusPaid:
+		if req.PaidAt != "" {
+			if paidAt, err := time.Parse(time.RFC3339, req.PaidAt); err == nil {
+				updates["paid_at"] = paidAt
+			} else {
+				updates["paid_at"] = now
+			}
+		} else {
+			updates["paid_at"] = now
+		}
+	case models.PaymentStatusFailed:
+		updates["failed_at"] = now
+		if req.ErrorMessage != "" {
+			updates["error_message"] = req.ErrorMessage
+		}
+	}
+
+	if err := s.db.Model(&paymentTx).Updates(updates).Error; err != nil {
+		return fmt.Errorf("failed to update payment status: %v", err)
+	}
+
+	return nil
+}

@@ -1,5 +1,7 @@
 package config
 
+import "strconv"
+
 // Config holds the application configuration
 type Config struct {
 	// Database
@@ -23,6 +25,11 @@ type Config struct {
 	// Firebase
 	FirebaseServiceAccountPath string
 	FirebaseProjectID          string
+
+	// GTIP Payment
+	GtipBaseURL     string
+	GtipSecurityKey string
+	GtipTenantPK    int64
 
 	// App
 	AppName      string
@@ -57,6 +64,11 @@ func LoadConfig() *Config {
 		FirebaseServiceAccountPath: getEnv("FIREBASE_SERVICE_ACCOUNT_PATH", ""),
 		FirebaseProjectID:          getEnv("FIREBASE_PROJECT_ID", ""),
 
+		// GTIP Payment
+		GtipBaseURL:     getEnv("GTIP_BASE_URL", "http://192.168.102.10:3105/api"),
+		GtipSecurityKey: getEnv("GTIP_SECURITY_KEY", ""),
+		GtipTenantPK:    getEnvInt64("GTIP_TENANT_PK", 29),
+
 		// App
 		AppName:      getEnv("APP_NAME", "Financial Record Manager"),
 		AppVersion:   getEnv("APP_VERSION", "1.0.0"),
@@ -64,6 +76,18 @@ func LoadConfig() *Config {
 		ServerPort:   getEnv("PORT", "8080"),
 		AllowOrigins: []string{"*"},
 	}
+}
+
+// getEnvInt64 gets an environment variable as int64 or returns a default value
+func getEnvInt64(key string, defaultValue int64) int64 {
+	value := getEnv(key, "")
+	if value == "" {
+		return defaultValue
+	}
+	if intValue, err := strconv.ParseInt(value, 10, 64); err == nil {
+		return intValue
+	}
+	return defaultValue
 }
 
 // getEnv gets an environment variable or returns a default value

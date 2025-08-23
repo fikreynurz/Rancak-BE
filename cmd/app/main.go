@@ -6,6 +6,7 @@ import (
 	"finance-manager/handlers"
 	"finance-manager/middleware"
 	"finance-manager/services"
+	"finance-manager/services/gtip"
 	"log"
 	"os"
 
@@ -39,6 +40,10 @@ func main() {
 		log.Printf("Warning: Failed to initialize FCM service: %v", err)
 	}
 
+	// Initialize GTIP Payment client
+	gtipClient := gtip.NewClient(cfg.GtipBaseURL, cfg.GtipSecurityKey)
+	paymentService := services.NewPaymentService(db, gtipClient, cfg.GtipTenantPK)
+
 	notificationService := services.NewNotificationService(db, userInfoService, fcmService)
 	transactionService := services.NewTransactionService(db, erpNextService, userInfoService, notificationService)
 	quotaService := services.NewQuotaService(db)
@@ -70,7 +75,8 @@ func main() {
 	healthHandler := handlers.NewHealthHandler(erpNextService) // Health check handler with ERPNext service
 	clientItemHandler := handlers.NewClientItemHandler(services.NewClientItemService(db))
 	companyHandler := handlers.NewCompanyHandler(db, companyService, transactionService)
-	cleanupHandler := handlers.NewCleanupHandler(db) // Cleanup handler for data management
+	cleanupHandler := handlers.NewCleanupHandler(db)             // Cleanup handler for data management
+	paymentHandler := handlers.NewPaymentHandler(paymentService) // Payment handler
 
 	// Initialize router
 	router := gin.Default()
@@ -267,6 +273,18 @@ func main() {
 			fcmRoutes.POST("/unregister", middleware.APIAccessLogger("POST /api/fcm/unregister"), fcmHandler.UnregisterToken)
 			fcmRoutes.POST("/test", middleware.APIAccessLogger("POST /api/fcm/test"), fcmHandler.TestPushNotification)
 		}
+
+		// Payment routes
+		paymentRoutes := protected.Group("/payments")
+		{
+			// Transaction management routes (protected by authentication)
+			paymentRoutes.POST("/transactions", middleware.APIAccessLogger("POST /api/payments/transactions"), paymentHandler.CreatePaymentTransaction)
+			paymentRoutes.GET("/transactions", middleware.APIAccessLogger("GET /api/payments/transactions"), paymentHandler.ListPaymentTransactions)
+			paymentRoutes.GET("/transactions/:transactionId", middleware.APIAccessLogger("GET /api/payments/transactions/:transactionId"), paymentHandler.GetPaymentTransaction)
+		}
+
+		// Payment webhook routes (public - no authentication required)
+		api.POST("/payments/webhook/status", middleware.APIAccessLogger("POST /api/payments/webhook/status"), paymentHandler.UpdatePaymentStatus)
 	}
 	// Debug routes for development
 	if os.Getenv("ENVIRONMENT") == "development" {

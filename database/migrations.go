@@ -90,6 +90,11 @@ func RunAllMigrations(db *gorm.DB) error {
 		return err
 	}
 
+	// Add payment tables
+	if err := MigrationAddPaymentTables(db); err != nil {
+		return err
+	}
+
 	return nil
 }
 
