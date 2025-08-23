@@ -24,16 +24,58 @@ func MigrationAddPaymentTables(db *gorm.DB) error {
 	}
 
 	// Add indexes for better performance
-	if err := db.Exec(`
-		CREATE INDEX IF NOT EXISTS idx_payment_transactions_user_pk ON payment_transactions(user_pk);
-		CREATE INDEX IF NOT EXISTS idx_payment_transactions_tenant_pk ON payment_transactions(tenant_pk);
-		CREATE INDEX IF NOT EXISTS idx_payment_transactions_status ON payment_transactions(status);
-		CREATE INDEX IF NOT EXISTS idx_payment_transactions_expires_at ON payment_transactions(expires_at);
-		CREATE INDEX IF NOT EXISTS idx_payment_transaction_items_payment_transaction_id ON payment_transaction_items(payment_transaction_id);
-		CREATE INDEX IF NOT EXISTS idx_payment_transaction_fees_payment_transaction_id ON payment_transaction_fees(payment_transaction_id);
-		CREATE INDEX IF NOT EXISTS idx_payment_transaction_fees_type ON payment_transaction_fees(type);
-	`).Error; err != nil {
+	if err := createIndexIfNotExists(db, "idx_payment_transactions_user_pk", "payment_transactions", "user_pk"); err != nil {
 		return err
+	}
+
+	if err := createIndexIfNotExists(db, "idx_payment_transactions_tenant_pk", "payment_transactions", "tenant_pk"); err != nil {
+		return err
+	}
+
+	if err := createIndexIfNotExists(db, "idx_payment_transactions_status", "payment_transactions", "status"); err != nil {
+		return err
+	}
+
+	if err := createIndexIfNotExists(db, "idx_payment_transactions_expires_at", "payment_transactions", "expires_at"); err != nil {
+		return err
+	}
+
+	if err := createIndexIfNotExists(db, "idx_payment_transaction_items_payment_transaction_id", "payment_transaction_items", "payment_transaction_id"); err != nil {
+		return err
+	}
+
+	if err := createIndexIfNotExists(db, "idx_payment_transaction_fees_payment_transaction_id", "payment_transaction_fees", "payment_transaction_id"); err != nil {
+		return err
+	}
+
+	if err := createIndexIfNotExists(db, "idx_payment_transaction_fees_type", "payment_transaction_fees", "type(10)"); err != nil {
+		return err
+	}
+
+	return nil
+}
+
+// Helper function to create index if it doesn't exist
+func createIndexIfNotExists(db *gorm.DB, indexName, tableName, columnName string) error {
+	var exists int64
+
+	// Check if the index already exists
+	if err := db.Raw(`
+		SELECT COUNT(*) 
+		FROM information_schema.STATISTICS 
+		WHERE TABLE_SCHEMA = DATABASE() 
+		AND TABLE_NAME = ? 
+		AND INDEX_NAME = ?
+	`, tableName, indexName).Scan(&exists).Error; err != nil {
+		return err
+	}
+
+	// Create index if it doesn't exist
+	if exists == 0 {
+		sql := "CREATE INDEX " + indexName + " ON " + tableName + "(" + columnName + ")"
+		if err := db.Exec(sql).Error; err != nil {
+			return err
+		}
 	}
 
 	return nil
