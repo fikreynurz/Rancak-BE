@@ -16,7 +16,9 @@ func RunAllMigrations(db *gorm.DB) error {
 	// First run the GTIP migration
 	if err := MigrateToGTIPOnly(db); err != nil {
 		return err
-	} // Remove the is_ready column since we're now assuming clients are committed when they upload transactions
+	}
+
+	// Remove the is_ready column since we're now assuming clients are committed when they upload transactions
 	if err := MigrateDropIsReadyColumn(db); err != nil {
 		return err
 	}
@@ -92,6 +94,11 @@ func RunAllMigrations(db *gorm.DB) error {
 
 	// Add payment tables
 	if err := MigrationAddPaymentTables(db); err != nil {
+		return err
+	}
+
+	// Add asset-related fields to transaction_items table
+	if err := MigrationAddAssetFieldsToTransactionItems(db); err != nil {
 		return err
 	}
 
