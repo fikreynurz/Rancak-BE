@@ -1,6 +1,10 @@
 package config
 
-import "strconv"
+import (
+	"os"
+	"strconv"
+	"strings"
+)
 
 // Config holds the application configuration
 type Config struct {
@@ -29,7 +33,7 @@ type Config struct {
 	// GTIP Payment
 	GtipBaseURL     string
 	GtipSecurityKey string
-	GtipTenantPK    int64
+	GtipTenantMap   map[string]int64 // Tenant ID → Tenant PK mapping (NO DEFAULT)
 
 	// App
 	AppName      string
@@ -67,7 +71,7 @@ func LoadConfig() *Config {
 		// GTIP Payment
 		GtipBaseURL:     getEnv("GTIP_BASE_URL", "http://192.168.102.10:3105/api"),
 		GtipSecurityKey: getEnv("GTIP_SECURITY_KEY", ""),
-		GtipTenantPK:    getEnvInt64("GTIP_TENANT_PK", 29),
+		GtipTenantMap:   loadTenantMap(),
 
 		// App
 		AppName:      getEnv("APP_NAME", "Financial Record Manager"),
@@ -101,6 +105,38 @@ func getEnv(key, defaultValue string) string {
 
 // getEnvOk gets an environment variable if it exists
 func getEnvOk(key string) (string, bool) {
-	value, exists := LookupEnv(key)
+	value, exists := os.LookupEnv(key)
 	return value, exists
+}
+
+// loadTenantMap loads tenant ID to tenant PK mapping from environment
+// Format: GTIP_TENANT_MAPPING="tenant_id_1:pk_1,tenant_id_2:pk_2"
+// NO DEFAULTS - All mappings must be explicit for security
+func loadTenantMap() map[string]int64 {
+	mapping := make(map[string]int64)
+
+	// Load mappings from environment variable - NO DEFAULT MAPPINGS
+	mappingStr := getEnv("GTIP_TENANT_MAPPING", "")
+	if mappingStr != "" {
+		pairs := strings.Split(mappingStr, ",")
+		for _, pair := range pairs {
+			parts := strings.Split(strings.TrimSpace(pair), ":")
+			if len(parts) == 2 {
+				tenantID := strings.TrimSpace(parts[0])
+				if tenantPK, err := strconv.ParseInt(strings.TrimSpace(parts[1]), 10, 64); err == nil {
+					mapping[tenantID] = tenantPK
+				}
+			}
+		}
+	}
+
+	return mapping
+} // GetTenantPK gets tenant PK from tenant ID using the mapping
+// Returns 0 if tenant ID not found - NO FALLBACK for security
+func (c *Config) GetTenantPK(tenantID string) int64 {
+	if pk, exists := c.GtipTenantMap[tenantID]; exists {
+		return pk
+	}
+	// Return 0 to indicate tenant not found - NO DEFAULT FALLBACK
+	return 0
 }

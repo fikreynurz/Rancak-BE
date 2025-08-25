@@ -2,10 +2,11 @@ package models
 
 // Constants for context keys
 const (
-	GtipUserPkKey    = "gtip_user_pk"
-	GtipUserEmailKey = "gtip_user_email"
-	GtipUserRoleKey  = "gtipUserRole"
-	GtipUserIDKey    = "gtipUserID"
+	GtipUserPkKey       = "gtip_user_pk"
+	GtipUserEmailKey    = "gtip_user_email"
+	GtipUserRoleKey     = "gtipUserRole"
+	GtipUserIDKey       = "gtipUserID"
+	GtipUserTenantIDKey = "gtip_user_tenant_id"
 )
 
 // ResponseBody is the standard response format

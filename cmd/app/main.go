@@ -41,10 +41,10 @@ func main() {
 	}
 
 	// Initialize GTIP Payment client
-	log.Printf("GTIP Configuration - BaseURL: %s, SecurityKey: %s, TenantPK: %d",
-		cfg.GtipBaseURL, cfg.GtipSecurityKey, cfg.GtipTenantPK)
+	log.Printf("GTIP Configuration - BaseURL: %s, SecurityKey: %s, TenantMappings: %d",
+		cfg.GtipBaseURL, cfg.GtipSecurityKey, len(cfg.GtipTenantMap))
 	gtipClient := gtip.NewClient(cfg.GtipBaseURL, cfg.GtipSecurityKey)
-	paymentService := services.NewPaymentService(db, gtipClient, cfg.GtipTenantPK)
+	paymentService := services.NewPaymentService(db, gtipClient, cfg)
 
 	notificationService := services.NewNotificationService(db, userInfoService, fcmService)
 	transactionService := services.NewTransactionService(db, erpNextService, userInfoService, notificationService)
@@ -77,8 +77,8 @@ func main() {
 	healthHandler := handlers.NewHealthHandler(erpNextService) // Health check handler with ERPNext service
 	clientItemHandler := handlers.NewClientItemHandler(services.NewClientItemService(db))
 	companyHandler := handlers.NewCompanyHandler(db, companyService, transactionService)
-	cleanupHandler := handlers.NewCleanupHandler(db)             // Cleanup handler for data management
-	paymentHandler := handlers.NewPaymentHandler(paymentService) // Payment handler
+	cleanupHandler := handlers.NewCleanupHandler(db)                  // Cleanup handler for data management
+	paymentHandler := handlers.NewPaymentHandler(paymentService, cfg) // Payment handler
 
 	// Initialize router
 	router := gin.Default()

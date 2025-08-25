@@ -2,9 +2,13 @@ package services
 
 import (
 	"context"
+	"finance-manager/config"
 	"finance-manager/models"
 	"finance-manager/services/gtip"
+	"finance-manager/utils"
 	"fmt"
+	"log"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -14,24 +18,55 @@ import (
 type PaymentService struct {
 	db         *gorm.DB
 	gtipClient *gtip.Client
-	tenantPK   int64
+	config     *config.Config
 }
 
 // NewPaymentService creates a new payment service
-func NewPaymentService(db *gorm.DB, gtipClient *gtip.Client, tenantPK int64) *PaymentService {
+func NewPaymentService(db *gorm.DB, gtipClient *gtip.Client, cfg *config.Config) *PaymentService {
 	return &PaymentService{
 		db:         db,
 		gtipClient: gtipClient,
-		tenantPK:   tenantPK,
+		config:     cfg,
 	}
 }
 
+// getTodaySerialNumber gets the count of payment transactions created today
+// This will be used as the serial number for generating OrderID
+func (s *PaymentService) getTodaySerialNumber() (int, error) {
+	var count int64
+	today := time.Now().Format("2006-01-02")
+
+	err := s.db.Model(&models.PaymentTransaction{}).
+		Where("DATE(created_at) = ?", today).
+		Count(&count).Error
+
+	if err != nil {
+		return 0, fmt.Errorf("failed to get today's serial number: %v", err)
+	}
+
+	return int(count), nil
+}
+
 // CreatePaymentTransaction creates a new payment transaction
-func (s *PaymentService) CreatePaymentTransaction(ctx context.Context, userPk int64, req models.CreatePaymentTransactionRequest) (*models.CreatePaymentTransactionResponse, error) {
+func (s *PaymentService) CreatePaymentTransaction(ctx context.Context, userPk int64, userPkStr string, req models.CreatePaymentTransactionRequest) (*models.CreatePaymentTransactionResponse, error) {
 	// Validate request
 	if len(req.Invoices) == 0 {
 		return nil, fmt.Errorf("at least one invoice is required")
 	}
+
+	// Get tenant PK dynamically - NO HARDCODE
+	// The tenant PK should be passed from the handler based on user's actual tenant
+	if req.TenantPk == 0 {
+		return nil, fmt.Errorf("tenant PK is required and must be provided dynamically")
+	}
+
+	// Generate unique OrderID with format: {tahun-2000}{bulan}{hari}{5 random}{0}{serial per tanggal}
+	todaySerial, err := s.getTodaySerialNumber()
+	if err != nil {
+		return nil, fmt.Errorf("failed to get today's serial number: %v", err)
+	}
+
+	generatedOrderID := utils.GenerateOrderID(todaySerial)
 
 	// Calculate total amount and validate
 	var totalAmount float64
@@ -91,7 +126,7 @@ func (s *PaymentService) CreatePaymentTransaction(ctx context.Context, userPk in
 		}
 
 		gtipInvoices = append(gtipInvoices, gtip.CreateInvoiceDto{
-			OrderId:    invoice.OrderId,
+			OrderId:    generatedOrderID, // Use generated OrderID for all invoices
 			UserPk:     userPk,
 			TenantPk:   req.TenantPk,
 			Items:      gtipItems,
@@ -126,15 +161,22 @@ func (s *PaymentService) CreatePaymentTransaction(ctx context.Context, userPk in
 	// Calculate expiry time based on duration
 	expiresAt := time.Now().Add(time.Duration(duration) * time.Second)
 
+	// Generate skey using GTIP format: "5bdai1" + base64(transactionId|userPk)
+	skey := utils.GeneratePaymentSkey(gtipResp.TransactionId, userPkStr)
+
+	// Replace {skey} placeholder with actual skey in payment URL
+	actualPaymentUrl := strings.Replace(gtipResp.PaymentUrl, "{skey}", skey, -1)
+
 	// Save to database
 	paymentTx := models.PaymentTransaction{
 		TransactionId: gtipResp.TransactionId,
-		OrderId:       req.Invoices[0].OrderId, // Use first invoice order ID as main reference
+		OrderId:       generatedOrderID, // Use generated unique OrderID
 		UserPk:        userPk,
 		TenantPk:      req.TenantPk,
 		Amount:        totalAmount,
 		Status:        models.PaymentStatusPending,
-		PaymentUrl:    gtipResp.PaymentUrl,
+		PaymentUrl:    actualPaymentUrl, // Store actual payment URL with skey
+		Skey:          skey,             // Store skey separately for reference
 		ExpiresAt:     expiresAt,
 	}
 
@@ -143,7 +185,10 @@ func (s *PaymentService) CreatePaymentTransaction(ctx context.Context, userPk in
 	}
 
 	// Save items, fees, and deductions
-	for _, invoice := range req.Invoices {
+	for i, invoice := range req.Invoices {
+		log.Printf("📝 Processing invoice %d: %d items, %d fees, %d deductions",
+			i+1, len(invoice.Items), len(invoice.Fees), len(invoice.Deductions))
+
 		// Save items
 		for _, item := range invoice.Items {
 			paymentItem := models.PaymentTransactionItem{
@@ -158,7 +203,8 @@ func (s *PaymentService) CreatePaymentTransaction(ctx context.Context, userPk in
 		}
 
 		// Save fees
-		for _, fee := range invoice.Fees {
+		for j, fee := range invoice.Fees {
+			log.Printf("💰 Saving fee %d for invoice %d: %s = %.0f", j+1, i+1, fee.Name, fee.Value)
 			paymentFee := models.PaymentTransactionFee{
 				PaymentTransactionID: paymentTx.ID,
 				Name:                 fee.Name,
@@ -171,7 +217,8 @@ func (s *PaymentService) CreatePaymentTransaction(ctx context.Context, userPk in
 		}
 
 		// Save deductions
-		for _, deduction := range invoice.Deductions {
+		for j, deduction := range invoice.Deductions {
+			log.Printf("💸 Saving deduction %d for invoice %d: %s = %.0f", j+1, i+1, deduction.Name, deduction.Value)
 			paymentDeduction := models.PaymentTransactionFee{
 				PaymentTransactionID: paymentTx.ID,
 				Name:                 deduction.Name,
@@ -186,7 +233,9 @@ func (s *PaymentService) CreatePaymentTransaction(ctx context.Context, userPk in
 
 	return &models.CreatePaymentTransactionResponse{
 		TransactionId: gtipResp.TransactionId,
-		PaymentUrl:    gtipResp.PaymentUrl,
+		OrderId:       generatedOrderID, // Include generated OrderID in response
+		PaymentUrl:    actualPaymentUrl, // Include actual payment URL with skey
+		Skey:          skey,             // Include skey for frontend reference
 		ExpiresAt:     expiresAt.Format(time.RFC3339),
 		Amount:        totalAmount,
 		Status:        string(models.PaymentStatusPending),

@@ -212,6 +212,7 @@ func (a *AuthMiddleware) GtipProtectedHandler(c *gin.Context) {
 	c.Set(models.GtipUserEmailKey, email)
 	c.Set(models.GtipUserPkKey, uint(pk))
 	c.Set(models.GtipUserRoleKey, roleCodesStr)
+	c.Set(models.GtipUserTenantIDKey, tenantID)
 
 	// Sinkronisasi user dengan database lokal
 	gtipUser := GtipUser{
@@ -229,8 +230,9 @@ func (a *AuthMiddleware) GtipProtectedHandler(c *gin.Context) {
 	// Sync user and get the local user ID
 	localUser := a.syncUserWithDatabase(gtipUser, tenantID)
 
-	// Update context with local user ID
+	// Update context with local user ID and tenant ID
 	c.Set(models.GtipUserPkKey, localUser.ID)
+	c.Set(models.GtipUserTenantIDKey, localUser.TenantID)
 
 	c.Next()
 }
