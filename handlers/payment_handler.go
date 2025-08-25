@@ -4,6 +4,7 @@ import (
 	"finance-manager/config"
 	"finance-manager/models"
 	"finance-manager/services"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -135,7 +136,7 @@ func (h *PaymentHandler) CreatePaymentTransaction(c *gin.Context) {
 	}
 
 	// Create payment transaction (convert uint to int64)
-	resp, err := h.paymentService.CreatePaymentTransaction(c.Request.Context(), int64(userPk), accessToken, req)
+	resp, err := h.paymentService.CreatePaymentTransaction(c.Request.Context(), int64(userPk), fmt.Sprintf("%d", userPk), req)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"isSuccess": false,

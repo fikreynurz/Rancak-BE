@@ -48,7 +48,7 @@ func (s *PaymentService) getTodaySerialNumber() (int, error) {
 }
 
 // CreatePaymentTransaction creates a new payment transaction
-func (s *PaymentService) CreatePaymentTransaction(ctx context.Context, userPk int64, accessToken string, req models.CreatePaymentTransactionRequest) (*models.CreatePaymentTransactionResponse, error) {
+func (s *PaymentService) CreatePaymentTransaction(ctx context.Context, userPk int64, userPkStr string, req models.CreatePaymentTransactionRequest) (*models.CreatePaymentTransactionResponse, error) {
 	// Validate request
 	if len(req.Invoices) == 0 {
 		return nil, fmt.Errorf("at least one invoice is required")
@@ -161,8 +161,8 @@ func (s *PaymentService) CreatePaymentTransaction(ctx context.Context, userPk in
 	// Calculate expiry time based on duration
 	expiresAt := time.Now().Add(time.Duration(duration) * time.Second)
 
-	// Generate skey using GTIP format: "5bdai1" + base64(transactionId|accessToken)
-	skey := utils.GeneratePaymentSkey(gtipResp.TransactionId, accessToken)
+	// Generate skey using GTIP format: "5bdai1" + base64(transactionId|userPk)
+	skey := utils.GeneratePaymentSkey(gtipResp.TransactionId, userPkStr)
 
 	// Replace {skey} placeholder with actual skey in payment URL
 	actualPaymentUrl := strings.Replace(gtipResp.PaymentUrl, "{skey}", skey, -1)
