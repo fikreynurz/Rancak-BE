@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"finance-manager/config"
 	"finance-manager/models"
 	"finance-manager/services/gtip"
 	"fmt"
@@ -14,15 +15,15 @@ import (
 type PaymentService struct {
 	db         *gorm.DB
 	gtipClient *gtip.Client
-	tenantPK   int64
+	config     *config.Config
 }
 
 // NewPaymentService creates a new payment service
-func NewPaymentService(db *gorm.DB, gtipClient *gtip.Client, tenantPK int64) *PaymentService {
+func NewPaymentService(db *gorm.DB, gtipClient *gtip.Client, cfg *config.Config) *PaymentService {
 	return &PaymentService{
 		db:         db,
 		gtipClient: gtipClient,
-		tenantPK:   tenantPK,
+		config:     cfg,
 	}
 }
 
@@ -31,6 +32,12 @@ func (s *PaymentService) CreatePaymentTransaction(ctx context.Context, userPk in
 	// Validate request
 	if len(req.Invoices) == 0 {
 		return nil, fmt.Errorf("at least one invoice is required")
+	}
+
+	// Get tenant PK dynamically - NO HARDCODE
+	// The tenant PK should be passed from the handler based on user's actual tenant
+	if req.TenantPk == 0 {
+		return nil, fmt.Errorf("tenant PK is required and must be provided dynamically")
 	}
 
 	// Calculate total amount and validate

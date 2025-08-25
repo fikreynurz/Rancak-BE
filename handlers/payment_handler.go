@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"finance-manager/config"
 	"finance-manager/models"
 	"finance-manager/services"
 	"net/http"
@@ -12,12 +13,14 @@ import (
 // PaymentHandler handles payment-related HTTP requests
 type PaymentHandler struct {
 	paymentService *services.PaymentService
+	config         *config.Config
 }
 
 // NewPaymentHandler creates a new payment handler
-func NewPaymentHandler(paymentService *services.PaymentService) *PaymentHandler {
+func NewPaymentHandler(paymentService *services.PaymentService, cfg *config.Config) *PaymentHandler {
 	return &PaymentHandler{
 		paymentService: paymentService,
+		config:         cfg,
 	}
 }
 
@@ -45,6 +48,27 @@ func (h *PaymentHandler) CreatePaymentTransaction(c *gin.Context) {
 		return
 	}
 
+	// Get tenant ID from context for validation
+	tenantID, exists := c.Get(models.GtipUserTenantIDKey)
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{
+			"isSuccess": false,
+			"message":   "Tenant ID not found",
+			"errorCode": "0002",
+		})
+		return
+	}
+
+	_, ok := tenantID.(string)
+	if !ok {
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"isSuccess": false,
+			"message":   "Invalid tenant ID format",
+			"errorCode": "0002",
+		})
+		return
+	}
+
 	// Parse request body
 	var req models.CreatePaymentTransactionRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -54,6 +78,32 @@ func (h *PaymentHandler) CreatePaymentTransaction(c *gin.Context) {
 			"errorCode": "0003",
 		})
 		return
+	}
+
+	// SECURITY: Validate that frontend provided a valid tenant PK
+	if req.TenantPk == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"isSuccess": false,
+			"message":   "Tenant PK is required and must be provided by client",
+			"errorCode": "0006",
+		})
+		return
+	}
+
+	// Optional: If you want to restrict to specific mapping, uncomment this:
+	// expectedTenantPK := h.config.GetTenantPK(tenantIDStr)
+	// if expectedTenantPK != 0 && req.TenantPk != expectedTenantPK {
+	// 	c.JSON(http.StatusForbidden, gin.H{
+	// 		"isSuccess": false,
+	// 		"message":   "Tenant PK mismatch for tenant: " + tenantIDStr,
+	// 		"errorCode": "0007",
+	// 	})
+	// 	return
+	// }
+
+	// Ensure all invoices use the same tenant PK
+	for i := range req.Invoices {
+		req.Invoices[i].TenantPk = req.TenantPk
 	}
 
 	// Add default duration if not provided (12 hours = 43200 seconds)

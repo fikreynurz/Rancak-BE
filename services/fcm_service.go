@@ -5,6 +5,7 @@ import (
 	"finance-manager/models"
 	"fmt"
 	"log"
+	"strings"
 	"time"
 
 	firebase "firebase.google.com/go/v4"
@@ -49,11 +50,34 @@ func NewFCMService(db *gorm.DB, serviceAccountPath string, projectID string) (*F
 	}, nil
 }
 
-// RegisterToken registers a new FCM token for a user
+// RegisterToken registers a new FCM token for a user (IDEMPOTENT)
 func (s *FCMService) RegisterToken(userGTIPID, token, deviceID, platform string) error {
 	log.Printf("🔥 FCM: Registering token for user %s, device %s", userGTIPID, deviceID)
 
-	// Use a more efficient UPSERT with ON DUPLICATE KEY UPDATE
+	// Check if token already exists - if yes, just update the metadata
+	var existing models.FCMToken
+	err := s.db.Where("token = ?", token).First(&existing).Error
+
+	if err == nil {
+		// Token exists, update it
+		updates := map[string]interface{}{
+			"gt_ip_id":  userGTIPID,
+			"device_id": deviceID,
+			"platform":  platform,
+			"is_active": true,
+			"last_used": time.Now(),
+		}
+
+		err = s.db.Model(&existing).Updates(updates).Error
+		if err != nil {
+			log.Printf("❌ FCM: Failed to update existing token: %v", err)
+			return err
+		}
+		log.Printf("✅ FCM: Updated existing token for user %s", userGTIPID)
+		return nil
+	}
+
+	// Token doesn't exist, create new one
 	fcmToken := &models.FCMToken{
 		UserGTIPID: userGTIPID,
 		Token:      token,
@@ -63,28 +87,18 @@ func (s *FCMService) RegisterToken(userGTIPID, token, deviceID, platform string)
 		LastUsed:   time.Now(),
 	}
 
-	// Try direct create with GORM's Clauses for ON CONFLICT/DUPLICATE KEY handling
-	err := s.db.Create(fcmToken).Error
+	err = s.db.Create(fcmToken).Error
 	if err != nil {
-		// If create failed due to duplicate, try update
-		err = s.db.Model(&models.FCMToken{}).
-			Where("device_id = ? AND gt_ip_id = ?", deviceID, userGTIPID).
-			Updates(map[string]interface{}{
-				"token":     token,
-				"platform":  platform,
-				"is_active": true,
-				"last_used": time.Now(),
-			}).Error
-
-		if err != nil {
-			log.Printf("❌ FCM: Failed to register token: %v", err)
-			return err
+		// Handle race condition: token might have been created between check and insert
+		if strings.Contains(err.Error(), "Duplicate entry") || strings.Contains(err.Error(), "1062") {
+			log.Printf("⚠️ FCM: Token already exists (race condition), treating as success")
+			return nil
 		}
-		log.Printf("✅ FCM: Updated existing token for user %s", userGTIPID)
-	} else {
-		log.Printf("✅ FCM: Created new token for user %s", userGTIPID)
+		log.Printf("❌ FCM: Failed to create new token: %v", err)
+		return err
 	}
 
+	log.Printf("✅ FCM: Created new token for user %s", userGTIPID)
 	return nil
 }
 
