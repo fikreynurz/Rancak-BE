@@ -1060,7 +1060,6 @@ func (s *TransactionService) submitToERPNext(tx *models.Transaction) (string, st
 
 	docType := getERPNextDocType(tx.Type)
 
-	// Get company information from transaction
 	if tx.Company.Name == "" {
 		return "", "", errors.New("transaction must have a valid company")
 	}
@@ -1069,25 +1068,19 @@ func (s *TransactionService) submitToERPNext(tx *models.Transaction) (string, st
 	log.Printf("📋 Using company from transaction: %s (Business Type: %s, Manufacturing: %v)",
 		companyName, tx.Company.BusinessType, tx.Company.EnableManufacturing)
 
-	// Verify company is synced to ERPNext
 	if !tx.Company.ERPNextSynced {
 		return "", "", fmt.Errorf("company '%s' is not synced to ERPNext. Please sync the company first", companyName)
 	}
 
-	// Get company abbreviation
 	abbr := s.getCompanyAbbrWithFallback(companyName)
 	log.Printf("🏭 Company abbreviation: %s", abbr)
 
-	// Always use the correct abbreviation for warehouse name
-	// Don't rely on stored DefaultWarehouse as it might have outdated abbreviation
 	defaultWarehouse := fmt.Sprintf("Stores - %s", abbr)
 	if tx.Company.DefaultWarehouse != "" && !strings.Contains(tx.Company.DefaultWarehouse, "Stores - ") {
-		// Only use company's default warehouse if it's not a generic "Stores" warehouse
 		defaultWarehouse = tx.Company.DefaultWarehouse
 	}
 	log.Printf("📦 Using warehouse: %s", defaultWarehouse)
 
-	// Prepare items with company-specific accounts
 	items := s.prepareERPNextItems(tx.Items, abbr, defaultWarehouse)
 
 	totalAmount := calculateTotal(tx.Items)
@@ -1095,12 +1088,10 @@ func (s *TransactionService) submitToERPNext(tx *models.Transaction) (string, st
 
 	log.Printf("Sending document to ERPNext (type: %s): %+v", docType, erpData)
 
-	// Ensure items exist in ERPNext
 	if err := s.ensureERPItemsExist(items); err != nil {
 		return "", "", err
 	}
 
-	// Ensure supplier/customer exists before creating the document
 	if err := s.ensureSupplierCustomerExists(tx.Type, companyName); err != nil {
 		return "", "", err
 	}
@@ -1115,15 +1106,11 @@ func (s *TransactionService) submitToERPNext(tx *models.Transaction) (string, st
 
 	log.Printf("✅ Successfully created %s in ERPNext: %s", docType, docName)
 
-	// Penting: Update expense account ke COGS sebelum submit
-	// Ini untuk mengatasi ERPNext yang otomatis mengubah expense account
-	// dari COGS ke Stock Received But Not Billed
 	log.Printf("Updating expense account to COGS before submitting document")
 	if err := s.erpNextService.UpdateItemsExpenseAccountToCOGS(docType, docName, companyName); err != nil {
 		log.Printf("⚠️ Warning: Failed to update expense account to COGS: %v", err)
 		// Lanjutkan meskipun gagal update
 	}
-
 	err = s.erpNextService.SubmitDocument(docType, docName)
 	if err != nil && strings.Contains(err.Error(), "NegativeStockError") {
 		log.Printf("⚠️ Submission failed due to negative stock. Attempting auto stock entry...")
@@ -1137,8 +1124,6 @@ func (s *TransactionService) submitToERPNext(tx *models.Transaction) (string, st
 		return docType, docName, fmt.Errorf("submit retry failed: %w", err)
 	}
 
-	// Penting: Update expense account ke COGS lagi setelah submit
-	// Ini untuk memastikan nilai expense account tetap COGS di P&L Statement
 	log.Printf("Updating expense account to COGS after document submission")
 	if err := s.erpNextService.UpdateItemsExpenseAccountToCOGS(docType, docName, companyName); err != nil {
 		log.Printf("⚠️ Warning: Failed to update expense account to COGS after submission: %v", err)
@@ -1147,10 +1132,8 @@ func (s *TransactionService) submitToERPNext(tx *models.Transaction) (string, st
 		if docType == "Purchase Invoice" {
 			log.Printf("Attempting to create COGS adjustment Journal Entry")
 
-			// Ambil total amount untuk penyesuaian
 			jeAmount := totalAmount
 
-			// Buat Journal Entry untuk penyesuaian COGS
 			jeDocName, jeErr := s.erpNextService.CreateCOGSAdjustmentJournalEntry(
 				docType, docName, companyName, jeAmount)
 
@@ -1604,6 +1587,20 @@ func (s *TransactionService) validateTransactionTypeForCompany(txType models.Tra
 func (s *TransactionService) createERPNextAssetFromItem(item *models.TransactionItem, purchaseInvoice, company string, purchaseDate time.Time) error {
 	log.Printf("Creating Asset document for Item Code: %s", item.ItemCode)
 
+	// Get company abbreviation for asset category creation
+	abbr := s.getCompanyAbbrWithFallback(company)
+
+	// Ensure Asset Category exists before creating Asset
+	assetCategoryName := item.AssetCategory
+	if assetCategoryName == "" {
+		assetCategoryName = fmt.Sprintf("Asset Items - %s", abbr)
+	}
+
+	if err := s.ensureAssetCategoryExists(assetCategoryName, company, abbr); err != nil {
+		log.Printf("⚠️ Warning: Failed to ensure asset category exists: %v", err)
+		// Continue with asset creation even if category creation fails
+	}
+
 	// 1. Siapkan data untuk dokumen Asset
 	assetData := map[string]interface{}{
 		"doctype":               "Asset",
@@ -1613,7 +1610,7 @@ func (s *TransactionService) createERPNextAssetFromItem(item *models.Transaction
 		"purchase_invoice":      purchaseInvoice,
 		"purchase_date":         purchaseDate.Format("2006-01-02"),
 		"gross_purchase_amount": item.Total,
-		"asset_category":        item.AssetCategory, // e.g., "Electronic Equipments"
+		"asset_category":        assetCategoryName,
 		// Informasi Depresiasi
 		"calculate_depreciation":        1,
 		"depreciation_method":           "Straight Line",       // atau ambil dari item.DepreciationMethod
@@ -1640,5 +1637,42 @@ func (s *TransactionService) createERPNextAssetFromItem(item *models.Transaction
 	}
 
 	log.Printf("✅ Successfully submitted Asset document: %s", assetName)
+	return nil
+}
+
+// ensureAssetCategoryExists ensures that an Asset Category exists in ERPNext
+func (s *TransactionService) ensureAssetCategoryExists(categoryName, companyName, abbr string) error {
+	// Check if Asset Category exists
+	_, err := s.erpNextService.GetDocument("Asset Category", categoryName)
+	if err == nil {
+		log.Printf("✅ Asset Category '%s' already exists", categoryName)
+		return nil
+	}
+
+	// Asset Category doesn't exist, create it
+	log.Printf("🔄 Creating Asset Category '%s' in ERPNext...", categoryName)
+
+	// Prepare Asset Category data
+	assetCategoryData := map[string]interface{}{
+		"doctype":                       "Asset Category",
+		"asset_category_name":           categoryName,
+		"depreciation_method":           "Straight Line",
+		"total_number_of_depreciations": 48, // Default 4 years (48 months)
+		"accounts": []map[string]interface{}{
+			{
+				"company_name":                     companyName,
+				"fixed_asset_account":              fmt.Sprintf("Office Equipments - %s", abbr),
+				"depreciation_expense_account":     fmt.Sprintf("Depreciation - %s", abbr),
+				"accumulated_depreciation_account": fmt.Sprintf("Accumulated Depreciation - %s", abbr),
+			},
+		},
+	}
+
+	_, err = s.erpNextService.CreateDocument("Asset Category", assetCategoryData)
+	if err != nil {
+		return fmt.Errorf("failed to create Asset Category '%s': %w", categoryName, err)
+	}
+
+	log.Printf("✅ Successfully created Asset Category '%s'", categoryName)
 	return nil
 }
