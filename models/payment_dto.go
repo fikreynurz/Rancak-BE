@@ -9,7 +9,7 @@ type CreatePaymentTransactionRequest struct {
 
 // CreatePaymentInvoiceRequest represents an invoice in the payment request
 type CreatePaymentInvoiceRequest struct {
-	OrderId    string                      `json:"orderId" binding:"required"`
+	OrderId    string                      `json:"orderId,omitempty"` // Optional: will be auto-generated if not provided
 	UserPk     int64                       `json:"userPk" binding:"required"`
 	TenantPk   int64                       `json:"tenantPk" binding:"required"`
 	Items      []PaymentTransactionItemDto `json:"items" binding:"required,min=1"`
@@ -34,6 +34,7 @@ type PaymentTransactionFeeDto struct {
 // CreatePaymentTransactionResponse represents the response after creating a payment transaction
 type CreatePaymentTransactionResponse struct {
 	TransactionId string  `json:"transactionId"`
+	OrderId       string  `json:"orderId"`               // Generated unique OrderID
 	PaymentUrl    string  `json:"paymentUrl"`            // template with {skey}
 	RedirectUrl   string  `json:"redirectUrl,omitempty"` // optional: ready-to-use URL
 	ExpiresAt     string  `json:"expiresAt"`

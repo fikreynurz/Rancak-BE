@@ -5,6 +5,7 @@ import (
 	"finance-manager/config"
 	"finance-manager/models"
 	"finance-manager/services/gtip"
+	"finance-manager/utils"
 	"fmt"
 	"time"
 
@@ -27,6 +28,23 @@ func NewPaymentService(db *gorm.DB, gtipClient *gtip.Client, cfg *config.Config)
 	}
 }
 
+// getTodaySerialNumber gets the count of payment transactions created today
+// This will be used as the serial number for generating OrderID
+func (s *PaymentService) getTodaySerialNumber() (int, error) {
+	var count int64
+	today := time.Now().Format("2006-01-02")
+
+	err := s.db.Model(&models.PaymentTransaction{}).
+		Where("DATE(created_at) = ?", today).
+		Count(&count).Error
+
+	if err != nil {
+		return 0, fmt.Errorf("failed to get today's serial number: %v", err)
+	}
+
+	return int(count), nil
+}
+
 // CreatePaymentTransaction creates a new payment transaction
 func (s *PaymentService) CreatePaymentTransaction(ctx context.Context, userPk int64, req models.CreatePaymentTransactionRequest) (*models.CreatePaymentTransactionResponse, error) {
 	// Validate request
@@ -39,6 +57,14 @@ func (s *PaymentService) CreatePaymentTransaction(ctx context.Context, userPk in
 	if req.TenantPk == 0 {
 		return nil, fmt.Errorf("tenant PK is required and must be provided dynamically")
 	}
+
+	// Generate unique OrderID with format: {tahun-2000}{bulan}{hari}{5 random}{0}{serial per tanggal}
+	todaySerial, err := s.getTodaySerialNumber()
+	if err != nil {
+		return nil, fmt.Errorf("failed to get today's serial number: %v", err)
+	}
+
+	generatedOrderID := utils.GenerateOrderID(todaySerial)
 
 	// Calculate total amount and validate
 	var totalAmount float64
@@ -98,7 +124,7 @@ func (s *PaymentService) CreatePaymentTransaction(ctx context.Context, userPk in
 		}
 
 		gtipInvoices = append(gtipInvoices, gtip.CreateInvoiceDto{
-			OrderId:    invoice.OrderId,
+			OrderId:    generatedOrderID, // Use generated OrderID for all invoices
 			UserPk:     userPk,
 			TenantPk:   req.TenantPk,
 			Items:      gtipItems,
@@ -136,7 +162,7 @@ func (s *PaymentService) CreatePaymentTransaction(ctx context.Context, userPk in
 	// Save to database
 	paymentTx := models.PaymentTransaction{
 		TransactionId: gtipResp.TransactionId,
-		OrderId:       req.Invoices[0].OrderId, // Use first invoice order ID as main reference
+		OrderId:       generatedOrderID, // Use generated unique OrderID
 		UserPk:        userPk,
 		TenantPk:      req.TenantPk,
 		Amount:        totalAmount,
@@ -193,6 +219,7 @@ func (s *PaymentService) CreatePaymentTransaction(ctx context.Context, userPk in
 
 	return &models.CreatePaymentTransactionResponse{
 		TransactionId: gtipResp.TransactionId,
+		OrderId:       generatedOrderID, // Include generated OrderID in response
 		PaymentUrl:    gtipResp.PaymentUrl,
 		ExpiresAt:     expiresAt.Format(time.RFC3339),
 		Amount:        totalAmount,
