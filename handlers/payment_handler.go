@@ -6,6 +6,7 @@ import (
 	"finance-manager/services"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 )
@@ -37,6 +38,28 @@ func NewPaymentHandler(paymentService *services.PaymentService, cfg *config.Conf
 // @Failure 500 {object} models.ResponseBody
 // @Router /api/payments/transactions [post]
 func (h *PaymentHandler) CreatePaymentTransaction(c *gin.Context) {
+	// Get access token from Authorization header
+	authHeader := c.GetHeader("Authorization")
+	if authHeader == "" {
+		c.JSON(http.StatusUnauthorized, gin.H{
+			"isSuccess": false,
+			"message":   "Authorization token required",
+			"errorCode": "0001",
+		})
+		return
+	}
+
+	// Extract token from "Bearer <token>" format
+	accessToken := strings.TrimPrefix(authHeader, "Bearer ")
+	if accessToken == authHeader {
+		c.JSON(http.StatusUnauthorized, gin.H{
+			"isSuccess": false,
+			"message":   "Invalid authorization format",
+			"errorCode": "0001",
+		})
+		return
+	}
+
 	// Get user from context (from JWT middleware) - consistent with other handlers
 	userPk := c.GetUint(models.GtipUserPkKey)
 	if userPk == 0 {
@@ -112,7 +135,7 @@ func (h *PaymentHandler) CreatePaymentTransaction(c *gin.Context) {
 	}
 
 	// Create payment transaction (convert uint to int64)
-	resp, err := h.paymentService.CreatePaymentTransaction(c.Request.Context(), int64(userPk), req)
+	resp, err := h.paymentService.CreatePaymentTransaction(c.Request.Context(), int64(userPk), accessToken, req)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"isSuccess": false,

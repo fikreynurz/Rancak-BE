@@ -24,7 +24,8 @@ type PaymentTransaction struct {
 	TenantPk      int64         `gorm:"not null;index" json:"tenantPk"`
 	Amount        float64       `gorm:"not null" json:"amount"`
 	Status        PaymentStatus `gorm:"default:'pending'" json:"status"`
-	PaymentUrl    string        `gorm:"type:text" json:"paymentUrl"` // Template URL
+	PaymentUrl    string        `gorm:"type:text" json:"paymentUrl"`   // Template URL
+	Skey          string        `gorm:"type:varchar(255)" json:"skey"` // Actual skey for payment URL
 	ExpiresAt     time.Time     `json:"expiresAt"`
 	PaidAt        *time.Time    `json:"paidAt,omitempty"`
 	FailedAt      *time.Time    `json:"failedAt,omitempty"`

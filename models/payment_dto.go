@@ -35,7 +35,8 @@ type PaymentTransactionFeeDto struct {
 type CreatePaymentTransactionResponse struct {
 	TransactionId string  `json:"transactionId"`
 	OrderId       string  `json:"orderId"`               // Generated unique OrderID
-	PaymentUrl    string  `json:"paymentUrl"`            // template with {skey}
+	PaymentUrl    string  `json:"paymentUrl"`            // Actual payment URL with skey
+	Skey          string  `json:"skey"`                  // Payment skey for reference
 	RedirectUrl   string  `json:"redirectUrl,omitempty"` // optional: ready-to-use URL
 	ExpiresAt     string  `json:"expiresAt"`
 	Amount        float64 `json:"amount"`

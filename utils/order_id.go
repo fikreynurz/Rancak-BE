@@ -1,6 +1,7 @@
 package utils
 
 import (
+	"encoding/base64"
 	"fmt"
 	"math/rand"
 	"time"
@@ -34,6 +35,14 @@ func GenerateOrderID(lastSerialToday int) string {
 	orderID := fmt.Sprintf("%s%s0%s", datePart, string(randomPart), serialPart)
 
 	return orderID
+}
+
+// GeneratePaymentSkey generates a skey for payment URL in GTIP format
+// Format: "5bdai1" + base64(transactionId|accessToken)
+func GeneratePaymentSkey(transactionId, accessToken string) string {
+	raw := transactionId + "|" + accessToken
+	b64 := base64.StdEncoding.EncodeToString([]byte(raw))
+	return "5bdai1" + b64
 }
 
 // IsValidOrderIDFormat memeriksa apakah format orderID sesuai

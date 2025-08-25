@@ -7,6 +7,8 @@ import (
 	"finance-manager/services/gtip"
 	"finance-manager/utils"
 	"fmt"
+	"log"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -46,7 +48,7 @@ func (s *PaymentService) getTodaySerialNumber() (int, error) {
 }
 
 // CreatePaymentTransaction creates a new payment transaction
-func (s *PaymentService) CreatePaymentTransaction(ctx context.Context, userPk int64, req models.CreatePaymentTransactionRequest) (*models.CreatePaymentTransactionResponse, error) {
+func (s *PaymentService) CreatePaymentTransaction(ctx context.Context, userPk int64, accessToken string, req models.CreatePaymentTransactionRequest) (*models.CreatePaymentTransactionResponse, error) {
 	// Validate request
 	if len(req.Invoices) == 0 {
 		return nil, fmt.Errorf("at least one invoice is required")
@@ -159,6 +161,12 @@ func (s *PaymentService) CreatePaymentTransaction(ctx context.Context, userPk in
 	// Calculate expiry time based on duration
 	expiresAt := time.Now().Add(time.Duration(duration) * time.Second)
 
+	// Generate skey using GTIP format: "5bdai1" + base64(transactionId|accessToken)
+	skey := utils.GeneratePaymentSkey(gtipResp.TransactionId, accessToken)
+
+	// Replace {skey} placeholder with actual skey in payment URL
+	actualPaymentUrl := strings.Replace(gtipResp.PaymentUrl, "{skey}", skey, -1)
+
 	// Save to database
 	paymentTx := models.PaymentTransaction{
 		TransactionId: gtipResp.TransactionId,
@@ -167,7 +175,8 @@ func (s *PaymentService) CreatePaymentTransaction(ctx context.Context, userPk in
 		TenantPk:      req.TenantPk,
 		Amount:        totalAmount,
 		Status:        models.PaymentStatusPending,
-		PaymentUrl:    gtipResp.PaymentUrl,
+		PaymentUrl:    actualPaymentUrl, // Store actual payment URL with skey
+		Skey:          skey,             // Store skey separately for reference
 		ExpiresAt:     expiresAt,
 	}
 
@@ -176,7 +185,10 @@ func (s *PaymentService) CreatePaymentTransaction(ctx context.Context, userPk in
 	}
 
 	// Save items, fees, and deductions
-	for _, invoice := range req.Invoices {
+	for i, invoice := range req.Invoices {
+		log.Printf("📝 Processing invoice %d: %d items, %d fees, %d deductions",
+			i+1, len(invoice.Items), len(invoice.Fees), len(invoice.Deductions))
+
 		// Save items
 		for _, item := range invoice.Items {
 			paymentItem := models.PaymentTransactionItem{
@@ -191,7 +203,8 @@ func (s *PaymentService) CreatePaymentTransaction(ctx context.Context, userPk in
 		}
 
 		// Save fees
-		for _, fee := range invoice.Fees {
+		for j, fee := range invoice.Fees {
+			log.Printf("💰 Saving fee %d for invoice %d: %s = %.0f", j+1, i+1, fee.Name, fee.Value)
 			paymentFee := models.PaymentTransactionFee{
 				PaymentTransactionID: paymentTx.ID,
 				Name:                 fee.Name,
@@ -204,7 +217,8 @@ func (s *PaymentService) CreatePaymentTransaction(ctx context.Context, userPk in
 		}
 
 		// Save deductions
-		for _, deduction := range invoice.Deductions {
+		for j, deduction := range invoice.Deductions {
+			log.Printf("💸 Saving deduction %d for invoice %d: %s = %.0f", j+1, i+1, deduction.Name, deduction.Value)
 			paymentDeduction := models.PaymentTransactionFee{
 				PaymentTransactionID: paymentTx.ID,
 				Name:                 deduction.Name,
@@ -220,7 +234,8 @@ func (s *PaymentService) CreatePaymentTransaction(ctx context.Context, userPk in
 	return &models.CreatePaymentTransactionResponse{
 		TransactionId: gtipResp.TransactionId,
 		OrderId:       generatedOrderID, // Include generated OrderID in response
-		PaymentUrl:    gtipResp.PaymentUrl,
+		PaymentUrl:    actualPaymentUrl, // Include actual payment URL with skey
+		Skey:          skey,             // Include skey for frontend reference
 		ExpiresAt:     expiresAt.Format(time.RFC3339),
 		Amount:        totalAmount,
 		Status:        string(models.PaymentStatusPending),
