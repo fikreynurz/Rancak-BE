@@ -22,6 +22,12 @@ type ClientTransactionItem struct {
 	Description   string
 	ItemCode      string
 	RequiredBy    *time.Time
+	// Asset-specific fields
+	IsAsset            bool   `gorm:"column:is_asset;default:false"`
+	AssetName          string `gorm:"column:asset_name"`
+	AssetCategory      string `gorm:"column:asset_category"`
+	UsefulLifeMonths   int    `gorm:"column:useful_life_months"`
+	DepreciationMethod string `gorm:"column:depreciation_method"`
 }
 
 func MigrateCreateClientTransactionItemsTable(db *gorm.DB) error {

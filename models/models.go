@@ -207,6 +207,13 @@ type ClientTransactionItem struct {
 	Description   string     `json:"description"`
 	ItemCode      string     `json:"itemCode"`
 	RequiredBy    *time.Time `gorm:"column:required_by" json:"requiredBy"`
+
+	// Asset-specific fields (same as TransactionItem)
+	IsAsset            bool   `gorm:"column:is_asset;default:false" json:"isAsset"`
+	AssetName          string `gorm:"column:asset_name" json:"assetName,omitempty"`
+	AssetCategory      string `gorm:"column:asset_category" json:"assetCategory,omitempty"`
+	UsefulLifeMonths   int    `gorm:"column:useful_life_months" json:"usefulLifeMonths,omitempty"`
+	DepreciationMethod string `gorm:"column:depreciation_method" json:"depreciationMethod,omitempty"`
 }
 
 // Report represents a financial report
