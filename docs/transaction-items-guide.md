@@ -113,7 +113,7 @@ type TransactionItem struct {
     // Asset-specific fields
     "isAsset": true,
     "assetName": "Laptop Dell - IT Department #001",
-    "assetCategory": "Electronic Equipments",
+    "assetCategory": "Electronic Equipments", // ⚠️ AKAN DIABAIKAN - sistem menggunakan "Asset Items - PEB"
     "usefulLifeMonths": 48,
     "depreciationMethod": "Straight Line"
 }
@@ -125,17 +125,21 @@ type TransactionItem struct {
 |-------|------|----------|-------------|---------|
 | `isAsset` | boolean | ✅ Yes | Menandai item sebagai asset | `true` |
 | `assetName` | string | ✅ Yes | Nama spesifik asset instance | `"Laptop Dell - IT Dept #001"` |
-| `assetCategory` | string | ⚠️ Optional | Kategori asset di ERPNext | `"Electronic Equipments"` |
+| `assetCategory` | string | ❌ Ignored | ⚠️ **AKAN DIABAIKAN** - Sistem otomatis menggunakan format standar | _(Any value will be ignored)_ |
 | `usefulLifeMonths` | integer | ✅ Yes | Masa manfaat dalam bulan | `48` (4 tahun) |
 | `depreciationMethod` | string | ⚠️ Optional | Metode depresiasi | `"Straight Line"` |
 
-### Auto-Generated Asset Category
+### Standardized Asset Category
 
-Jika `assetCategory` kosong, sistem otomatis membuat kategori:
+**PENTING**: Sistem akan **SELALU** menggunakan format asset category standar:
 ```
 Format: "Asset Items - {CompanyAbbr}"
 Contoh: "Asset Items - PEB"
 ```
+
+❌ Input user untuk `assetCategory` akan **DIABAIKAN**  
+✅ Sistem otomatis memilih kategori berdasarkan company  
+✅ Jika kategori belum ada, sistem otomatis membuatnya
 
 ---
 
@@ -143,7 +147,17 @@ Contoh: "Asset Items - PEB"
 
 ### Ketika Purchase Invoice di-Submit
 
-1. **Asset Category Creation** (jika belum ada)
+1. **Standardized Asset Category** (WAJIB)
+   ```
+   Format: "Asset Items - {CompanyAbbr}"
+   Contoh: "Asset Items - PEB"
+   
+   ✅ Sistem otomatis cek apakah kategori sudah ada
+   ✅ Jika belum ada, otomatis dibuat dengan konfigurasi standar
+   ✅ Input user untuk assetCategory akan DIABAIKAN
+   ```
+
+2. **Asset Category Creation** (jika belum ada)
    ```json
    {
      "asset_category_name": "Asset Items - PEB",
@@ -160,7 +174,7 @@ Contoh: "Asset Items - PEB"
    }
    ```
 
-2. **Asset Document Creation**
+3. **Asset Document Creation**
    ```json
    {
      "doctype": "Asset",
@@ -170,7 +184,7 @@ Contoh: "Asset Items - PEB"
      "purchase_invoice": "PINV-2024-00001",
      "purchase_date": "2024-08-26",
      "gross_purchase_amount": 16500000,
-     "asset_category": "Asset Items - PEB",
+     "asset_category": "Asset Items - PEB", // ← SELALU menggunakan format standar
      "calculate_depreciation": 1,
      "depreciation_method": "Straight Line",
      "total_number_of_depreciations": 48,
@@ -179,7 +193,7 @@ Contoh: "Asset Items - PEB"
    }
    ```
 
-3. **Asset Submission & Depreciation Start**
+4. **Asset Submission & Depreciation Start**
    - Asset document di-submit otomatis
    - Depresiasi mulai berjalan sesuai jadwal
    - Depreciation schedule terbuat otomatis
@@ -227,6 +241,27 @@ Monthly Depreciation (otomatis):
 - ✅ Building improvements
 - ✅ Software licenses (yang capitalized)
 
+### ⚠️ PENTING: Standardized Asset Category
+
+**Sistem menggunakan kategori asset yang sudah terstandardisasi:**
+
+```
+Format: "Asset Items - {CompanyAbbr}"
+
+Contoh berdasarkan company:
+- PT Expromt Bernada → "Asset Items - PEB"
+- PT Teknologi Indonesia → "Asset Items - PTI"
+- CV Maju Jaya → "Asset Items - CMJ"
+```
+
+**Algoritma Sistem:**
+1. 🔍 Cek apakah kategori `Asset Items - {abbr}` sudah ada di ERPNext
+2. ❌ Jika belum ada → Buat kategori baru dengan konfigurasi standar
+3. ✅ Jika sudah ada → Langsung gunakan kategori tersebut
+4. 🎯 **Semua asset item WAJIB menggunakan kategori ini**
+
+**Input user untuk `assetCategory` akan DIABAIKAN!**
+
 ### Naming Convention untuk Asset
 
 ```
@@ -270,7 +305,7 @@ Contoh:
             "itemCode": "LAPTOP-DELL-001",
             "isAsset": true,
             "assetName": "Laptop Dell - IT Dept #001",
-            "assetCategory": "Electronic Equipments",
+            "assetCategory": "Electronic Equipments", // ⚠️ DIABAIKAN - sistem pakai "Asset Items - PEB"
             "usefulLifeMonths": 48,
             "depreciationMethod": "Straight Line"
         },
@@ -362,14 +397,32 @@ GET /api/erpnext/items/company/{companyName}
 - [ ] Tentukan apakah item tersebut asset atau bukan
 - [ ] Siapkan item code yang unique
 - [ ] Untuk asset: tentukan nama spesifik dan masa manfaat
+- [ ] ⚠️ **TIDAK PERLU** input assetCategory - sistem otomatis mengatur
 - [ ] Pastikan company sudah sync dengan ERPNext
 
 ### After Transaction Submit:
 - [ ] Verify Purchase Invoice terbuat di ERPNext
-- [ ] Untuk asset: Check Asset document terbuat
+- [ ] Untuk asset: Check Asset document terbuat dengan kategori `Asset Items - {abbr}`
 - [ ] Verify depreciation schedule (untuk asset)
 - [ ] Monitor P&L impact sesuai expectation
 
 ---
 
-*Dokumentasi ini menjelaskan cara membuat dan mengelola item biasa vs item asset dalam sistem Rancak Finance Manager. Untuk pertanyaan lebih lanjut, hubungi tim development.*
+## 🎯 Key Changes - Standardized Asset Category
+
+**PERUBAHAN PENTING:**
+1. **Asset Category sekarang WAJIB** menggunakan format `Asset Items - {CompanyAbbr}`
+2. **Input user diabaikan** - sistem otomatis mengatur kategori
+3. **Auto-creation** jika kategori belum ada di ERPNext
+4. **Semua asset dalam satu kategori** per company untuk konsistensi
+
+**Keuntungan:**
+- ✅ Konsistensi kategori asset per company
+- ✅ Tidak ada error kategori tidak ditemukan
+- ✅ Setup accounting otomatis per company
+- ✅ Mudah monitoring asset per company
+- ✅ Standardized depreciation rules
+
+---
+
+*Dokumentasi ini menjelaskan cara membuat dan mengelola item biasa vs item asset dalam sistem Rancak Finance Manager dengan kategori asset yang terstandardisasi. Untuk pertanyaan lebih lanjut, hubungi tim development.*

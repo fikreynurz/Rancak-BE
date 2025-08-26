@@ -1585,20 +1585,21 @@ func (s *TransactionService) validateTransactionTypeForCompany(txType models.Tra
 // createERPNextAssetFromItem membuat dokumen Asset di ERPNext dari item transaksi
 // yang telah dibeli melalui Purchase Invoice.
 func (s *TransactionService) createERPNextAssetFromItem(item *models.TransactionItem, purchaseInvoice, company string, purchaseDate time.Time) error {
-	log.Printf("Creating Asset document for Item Code: %s", item.ItemCode)
+	log.Printf("🏗️ Creating Asset document for Item Code: %s", item.ItemCode)
 
 	// Get company abbreviation for asset category creation
 	abbr := s.getCompanyAbbrWithFallback(company)
+	log.Printf("📋 Company abbreviation: %s", abbr)
+
+	// WAJIB: Gunakan Asset Category dengan format "Asset Items - {abbr}"
+	// Tidak peduli apa yang diinput user, sistem akan menggunakan format standar ini
+	standardAssetCategory := fmt.Sprintf("Asset Items - %s", abbr)
+	log.Printf("📂 Using standardized asset category: %s (ignoring user input)", standardAssetCategory)
 
 	// Ensure Asset Category exists before creating Asset
-	assetCategoryName := item.AssetCategory
-	if assetCategoryName == "" {
-		assetCategoryName = fmt.Sprintf("Asset Items - %s", abbr)
-	}
-
-	if err := s.ensureAssetCategoryExists(assetCategoryName, company, abbr); err != nil {
-		log.Printf("⚠️ Warning: Failed to ensure asset category exists: %v", err)
-		// Continue with asset creation even if category creation fails
+	if err := s.ensureAssetCategoryExists(standardAssetCategory, company, abbr); err != nil {
+		log.Printf("❌ Failed to ensure asset category exists: %v", err)
+		return fmt.Errorf("failed to ensure asset category exists: %v", err)
 	}
 
 	// 1. Siapkan data untuk dokumen Asset
@@ -1610,14 +1611,24 @@ func (s *TransactionService) createERPNextAssetFromItem(item *models.Transaction
 		"purchase_invoice":      purchaseInvoice,
 		"purchase_date":         purchaseDate.Format("2006-01-02"),
 		"gross_purchase_amount": item.Total,
-		"asset_category":        assetCategoryName,
+		"asset_category":        standardAssetCategory, // Always use standardized category
 		// Informasi Depresiasi
 		"calculate_depreciation":        1,
-		"depreciation_method":           "Straight Line",       // atau ambil dari item.DepreciationMethod
+		"available_for_use_date":        purchaseDate.Format("2006-01-02"),
+		"is_existing_asset":             0,
+		"depreciation_start_date":       purchaseDate.Format("2006-01-02"),
 		"total_number_of_depreciations": item.UsefulLifeMonths, // e.g., 36 (untuk 3 tahun)
 		"frequency_of_depreciation":     1,                     // Depresiasi per bulan
-		"depreciation_start_date":       purchaseDate.Format("2006-01-02"),
 	}
+
+	// Set depreciation method if specified, otherwise use default
+	if item.DepreciationMethod != "" {
+		assetData["depreciation_method"] = item.DepreciationMethod
+	} else {
+		assetData["depreciation_method"] = "Straight Line"
+	}
+
+	log.Printf("📄 Asset data prepared: %+v", assetData)
 
 	// 2. Buat dokumen Asset di ERPNext
 	assetName, err := s.erpNextService.CreateDocument("Asset", assetData)
@@ -1630,13 +1641,13 @@ func (s *TransactionService) createERPNextAssetFromItem(item *models.Transaction
 	// 3. Submit dokumen Asset untuk memulai depresiasi
 	err = s.erpNextService.SubmitDocument("Asset", assetName)
 	if err != nil {
-		log.Printf("❌ Failed to submit Asset doc %s. Error: %v", assetName, err)
-		// Walaupun gagal submit, asetnya sudah terbuat. Bisa disubmit manual.
-		// Mengembalikan error agar bisa ditangani lebih lanjut jika perlu.
-		return fmt.Errorf("failed to submit asset document %s: %w", assetName, err)
+		log.Printf("⚠️ Warning: Asset created but submission failed: %v", err)
+		// Don't return error since asset is created, just log the warning
+		// User can manually submit the asset in ERPNext if needed
+	} else {
+		log.Printf("✅ Successfully submitted Asset document: %s", assetName)
 	}
 
-	log.Printf("✅ Successfully submitted Asset document: %s", assetName)
 	return nil
 }
 
