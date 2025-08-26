@@ -34,6 +34,46 @@ type TransactionItem struct {
 }
 ```
 
+## 📋 Structure Model ClientTransactionItem
+
+**Client Transaction Items** adalah versi simplified dari transaction items yang diisi oleh client sebelum transaksi di-record oleh recorder. Client items kemudian akan menjadi dasar bagi recorder untuk membuat transaction items yang lengkap.
+
+```go
+type ClientTransactionItem struct {
+    Base
+    TransactionID uint       `gorm:"column:transaction_id" json:"transactionId"`
+    
+    // Basic Item Information
+    Name          string     `json:"name"`
+    Quantity      float64    `json:"quantity"`
+    Unit          string     `json:"unit"`
+    Price         float64    `json:"price"`
+    Discount      float64    `json:"discount"`
+    Tax           float64    `json:"tax"`
+    Total         float64    `json:"total"`
+    Description   string     `json:"description"`
+    ItemCode      string     `json:"itemCode"`
+    RequiredBy    *time.Time `gorm:"column:required_by" json:"requiredBy"`
+
+    // Asset-specific fields (sama seperti TransactionItem)
+    IsAsset            bool   `gorm:"column:is_asset;default:false" json:"isAsset"`
+    AssetName          string `gorm:"column:asset_name" json:"assetName,omitempty"`
+    AssetCategory      string `gorm:"column:asset_category" json:"assetCategory,omitempty"`
+    UsefulLifeMonths   int    `gorm:"column:useful_life_months" json:"usefulLifeMonths,omitempty"`
+    DepreciationMethod string `gorm:"column:depreciation_method" json:"depreciationMethod,omitempty"`
+}
+```
+
+### Perbedaan ClientTransactionItem vs TransactionItem
+
+| Aspek | ClientTransactionItem | TransactionItem |
+|-------|----------------------|-----------------|
+| **Who fills** | Client saat create transaction | Recorder saat recording |
+| **Purpose** | Input initial items | Final recorded items |
+| **Asset support** | ✅ Full asset support | ✅ Full asset support |
+| **ERPNext sync** | ❌ Not synced | ✅ Synced to Purchase Invoice |
+| **Validation** | Basic validation | Full business validation |
+
 ---
 
 ## 🛒 1. Membuat Item Biasa (Regular Item)
@@ -387,6 +427,69 @@ GET /api/transactions/{id}
 
 # Get ERPNext items by company (untuk validation)
 GET /api/erpnext/items/company/{companyName}
+```
+
+## 🔧 10. Client Transaction Items API Endpoints
+
+Client Transaction Items memiliki endpoint tersendiri untuk client input sebelum recording:
+
+```bash
+# Add client items to transaction (by client)
+POST /api/transactions/{id}/client-items
+Content-Type: application/json
+
+# Get client items from transaction
+GET /api/transactions/{id}/client-items
+
+# Update/Replace all client items (implicitly via POST)
+POST /api/transactions/{id}/client-items
+```
+
+### Contoh Request Body untuk Client Items dengan Asset
+
+```json
+POST /api/transactions/37/client-items
+[
+    {
+        "name": "Kulkas Samsung 2 Pintu",
+        "quantity": 1,
+        "unit": "Unit", 
+        "price": 3600000,
+        "discount": 0,
+        "tax": 0,
+        "total": 3600000,
+        "description": "Kulkas untuk pantry kantor",
+        "itemCode": "KULKAS-SAMSUNG-001",
+        "requiredBy": "2024-09-15T00:00:00Z",
+        "isAsset": true,
+        "assetName": "Kulkas Samsung - Pantry Office #001",
+        "assetCategory": "Furniture", // ⚠️ Will be ignored, system uses "Asset Items - {abbr}"
+        "usefulLifeMonths": 60,
+        "depreciationMethod": "Straight Line"
+    },
+    {
+        "name": "Alat Tulis Kantor",
+        "quantity": 1,
+        "unit": "Paket",
+        "price": 250000,
+        "discount": 0,
+        "tax": 0,
+        "total": 250000,
+        "description": "Paket alat tulis untuk kantor",
+        "itemCode": "ATK-PAKET-001",
+        "isAsset": false
+    }
+]
+```
+
+### Response Success
+
+```json
+{
+    "success": true,
+    "message": "Client items added",
+    "data": null
+}
 ```
 
 ---

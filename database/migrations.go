@@ -102,6 +102,11 @@ func RunAllMigrations(db *gorm.DB) error {
 		return err
 	}
 
+	// Add asset-related fields to client_transaction_items table
+	if err := MigrationAddAssetFieldsToClientTransactionItems(db); err != nil {
+		return err
+	}
+
 	return nil
 }
 
