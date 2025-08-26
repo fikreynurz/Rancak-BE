@@ -31,7 +31,6 @@ func main() {
 	} // Initialize services
 	erpNextService := services.NewERPNextService(cfg)
 	erpNextProxyService := services.NewERPNextProxyService()
-	erpNextProxyHandler := handlers.NewERPNextProxyHandler(erpNextProxyService)
 	userInfoService := services.NewUserInfoService(db)
 
 	// Initialize FCM service
@@ -48,6 +47,9 @@ func main() {
 
 	notificationService := services.NewNotificationService(db, userInfoService, fcmService)
 	transactionService := services.NewTransactionService(db, erpNextService, userInfoService, notificationService)
+
+	// Initialize ERPNext proxy handler with transaction service dependency
+	erpNextProxyHandler := handlers.NewERPNextProxyHandler(erpNextProxyService, transactionService)
 	quotaService := services.NewQuotaService(db)
 	userService := services.NewUserService(db)
 	fileService := services.NewFileService(os.Getenv("UPLOAD_DIR"), os.Getenv("API_URL_OPEN_FILE"), os.Getenv("OCR_API_KEY"), transactionService)

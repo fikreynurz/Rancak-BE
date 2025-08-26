@@ -1186,6 +1186,12 @@ func (s *TransactionService) getCompanyAbbrWithFallback(company string) string {
 	return abbr
 }
 
+// GetCompanyAbbrWithFallback is a public method to get company abbreviation
+// with fallback generation for external use
+func (s *TransactionService) GetCompanyAbbrWithFallback(company string) string {
+	return s.getCompanyAbbrWithFallback(company)
+}
+
 // generateAbbrFromCompanyName generates abbreviation from company name as fallback
 func (s *TransactionService) generateAbbrFromCompanyName(companyName string) string {
 	// Remove common prefixes and suffixes

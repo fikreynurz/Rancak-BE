@@ -305,7 +305,7 @@ Contoh:
             "itemCode": "LAPTOP-DELL-001",
             "isAsset": true,
             "assetName": "Laptop Dell - IT Dept #001",
-            "assetCategory": "Electronic Equipments", // ⚠️ DIABAIKAN - sistem pakai "Asset Items - PEB"
+            // ⚠️ TIDAK PERLU assetCategory - sistem otomatis set ke "Asset Items - PEB"
             "usefulLifeMonths": 48,
             "depreciationMethod": "Straight Line"
         },
@@ -324,7 +324,7 @@ Contoh:
 
 **Result:** 
 - Kertas A4 & Mouse → Langsung ke COGS
-- Laptop → Masuk ke Fixed Asset + Mulai depresiasi
+- Laptop → Masuk ke Fixed Asset dengan kategori "Asset Items - PEB" + Mulai depresiasi
 
 ---
 
