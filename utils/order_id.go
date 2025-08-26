@@ -38,10 +38,9 @@ func GenerateOrderID(lastSerialToday int) string {
 }
 
 // GeneratePaymentSkey generates a skey for payment URL in GTIP format
-// Format: "5bdai1" + base64(transactionId|userPk) to keep it shorter
-func GeneratePaymentSkey(transactionId, userPk string) string {
-	// Use only transaction ID and user PK to keep it shorter
-	raw := transactionId + "|" + userPk
+// Format: "5bdai1" + base64(transactionId|accessToken)
+func GeneratePaymentSkey(transactionId, accessToken string) string {
+	raw := transactionId + "|" + accessToken
 	b64 := base64.StdEncoding.EncodeToString([]byte(raw))
 	return "5bdai1" + b64
 }
