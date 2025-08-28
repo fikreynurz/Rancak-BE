@@ -931,14 +931,19 @@ func (s *ERPNextService) ItemExists(itemCode string) (bool, error) {
 
 func (s *ERPNextService) CreateItem(item map[string]interface{}) error {
 	itemData := map[string]interface{}{
-		"doctype":           "Item",
-		"item_code":         item["item_code"],
-		"item_name":         item["item_name"],
-		"stock_uom":         item["uom"],
-		"uom":               item["uom"],
-		"is_stock_item":     1,
-		"item_group":        "Products",
-		"default_warehouse": item["warehouse"],
+		"doctype":            "Item",
+		"item_code":          item["item_code"],
+		"item_name":          item["item_name"],
+		"stock_uom":          item["uom"],
+		"uom":                item["uom"],
+		"is_stock_item":      item["is_stock_item"],
+		"description":        item["description"],
+		"item_group":         "Products",
+		"default_warehouse":  item["warehouse"],
+		"is_fixed_asset":     item["is_fixed_asset"],
+		"asset_category":     item["asset_category"],
+		"asset_name":         item["asset_name"],
+		"useful_life_months": item["useful_life_months"],
 	}
 
 	// Tambahkan expense_account jika warehouse dan company abbr tersedia

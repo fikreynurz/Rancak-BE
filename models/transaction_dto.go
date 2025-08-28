@@ -11,6 +11,7 @@ type TransactionDTO struct {
 	UserFullName        string                  `json:"userFullName"` // Nama lengkap pemilik transaksi
 	CompanyID           *uint                   `json:"companyId"`
 	CompanyName         string                  `json:"companyName"`         // Nama company
+	CompanyAbbr         string                  `json:"companyAbbr,omitempty"`
 	CompanyBusinessType string                  `json:"companyBusinessType"` // Business type company
 	Type                TransactionType         `json:"type"`
 	Status              TransactionStatus       `json:"status"`

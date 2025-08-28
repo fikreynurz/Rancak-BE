@@ -314,12 +314,22 @@ func main() {
 		}
 	}
 
+	// Check ERPNext connection on startup
+	if connected, err := erpNextService.TestConnection(); err != nil {
+		log.Printf("Warning: ERPNext connection failed on startup: %v", err)
+	} else if connected {
+		log.Println("Successfully connected to ERPNext on startup.")
+	} else {
+		log.Println("Warning: ERPNext connection check returned false on startup.")
+	}
+
 	// Start server
 	port := os.Getenv("PORT")
 	if port == "" {
 		port = "8080"
 	}
 
+	log.Printf("Server starting on port %s", port)
 	if err := router.Run(":" + port); err != nil {
 		log.Fatalf("Failed to start server: %v", err)
 	}

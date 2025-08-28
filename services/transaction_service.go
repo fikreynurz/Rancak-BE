@@ -816,6 +816,12 @@ func (s *TransactionService) GetTransactionDTOByID(id uint) (*models.Transaction
 	}
 
 	dto := models.TransactionDTOFromTransaction(*transaction, userNames)
+
+	// Get and set company abbreviation
+	if transaction.CompanyID != nil && transaction.Company.Name != "" {
+		dto.CompanyAbbr = s.getCompanyAbbrWithFallback(transaction.Company.Name)
+	}
+
 	return &dto, nil
 }
 
