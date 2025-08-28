@@ -285,7 +285,12 @@ func main() {
 			paymentRoutes.POST("/transactions", middleware.APIAccessLogger("POST /api/payments/transactions"), paymentHandler.CreatePaymentTransaction)
 			paymentRoutes.GET("/transactions", middleware.APIAccessLogger("GET /api/payments/transactions"), paymentHandler.ListPaymentTransactions)
 			paymentRoutes.GET("/transactions/:transactionId", middleware.APIAccessLogger("GET /api/payments/transactions/:transactionId"), paymentHandler.GetPaymentTransaction)
+			paymentRoutes.GET("/transactions/order/:orderId", middleware.APIAccessLogger("GET /api/payments/transactions/order/:orderId"), paymentHandler.GetPaymentTransactionByOrderId)
 		}
+
+		// GTIP-PAYMENT compatible endpoint (exact match with external API spec)
+		// This endpoint matches the GTIP-PAYMENT API documentation format
+		api.GET("/transactions/services-get-transaction/:orderId", middleware.APIAccessLogger("GET /api/transactions/services-get-transaction/:orderId"), paymentHandler.GetTransactionStatusFromGTIP)
 
 		// Payment webhook routes (public - no authentication required)
 		api.POST("/payments/webhook/status", middleware.APIAccessLogger("POST /api/payments/webhook/status"), paymentHandler.UpdatePaymentStatus)

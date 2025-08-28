@@ -25,7 +25,7 @@ type PaymentTransaction struct {
 	Amount        float64       `gorm:"not null" json:"amount"`
 	Status        PaymentStatus `gorm:"default:'pending'" json:"status"`
 	PaymentUrl    string        `gorm:"type:text" json:"paymentUrl"` // Template URL
-	Skey          string        `gorm:"type:text" json:"skey"`       // Actual skey for payment URL
+	Skey          string        `gorm:"type:text" json:"skey"`       // Actual skey for payment URL (supports long JWT tokens)
 	ExpiresAt     time.Time     `json:"expiresAt"`
 	PaidAt        *time.Time    `json:"paidAt,omitempty"`
 	FailedAt      *time.Time    `json:"failedAt,omitempty"`

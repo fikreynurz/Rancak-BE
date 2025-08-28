@@ -121,7 +121,7 @@ CREATE TABLE payment_transactions (
     user_pk BIGINT NOT NULL,
     tenant_pk BIGINT NOT NULL,
     total_amount DECIMAL(15,2) NOT NULL DEFAULT 0.00,
-    status ENUM('PENDING', 'PROCESSING', 'PAID', 'FAILED', 'EXPIRED', 'CANCELLED') NOT NULL DEFAULT 'PENDING',
+    status ENUM('PENDING', 'PROCESSING', 'PAID', 'FAILED', 'EXPIRED', 'CANCELED') NOT NULL DEFAULT 'PENDING',
     payment_url TEXT NULL,
     gtip_transaction_id VARCHAR(255) NULL,
     expires_at TIMESTAMP NULL,
