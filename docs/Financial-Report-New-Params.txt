@@ -1,0 +1,460 @@
+URL: GET /api/reports/financial?type=BS&from=2025-08-01&to=2025-08-31
+HEADER: Authorization Bearer
+
+Response:
+{
+    "company_info": {
+        "business_type": "service",
+        "id": 5,
+        "name": "pt cahaya light",
+        "user_gtip_id": "7dc6590c-6ff9-4b0c-9818-9b54d2f84e6a"
+    },
+    "financial_data": {
+        "result": [
+            {
+                "account": "Application of Funds (Assets) - PCL",
+                "account_name": "Application of Funds (Assets)",
+                "account_type": "",
+                "currency": "IDR",
+                "dec_2025": 1456290,
+                "has_value": true,
+                "include_in_gross": 0,
+                "indent": 0,
+                "is_group": 1,
+                "opening_balance": 0,
+                "parent_account": "",
+                "total": 1456290,
+                "year_end_date": "2025-12-31",
+                "year_start_date": "2025-01-01"
+            },
+            {
+                "account": "Current Assets - PCL",
+                "account_name": "Current Assets",
+                "account_type": "",
+                "currency": "IDR",
+                "dec_2025": 256290,
+                "has_value": true,
+                "include_in_gross": 0,
+                "indent": 1,
+                "is_group": 1,
+                "opening_balance": 0,
+                "parent_account": "Application of Funds (Assets) - PCL",
+                "total": 256290,
+                "year_end_date": "2025-12-31",
+                "year_start_date": "2025-01-01"
+            },
+            {
+                "account": "Accounts Receivable - PCL",
+                "account_name": "Accounts Receivable",
+                "account_type": "",
+                "currency": "IDR",
+                "dec_2025": 256290,
+                "has_value": true,
+                "include_in_gross": 0,
+                "indent": 2,
+                "is_group": 1,
+                "opening_balance": 0,
+                "parent_account": "Current Assets - PCL",
+                "total": 256290,
+                "year_end_date": "2025-12-31",
+                "year_start_date": "2025-01-01"
+            },
+            {
+                "account": "Debtors - PCL",
+                "account_name": "Debtors",
+                "account_type": "Receivable",
+                "currency": "IDR",
+                "dec_2025": 256290,
+                "has_value": true,
+                "include_in_gross": 0,
+                "indent": 3,
+                "is_group": 0,
+                "opening_balance": 0,
+                "parent_account": "Accounts Receivable - PCL",
+                "total": 256290,
+                "year_end_date": "2025-12-31",
+                "year_start_date": "2025-01-01"
+            },
+            {
+                "account": "Fixed Assets - PCL",
+                "account_name": "Fixed Assets",
+                "account_type": "",
+                "currency": "IDR",
+                "dec_2025": 1200000,
+                "has_value": true,
+                "include_in_gross": 0,
+                "indent": 1,
+                "is_group": 1,
+                "opening_balance": 0,
+                "parent_account": "Application of Funds (Assets) - PCL",
+                "total": 1200000,
+                "year_end_date": "2025-12-31",
+                "year_start_date": "2025-01-01"
+            },
+            {
+                "account": "Office Equipments - PCL",
+                "account_name": "Office Equipments",
+                "account_type": "Fixed Asset",
+                "currency": "IDR",
+                "dec_2025": 1200000,
+                "has_value": true,
+                "include_in_gross": 0,
+                "indent": 2,
+                "is_group": 0,
+                "opening_balance": 0,
+                "parent_account": "Fixed Assets - PCL",
+                "total": 1200000,
+                "year_end_date": "2025-12-31",
+                "year_start_date": "2025-01-01"
+            },
+            {
+                "account": "'Total Asset (Debit)'",
+                "account_name": "'Total Asset (Debit)'",
+                "currency": "IDR",
+                "dec_2025": 1456290,
+                "opening_balance": 0,
+                "total": 1456290
+            },
+            {},
+            {
+                "account": "Source of Funds (Liabilities) - PCL",
+                "account_name": "Source of Funds (Liabilities)",
+                "account_type": "",
+                "currency": "IDR",
+                "dec_2025": 1200000,
+                "has_value": true,
+                "include_in_gross": 0,
+                "indent": 0,
+                "is_group": 1,
+                "opening_balance": -0,
+                "parent_account": "",
+                "total": 1200000,
+                "year_end_date": "2025-12-31",
+                "year_start_date": "2025-01-01"
+            },
+            {
+                "account": "Current Liabilities - PCL",
+                "account_name": "Current Liabilities",
+                "account_type": "",
+                "currency": "IDR",
+                "dec_2025": 1200000,
+                "has_value": true,
+                "include_in_gross": 0,
+                "indent": 1,
+                "is_group": 1,
+                "opening_balance": -0,
+                "parent_account": "Source of Funds (Liabilities) - PCL",
+                "total": 1200000,
+                "year_end_date": "2025-12-31",
+                "year_start_date": "2025-01-01"
+            },
+            {
+                "account": "Accounts Payable - PCL",
+                "account_name": "Accounts Payable",
+                "account_type": "",
+                "currency": "IDR",
+                "dec_2025": 1200000,
+                "has_value": true,
+                "include_in_gross": 0,
+                "indent": 2,
+                "is_group": 1,
+                "opening_balance": -0,
+                "parent_account": "Current Liabilities - PCL",
+                "total": 1200000,
+                "year_end_date": "2025-12-31",
+                "year_start_date": "2025-01-01"
+            },
+            {
+                "account": "Creditors - PCL",
+                "account_name": "Creditors",
+                "account_type": "Payable",
+                "currency": "IDR",
+                "dec_2025": 1200000,
+                "has_value": true,
+                "include_in_gross": 0,
+                "indent": 3,
+                "is_group": 0,
+                "opening_balance": -0,
+                "parent_account": "Accounts Payable - PCL",
+                "total": 1200000,
+                "year_end_date": "2025-12-31",
+                "year_start_date": "2025-01-01"
+            },
+            {
+                "account": "'Total Liability (Credit)'",
+                "account_name": "'Total Liability (Credit)'",
+                "currency": "IDR",
+                "dec_2025": 1200000,
+                "opening_balance": 0,
+                "total": 1200000
+            },
+            {},
+            {
+                "account": "'Provisional Profit / Loss (Credit)'",
+                "account_name": "'Provisional Profit / Loss (Credit)'",
+                "currency": "IDR",
+                "dec_2025": 256290,
+                "total": 256290,
+                "warn_if_negative": true
+            },
+            {
+                "account": "'Total (Credit)'",
+                "account_name": "'Total (Credit)'",
+                "currency": "IDR",
+                "dec_2025": 1456290,
+                "total": 1456290,
+                "warn_if_negative": true
+            }
+        ],
+        "columns": [
+            {
+                "fieldname": "account",
+                "fieldtype": "Link",
+                "label": "Account",
+                "options": "Account",
+                "width": 300
+            },
+            {
+                "fieldname": "currency",
+                "fieldtype": "Link",
+                "hidden": 1,
+                "label": "Currency",
+                "options": "Currency"
+            },
+            {
+                "fieldname": "dec_2025",
+                "fieldtype": "Currency",
+                "label": "2025",
+                "options": "currency",
+                "width": 150
+            }
+        ],
+        "chart": {
+            "currency": "IDR",
+            "data": {
+                "datasets": [
+                    {
+                        "name": "Assets",
+                        "values": [
+                            1456290
+                        ]
+                    },
+                    {
+                        "name": "Liabilities",
+                        "values": [
+                            1200000
+                        ]
+                    }
+                ],
+                "labels": [
+                    "2025"
+                ]
+            },
+            "fieldtype": "Currency",
+            "options": "currency",
+            "type": "line"
+        },
+        "report_summary": [
+            {
+                "currency": "IDR",
+                "datatype": "Currency",
+                "label": "Total Asset",
+                "value": 1456290
+            },
+            {
+                "currency": "IDR",
+                "datatype": "Currency",
+                "label": "Total Liability",
+                "value": 1200000
+            },
+            {
+                "currency": "IDR",
+                "datatype": "Currency",
+                "label": "Total Equity",
+                "value": 0
+            },
+            {
+                "currency": "IDR",
+                "datatype": "Currency",
+                "indicator": "Green",
+                "label": "Provisional Profit / Loss (Credit)",
+                "value": 256290
+            }
+        ],
+        "execution_time": 0.090347
+    },
+    "message": "Financial report retrieved successfully",
+    "report_period": {
+        "from": "2025-08-01",
+        "to": "2025-08-31"
+    },
+    "report_type": "BS"
+}
+
+
+URL: GET /api/reports/financial?type=PL&from=2025-08-01&to=2025-08-31
+HEADER: Authorization Bearer
+
+Response:
+{
+    "company_info": {
+        "business_type": "service",
+        "id": 5,
+        "name": "pt cahaya light",
+        "user_gtip_id": "7dc6590c-6ff9-4b0c-9818-9b54d2f84e6a"
+    },
+    "financial_data": {
+        "result": [
+            {
+                "account": "Income - PCL",
+                "account_name": "Income",
+                "account_type": "",
+                "currency": "IDR",
+                "dec_2025": 256290,
+                "has_value": true,
+                "include_in_gross": 0,
+                "indent": 0,
+                "is_group": 1,
+                "opening_balance": -0,
+                "parent_account": "",
+                "total": 256290,
+                "year_end_date": "2025-12-31",
+                "year_start_date": "2025-01-01"
+            },
+            {
+                "account": "Direct Income - PCL",
+                "account_name": "Direct Income",
+                "account_type": "",
+                "currency": "IDR",
+                "dec_2025": 256290,
+                "has_value": true,
+                "include_in_gross": 0,
+                "indent": 1,
+                "is_group": 1,
+                "opening_balance": -0,
+                "parent_account": "Income - PCL",
+                "total": 256290,
+                "year_end_date": "2025-12-31",
+                "year_start_date": "2025-01-01"
+            },
+            {
+                "account": "Sales - PCL",
+                "account_name": "Sales",
+                "account_type": "",
+                "currency": "IDR",
+                "dec_2025": 256290,
+                "has_value": true,
+                "include_in_gross": 0,
+                "indent": 2,
+                "is_group": 0,
+                "opening_balance": -0,
+                "parent_account": "Direct Income - PCL",
+                "total": 256290,
+                "year_end_date": "2025-12-31",
+                "year_start_date": "2025-01-01"
+            },
+            {
+                "account": "'Total Income (Credit)'",
+                "account_name": "'Total Income (Credit)'",
+                "currency": "IDR",
+                "dec_2025": 256290,
+                "opening_balance": 0,
+                "total": 256290
+            },
+            {},
+            {
+                "account": "'Profit for the year'",
+                "account_name": "'Profit for the year'",
+                "currency": "IDR",
+                "dec_2025": 256290,
+                "total": 256290,
+                "warn_if_negative": true
+            }
+        ],
+        "columns": [
+            {
+                "fieldname": "account",
+                "fieldtype": "Link",
+                "label": "Account",
+                "options": "Account",
+                "width": 300
+            },
+            {
+                "fieldname": "currency",
+                "fieldtype": "Link",
+                "hidden": 1,
+                "label": "Currency",
+                "options": "Currency"
+            },
+            {
+                "fieldname": "dec_2025",
+                "fieldtype": "Currency",
+                "label": "2025",
+                "options": "currency",
+                "width": 150
+            }
+        ],
+        "chart": {
+            "currency": "IDR",
+            "data": {
+                "datasets": [
+                    {
+                        "name": "Income",
+                        "values": [
+                            256290
+                        ]
+                    },
+                    {
+                        "name": "Net Profit/Loss",
+                        "values": [
+                            256290
+                        ]
+                    }
+                ],
+                "labels": [
+                    "2025"
+                ]
+            },
+            "fieldtype": "Currency",
+            "options": "currency",
+            "type": "line"
+        },
+        "report_summary": [
+            {
+                "currency": "IDR",
+                "datatype": "Currency",
+                "label": "Total Income This Year",
+                "value": 256290
+            },
+            {
+                "type": "separator",
+                "value": "-"
+            },
+            {
+                "currency": "IDR",
+                "datatype": "Currency",
+                "label": "Total Expense This Year",
+                "value": 0
+            },
+            {
+                "color": "blue",
+                "type": "separator",
+                "value": "="
+            },
+            {
+                "currency": "IDR",
+                "datatype": "Currency",
+                "indicator": "Green",
+                "label": "Profit This Year",
+                "value": 256290
+            }
+        ],
+        "execution_time": 0.054073
+    },
+    "message": "Financial report retrieved successfully",
+    "report_period": {
+        "from": "2025-08-01",
+        "to": "2025-08-31"
+    },
+    "report_type": "PL"
+}

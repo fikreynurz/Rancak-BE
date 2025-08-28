@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/url"
+	"time"
 
 	"github.com/gin-gonic/gin"
 )
@@ -74,18 +76,28 @@ func (h *ERPNextProxyHandler) CreateItem(c *gin.Context) {
 
 	// Auto-set asset category untuk item yang merupakan asset
 	if err := h.setStandardAssetCategory(requestBody); err != nil {
-		log.Printf("⚠️ Warning: Failed to set standard asset category: %v", err)
-		// Continue with item creation even if asset category setting fails
+		log.Printf("❌ CreateItem: Failed to set standard asset category: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"error":   "Failed to process asset category",
+			"details": err.Error(),
+		})
+		return
 	}
 
 	log.Printf("🔍 CreateItem: Modified request body: %+v", requestBody)
 
 	data, err := h.ProxyService.ProxyPostRequest("/resource/Item", requestBody)
 	if err != nil {
+		// The error from ProxyPostRequest now often includes the response body
 		log.Printf("❌ CreateItem: ERPNext API error: %v", err)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create item in ERPNext"})
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"error":   "failed to create item in ERPNext",
+			"details": err.Error(), // Send the detailed error to the client
+		})
 		return
 	}
+
+	log.Printf("📦 ERPNext raw response: %s", string(data))
 
 	log.Printf("✅ CreateItem: Successfully created item in ERPNext")
 	c.Data(http.StatusOK, "application/json", data)
@@ -150,8 +162,70 @@ func (h *ERPNextProxyHandler) GetCompanies(c *gin.Context) {
 	c.Data(http.StatusOK, "application/json", data)
 }
 
+func (h *ERPNextProxyHandler) ensureAssetCategoryExists(categoryName string, companyName string, companyAbbr string, totalDepreciations int) error {
+	encodedCategoryName := url.PathEscape(categoryName)
+	checkURL := fmt.Sprintf("/resource/Asset Category/%s", encodedCategoryName)
+
+	log.Printf("🔍 Checking if Asset Category '%s' exists...", categoryName)
+	_, err := h.ProxyService.ProxyRequest(checkURL, "")
+
+	// Jika tidak ada error, berarti kategori sudah ada.
+	if err == nil {
+		log.Printf("✅ Asset Category '%s' already exists.", categoryName)
+		return nil
+	}
+
+	log.Printf("⚠️ Asset Category '%s' not found. Attempting to create it.", categoryName)
+
+	// Construct the request body
+	assetCategoryBody := map[string]interface{}{
+		"asset_category_name":           categoryName,
+		"depreciation_method":           "Straight Line",
+		"total_number_of_depreciations": totalDepreciations,
+		"custom_company":                companyName,
+		"accounts": []map[string]interface{}{
+			{
+				"company_name":                     companyName,
+				"fixed_asset_account":              fmt.Sprintf("Office Equipments - %s", companyAbbr),
+				"depreciation_expense_account":     fmt.Sprintf("Depreciation - %s", companyAbbr),
+				"accumulated_depreciation_account": fmt.Sprintf("Accumulated Depreciation - %s", companyAbbr),
+			},
+		},
+	}
+
+	log.Printf("📦 Attempting to create Asset Category with body: %+v", assetCategoryBody)
+	respData, createErr := h.ProxyService.ProxyPostRequest("/resource/Asset Category", assetCategoryBody)
+	if createErr != nil {
+		log.Printf("❌ Failed to create Asset Category '%s'. Error: %v. Response: %s", categoryName, createErr, string(respData))
+		return fmt.Errorf("failed to create asset category '%s': %w. ERPNext response: %s", categoryName, createErr, string(respData))
+	}
+
+	log.Printf("✅ Successfully posted request to create Asset Category '%s'.", categoryName)
+
+	// Polling Logic
+	maxRetries := 10
+	retryInterval := 500 * time.Millisecond
+	log.Printf("🔍 Starting polling to confirm Asset Category '%s' is available...", categoryName)
+
+	for i := 0; i < maxRetries; i++ {
+		log.Printf("...Polling attempt #%d", i+1)
+		_, checkErr := h.ProxyService.ProxyRequest(checkURL, "")
+		if checkErr == nil {
+			log.Printf("✅ Confirmed: Asset Category '%s' is now available.", categoryName)
+			return nil // Sukses, kategori sudah bisa diakses.
+		}
+		// delay
+		time.Sleep(retryInterval)
+	}
+	// --- POLLING LOGIC ENDS HERE ---
+
+	// Jika setelah semua percobaan kategori masih tidak ditemukan, lemparkan error.
+	log.Printf("❌ Polling failed. Asset Category '%s' not available after %d attempts.", categoryName, maxRetries)
+	return fmt.Errorf("asset category '%s' was not available after creation", categoryName)
+}
+
 // setStandardAssetCategory automatically sets asset category to "Asset Items - {abbr}" format
-// if the item is marked as an asset
+// if the item is marked as an asset. It will also ensure the category exists.
 func (h *ERPNextProxyHandler) setStandardAssetCategory(requestBody map[string]interface{}) error {
 	log.Printf("🔍 setStandardAssetCategory: Processing request body: %+v", requestBody)
 
@@ -215,8 +289,28 @@ func (h *ERPNextProxyHandler) setStandardAssetCategory(requestBody map[string]in
 	abbr := h.TransactionService.GetCompanyAbbrWithFallback(companyName)
 	log.Printf("🔍 setStandardAssetCategory: Company abbreviation: %s", abbr)
 
-	// Set standardized asset category
+	// Get total number of depreciations from the request, with a fallback.
+	var totalDepreciations int = 48 // Default value
+	if ulm, ok := requestBody["useful_life_months"]; ok {
+		if months, ok := ulm.(float64); ok { // JSON numbers are decoded as float64
+			totalDepreciations = int(months)
+			log.Printf("ℹ️ Using 'useful_life_months' from request for total depreciations: %d", totalDepreciations)
+		} else {
+			log.Printf("⚠️ Could not parse 'useful_life_months' (value: %v). Using default: %d", ulm, totalDepreciations)
+		}
+	} else {
+		log.Printf("⚠️ 'useful_life_months' not found in request. Using default: %d", totalDepreciations)
+	}
+
 	standardAssetCategory := fmt.Sprintf("Asset Items - %s", abbr)
+
+	// Ensure the asset category exists before trying to use it.
+	if err := h.ensureAssetCategoryExists(standardAssetCategory, companyName, abbr, totalDepreciations); err != nil {
+		log.Printf("❌ Could not ensure Asset Category '%s' exists. Aborting. Error: %v", standardAssetCategory, err)
+		return err // Stop processing if we can't create the category.
+	}
+
+	// Set standardized asset category
 	requestBody["asset_category"] = standardAssetCategory
 
 	// Ensure company field is set for ERPNext (use the company name we found)
