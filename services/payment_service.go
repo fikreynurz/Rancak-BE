@@ -302,6 +302,77 @@ func (s *PaymentService) GetPaymentTransaction(ctx context.Context, userPk int64
 	return resp, nil
 }
 
+// GetPaymentTransactionByOrderId retrieves a payment transaction by order ID
+func (s *PaymentService) GetPaymentTransactionByOrderId(ctx context.Context, userPk int64, orderId string) (*models.GetPaymentTransactionResponse, error) {
+	var paymentTx models.PaymentTransaction
+
+	query := s.db.Where("order_id = ?", orderId)
+	// If userPk is provided, filter by user
+	if userPk > 0 {
+		query = query.Where("user_pk = ?", userPk)
+	}
+
+	if err := query.Preload("Items").Preload("Fees").Preload("Deductions").First(&paymentTx).Error; err != nil {
+		if err == gorm.ErrRecordNotFound {
+			return nil, fmt.Errorf("payment transaction not found")
+		}
+		return nil, fmt.Errorf("failed to get payment transaction: %v", err)
+	}
+
+	// Convert fees and deductions
+	var fees []models.PaymentTransactionFeeDto
+	var deductions []models.PaymentTransactionFeeDto
+
+	for _, fee := range paymentTx.Fees {
+		if fee.Type == "fee" {
+			fees = append(fees, models.PaymentTransactionFeeDto{
+				Name:  fee.Name,
+				Value: fee.Value,
+			})
+		}
+	}
+
+	for _, deduction := range paymentTx.Deductions {
+		if deduction.Type == "deduction" {
+			deductions = append(deductions, models.PaymentTransactionFeeDto{
+				Name:  deduction.Name,
+				Value: deduction.Value,
+			})
+		}
+	}
+
+	resp := &models.GetPaymentTransactionResponse{
+		TransactionId: paymentTx.TransactionId,
+		OrderId:       paymentTx.OrderId,
+		Amount:        paymentTx.Amount,
+		Status:        string(paymentTx.Status),
+		PaymentUrl:    paymentTx.PaymentUrl,
+		ExpiresAt:     paymentTx.ExpiresAt.Format(time.RFC3339),
+		CreatedAt:     paymentTx.CreatedAt.Format(time.RFC3339),
+		Items:         paymentTx.Items,
+		Fees:          fees,
+		Deductions:    deductions,
+	}
+
+	if paymentTx.PaidAt != nil {
+		paidAtStr := paymentTx.PaidAt.Format(time.RFC3339)
+		resp.PaidAt = &paidAtStr
+	}
+
+	return resp, nil
+}
+
+// GetTransactionStatusFromGTIP gets detailed transaction status directly from GTIP API by order ID
+func (s *PaymentService) GetTransactionStatusFromGTIP(ctx context.Context, orderId string) (*gtip.GetTransactionStatusResponse, error) {
+	// Call GTIP API to get transaction status
+	gtipResp, err := s.gtipClient.GetTransactionStatus(ctx, orderId)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get transaction status from GTIP: %v", err)
+	}
+
+	return gtipResp, nil
+}
+
 // ListPaymentTransactions retrieves payment transactions with pagination
 func (s *PaymentService) ListPaymentTransactions(ctx context.Context, userPk int64, page, pageSize int, status string) (*models.PaymentTransactionListResponse, error) {
 	query := s.db.Model(&models.PaymentTransaction{}).Where("user_pk = ?", userPk)

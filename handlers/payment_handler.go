@@ -177,8 +177,14 @@ func (h *PaymentHandler) GetPaymentTransaction(c *gin.Context) {
 		return
 	}
 
-	userPk, ok := userPkInterface.(int64)
-	if !ok {
+	// Handle both uint and int64 types from context
+	var userPk int64
+	switch v := userPkInterface.(type) {
+	case uint:
+		userPk = int64(v)
+	case int64:
+		userPk = v
+	default:
 		c.JSON(http.StatusUnauthorized, models.NewErrorResponse(
 			http.StatusUnauthorized,
 			"Invalid user information",
@@ -221,6 +227,132 @@ func (h *PaymentHandler) GetPaymentTransaction(c *gin.Context) {
 	c.JSON(http.StatusOK, models.NewSuccessResponse(resp, "Payment transaction retrieved successfully"))
 }
 
+// GetPaymentTransactionByOrderId retrieves a payment transaction by order ID
+// @Summary Get Payment Transaction by Order ID
+// @Description Get payment transaction details by order ID
+// @Tags payments
+// @Produce json
+// @Param orderId path string true "Order ID"
+// @Success 200 {object} models.ResponseBody{data=models.GetPaymentTransactionResponse}
+// @Failure 400 {object} models.ResponseBody
+// @Failure 401 {object} models.ResponseBody
+// @Failure 404 {object} models.ResponseBody
+// @Failure 500 {object} models.ResponseBody
+// @Router /api/payments/transactions/order/{orderId} [get]
+func (h *PaymentHandler) GetPaymentTransactionByOrderId(c *gin.Context) {
+	// Get user from context
+	userPkInterface, exists := c.Get(models.GtipUserPkKey)
+	if !exists {
+		c.JSON(http.StatusUnauthorized, models.NewErrorResponse(
+			http.StatusUnauthorized,
+			"User not authenticated",
+			"Missing user information",
+		))
+		return
+	}
+
+	// Handle both uint and int64 types from context
+	var userPk int64
+	switch v := userPkInterface.(type) {
+	case uint:
+		userPk = int64(v)
+	case int64:
+		userPk = v
+	default:
+		c.JSON(http.StatusUnauthorized, models.NewErrorResponse(
+			http.StatusUnauthorized,
+			"Invalid user information",
+			"User PK is not valid",
+		))
+		return
+	}
+
+	// Get order ID from path
+	orderId := c.Param("orderId")
+	if orderId == "" {
+		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
+			http.StatusBadRequest,
+			"Invalid request",
+			"Order ID is required",
+		))
+		return
+	}
+
+	// Get payment transaction by order ID
+	resp, err := h.paymentService.GetPaymentTransactionByOrderId(c.Request.Context(), userPk, orderId)
+	if err != nil {
+		if err.Error() == "payment transaction not found" {
+			c.JSON(http.StatusNotFound, models.NewErrorResponse(
+				http.StatusNotFound,
+				"Transaction not found",
+				err.Error(),
+			))
+			return
+		}
+
+		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
+			http.StatusInternalServerError,
+			"Failed to get payment transaction",
+			err.Error(),
+		))
+		return
+	}
+
+	c.JSON(http.StatusOK, models.NewSuccessResponse(resp, "Payment transaction retrieved successfully"))
+}
+
+// GetTransactionStatusFromGTIP gets detailed transaction status from GTIP API
+// @Summary Get Transaction Status from GTIP
+// @Description Get detailed transaction status directly from GTIP API by order ID - matches GTIP-PAYMENT API spec
+// @Tags payments
+// @Produce json
+// @Param orderId path string true "Order ID"
+// @Success 200 {object} models.ResponseBody{data=gtip.GetTransactionStatusResponse}
+// @Failure 400 {object} models.ResponseBody
+// @Failure 401 {object} models.ResponseBody
+// @Failure 404 {object} models.ResponseBody
+// @Failure 500 {object} models.ResponseBody
+// @Router /api/transactions/services-get-transaction/{orderId} [get]
+func (h *PaymentHandler) GetTransactionStatusFromGTIP(c *gin.Context) {
+	// Get order ID from path
+	orderId := c.Param("orderId")
+	if orderId == "" {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"isSuccess": false,
+			"message":   "Order ID is required",
+			"errorCode": "0001",
+		})
+		return
+	}
+
+	// Get transaction status from GTIP API
+	resp, err := h.paymentService.GetTransactionStatusFromGTIP(c.Request.Context(), orderId)
+	if err != nil {
+		if strings.Contains(err.Error(), "not found") {
+			c.JSON(http.StatusNotFound, gin.H{
+				"isSuccess": false,
+				"message":   "Transaction not found",
+				"errorCode": "0002",
+			})
+			return
+		}
+
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"isSuccess": false,
+			"message":   "Failed to get transaction status",
+			"errorCode": "0003",
+		})
+		return
+	}
+
+	// Return GTIP-PAYMENT format response (exact match with documentation)
+	c.JSON(http.StatusOK, gin.H{
+		"isSuccess": true,
+		"message":   "OK",
+		"data":      resp,
+	})
+}
+
 // ListPaymentTransactions retrieves payment transactions with pagination
 // @Summary List Payment Transactions
 // @Description Get paginated list of payment transactions for the authenticated user
@@ -246,8 +378,14 @@ func (h *PaymentHandler) ListPaymentTransactions(c *gin.Context) {
 		return
 	}
 
-	userPk, ok := userPkInterface.(int64)
-	if !ok {
+	// Handle both uint and int64 types from context
+	var userPk int64
+	switch v := userPkInterface.(type) {
+	case uint:
+		userPk = int64(v)
+	case int64:
+		userPk = v
+	default:
 		c.JSON(http.StatusUnauthorized, models.NewErrorResponse(
 			http.StatusUnauthorized,
 			"Invalid user information",

@@ -274,7 +274,7 @@ Authorization: Bearer <jwt-token>
 |-----------|------|----------|---------|-------------|
 | page | number | No | 1 | Page number for pagination |
 | pageSize | number | No | 10 | Number of items per page (max: 100) |
-| status | string | No | - | Filter by status: pending, paid, failed, expired, cancelled |
+| status | string | No | - | Filter by status: pending, paid, failed, expired, canceled |
 
 **Success Response (200):**
 ```json
@@ -337,7 +337,7 @@ Content-Type: application/json
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
 | transactionId | string | Yes | Payment transaction ID |
-| status | string | Yes | New status: pending, paid, failed, expired, cancelled |
+| status | string | Yes | New status: pending, paid, failed, expired, canceled |
 | paidAt | string | No | Payment completion timestamp (ISO 8601) |
 | signature | string | No | Webhook signature for verification |
 
@@ -394,16 +394,16 @@ Final URL: `http://192.168.102.10:8102/?skey=5bdai1MjAyNTA4MjFYWFhYMDF8ZXlqc2Fsa
 PENDING → PAID (success)
        → FAILED (payment failed)
        → EXPIRED (timeout)
-       → CANCELLED (user cancelled)
+       → CANCELED (user canceled)
 ```
 
 ### Status Descriptions
 
 - **PENDING**: Payment transaction created, waiting for payment
-- **PAID**: Payment completed successfully
+- **PAID**: Payment completed successfully  
 - **FAILED**: Payment processing failed
 - **EXPIRED**: Payment expired due to timeout
-- **CANCELLED**: Payment cancelled by user or system
+- **CANCELED**: Payment canceled by user or system
 
 ---
 

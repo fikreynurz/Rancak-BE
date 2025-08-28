@@ -97,6 +97,11 @@ func RunAllMigrations(db *gorm.DB) error {
 		return err
 	}
 
+	// Fix skey column size to support long JWT tokens
+	if err := MigrationFixSkeyColumnSize(db); err != nil {
+		return err
+	}
+
 	// Add asset-related fields to transaction_items table
 	if err := MigrationAddAssetFieldsToTransactionItems(db); err != nil {
 		return err
