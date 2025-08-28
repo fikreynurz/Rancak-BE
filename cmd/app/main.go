@@ -286,6 +286,8 @@ func main() {
 			paymentRoutes.GET("/transactions", middleware.APIAccessLogger("GET /api/payments/transactions"), paymentHandler.ListPaymentTransactions)
 			paymentRoutes.GET("/transactions/:transactionId", middleware.APIAccessLogger("GET /api/payments/transactions/:transactionId"), paymentHandler.GetPaymentTransaction)
 			paymentRoutes.GET("/transactions/order/:orderId", middleware.APIAccessLogger("GET /api/payments/transactions/order/:orderId"), paymentHandler.GetPaymentTransactionByOrderId)
+			// Manual reconciliation route for updating payment status from GTIP
+			paymentRoutes.POST("/reconcile/:orderId", middleware.APIAccessLogger("POST /api/payments/reconcile/:orderId"), paymentHandler.ReconcilePaymentByOrderID)
 		}
 
 		// GTIP-PAYMENT compatible endpoint (exact match with external API spec)

@@ -345,6 +345,10 @@ func (h *PaymentHandler) GetTransactionStatusFromGTIP(c *gin.Context) {
 		return
 	}
 
+	// Auto-reconcile: Update our local database with the current status from GTIP
+	// This ensures that status changes are reflected in our system automatically
+	_ = h.paymentService.ReconcileStatusByOrderID(c.Request.Context(), orderId)
+
 	// Return GTIP-PAYMENT format response (exact match with documentation)
 	c.JSON(http.StatusOK, gin.H{
 		"isSuccess": true,
@@ -449,23 +453,32 @@ func (h *PaymentHandler) UpdatePaymentStatus(c *gin.Context) {
 		return
 	}
 
-	// Validate status
-	validStatuses := []string{"pending", "paid", "failed", "expired", "canceled"}
-	isValidStatus := false
-	for _, validStatus := range validStatuses {
-		if req.Status == validStatus {
-			isValidStatus = true
-			break
-		}
-	}
-	if !isValidStatus {
+	// Normalize and validate status (support multiple formats from different providers)
+	status := strings.ToLower(req.Status) // normalize to lowercase
+
+	// Map from various provider formats to internal status
+	switch status {
+	case "1", "pending":
+		status = "pending"
+	case "2", "paid", "success", "settlement":
+		status = "paid"
+	case "3", "failed", "failure":
+		status = "failed"
+	case "4", "expired", "timeout":
+		status = "expired"
+	case "5", "canceled", "cancelled":
+		status = "canceled"
+	default:
 		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
 			http.StatusBadRequest,
 			"Invalid status",
-			"Status must be one of: pending, paid, failed, expired, canceled",
+			"Status must be one of: pending, paid, failed, expired, canceled (received: "+req.Status+")",
 		))
 		return
 	}
+
+	// Update normalized status back to request
+	req.Status = status
 
 	// Update payment status
 	err := h.paymentService.UpdatePaymentStatus(c.Request.Context(), req)
@@ -488,4 +501,49 @@ func (h *PaymentHandler) UpdatePaymentStatus(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, models.NewSuccessResponse(nil, "Payment status updated successfully"))
+}
+
+// ReconcilePaymentByOrderID manually reconciles payment status with GTIP
+// @Summary Reconcile Payment Status
+// @Description Fetch payment status from GTIP and update local database
+// @Tags payments
+// @Produce json
+// @Param orderId path string true "Order ID"
+// @Success 200 {object} models.ResponseBody
+// @Failure 400 {object} models.ResponseBody
+// @Failure 404 {object} models.ResponseBody
+// @Failure 500 {object} models.ResponseBody
+// @Router /api/payments/reconcile/{orderId} [post]
+func (h *PaymentHandler) ReconcilePaymentByOrderID(c *gin.Context) {
+	orderId := c.Param("orderId")
+	if orderId == "" {
+		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
+			http.StatusBadRequest,
+			"Invalid request",
+			"Order ID is required",
+		))
+		return
+	}
+
+	// Reconcile payment status
+	err := h.paymentService.ReconcileStatusByOrderID(c.Request.Context(), orderId)
+	if err != nil {
+		if strings.Contains(err.Error(), "no payment transaction found") {
+			c.JSON(http.StatusNotFound, models.NewErrorResponse(
+				http.StatusNotFound,
+				"Transaction not found",
+				err.Error(),
+			))
+			return
+		}
+
+		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
+			http.StatusInternalServerError,
+			"Failed to reconcile payment status",
+			err.Error(),
+		))
+		return
+	}
+
+	c.JSON(http.StatusOK, models.NewSuccessResponse(nil, "Payment status reconciled successfully"))
 }

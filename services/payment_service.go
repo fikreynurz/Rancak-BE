@@ -259,6 +259,17 @@ func (s *PaymentService) GetPaymentTransaction(ctx context.Context, userPk int64
 		return nil, fmt.Errorf("failed to get payment transaction: %v", err)
 	}
 
+	// Auto-reconcile if transaction is pending and not expired yet
+	if paymentTx.Status == models.PaymentStatusPending && time.Now().Before(paymentTx.ExpiresAt) {
+		// Try to reconcile with GTIP (ignore errors, just continue with current data)
+		if err := s.ReconcileStatusByOrderID(ctx, paymentTx.OrderId); err == nil {
+			// Reload the transaction if reconciliation was successful
+			if err := query.Preload("Items").Preload("Fees").Preload("Deductions").First(&paymentTx).Error; err == nil {
+				// Successfully reloaded with updated status
+			}
+		}
+	}
+
 	// Convert fees and deductions
 	var fees []models.PaymentTransactionFeeDto
 	var deductions []models.PaymentTransactionFeeDto
@@ -317,6 +328,17 @@ func (s *PaymentService) GetPaymentTransactionByOrderId(ctx context.Context, use
 			return nil, fmt.Errorf("payment transaction not found")
 		}
 		return nil, fmt.Errorf("failed to get payment transaction: %v", err)
+	}
+
+	// Auto-reconcile if transaction is pending and not expired yet
+	if paymentTx.Status == models.PaymentStatusPending && time.Now().Before(paymentTx.ExpiresAt) {
+		// Try to reconcile with GTIP (ignore errors, just continue with current data)
+		if err := s.ReconcileStatusByOrderID(ctx, paymentTx.OrderId); err == nil {
+			// Reload the transaction if reconciliation was successful
+			if err := query.Preload("Items").Preload("Fees").Preload("Deductions").First(&paymentTx).Error; err == nil {
+				// Successfully reloaded with updated status
+			}
+		}
 	}
 
 	// Convert fees and deductions
@@ -406,6 +428,18 @@ func (s *PaymentService) ListPaymentTransactions(ctx context.Context, userPk int
 		return nil, fmt.Errorf("failed to get payment transactions: %v", err)
 	}
 
+	// Auto-reconcile pending transactions that are not expired yet
+	// This ensures when user opens history page, they see the most current status
+	for i := range paymentTxs {
+		if paymentTxs[i].Status == models.PaymentStatusPending && time.Now().Before(paymentTxs[i].ExpiresAt) {
+			// Try to reconcile with GTIP (ignore errors, just continue)
+			if err := s.ReconcileStatusByOrderID(ctx, paymentTxs[i].OrderId); err == nil {
+				// Reload this specific transaction to get updated status
+				s.db.Preload("Items").Preload("Fees").Preload("Deductions").First(&paymentTxs[i], paymentTxs[i].ID)
+			}
+		}
+	}
+
 	// Convert to response format
 	var transactions []models.GetPaymentTransactionResponse
 	for _, paymentTx := range paymentTxs {
@@ -436,6 +470,7 @@ func (s *PaymentService) ListPaymentTransactions(ctx context.Context, userPk int
 			OrderId:       paymentTx.OrderId,
 			Amount:        paymentTx.Amount,
 			Status:        string(paymentTx.Status),
+			PaymentUrl:    paymentTx.PaymentUrl, // Include PaymentUrl for "Lanjutkan Pembayaran" feature
 			ExpiresAt:     paymentTx.ExpiresAt.Format(time.RFC3339),
 			CreatedAt:     paymentTx.CreatedAt.Format(time.RFC3339),
 			Items:         paymentTx.Items,
@@ -499,6 +534,55 @@ func (s *PaymentService) UpdatePaymentStatus(ctx context.Context, req models.Upd
 
 	if err := s.db.Model(&paymentTx).Updates(updates).Error; err != nil {
 		return fmt.Errorf("failed to update payment status: %v", err)
+	}
+
+	return nil
+}
+
+// ReconcileStatusByOrderID fetches status from GTIP and updates the DB (manual reconciliation)
+func (s *PaymentService) ReconcileStatusByOrderID(ctx context.Context, orderId string) error {
+	// Get status from GTIP
+	gtipResp, err := s.gtipClient.GetTransactionStatus(ctx, orderId)
+	if err != nil {
+		return fmt.Errorf("failed to get GTIP status: %w", err)
+	}
+
+	// Map GTIP status to our internal status
+	status := strings.ToLower(gtipResp.Status)
+	switch status {
+	case "paid", "success", "settlement":
+		status = string(models.PaymentStatusPaid)
+	case "failed", "failure":
+		status = string(models.PaymentStatusFailed)
+	case "expired", "timeout":
+		status = string(models.PaymentStatusExpired)
+	case "canceled", "cancelled":
+		status = string(models.PaymentStatusCanceled)
+	default:
+		status = string(models.PaymentStatusPending)
+	}
+
+	// Prepare updates
+	updates := map[string]interface{}{
+		"status": status,
+	}
+
+	// Add paid_at timestamp if status is paid and we have the timestamp
+	if status == string(models.PaymentStatusPaid) && gtipResp.PaidAt != nil {
+		updates["paid_at"] = *gtipResp.PaidAt
+	}
+
+	// Update the payment transaction using transaction_id (more reliable)
+	result := s.db.Model(&models.PaymentTransaction{}).
+		Where("transaction_id = ?", gtipResp.TransactionId).
+		Updates(updates)
+
+	if result.Error != nil {
+		return fmt.Errorf("failed to update payment status: %w", result.Error)
+	}
+
+	if result.RowsAffected == 0 {
+		return fmt.Errorf("no payment transaction found with transaction_id: %s", gtipResp.TransactionId)
 	}
 
 	return nil
