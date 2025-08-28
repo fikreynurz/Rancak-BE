@@ -424,6 +424,96 @@ func (s *ERPNextService) GetProfitAndLossStatement(
 	return &wrapper.Message, nil
 }
 
+type BalanceSheetData struct {
+	Result        []map[string]interface{} `json:"result"`
+	Columns       []map[string]interface{} `json:"columns"`
+	Chart         map[string]interface{}   `json:"chart"`
+	ReportSummary []map[string]interface{} `json:"report_summary"`
+	ExecutionTime float64                  `json:"execution_time"`
+}
+
+// GetBalanceSheet mengambil Balance Sheet dari ERPNext
+// - company: nama atau ID Company di ERPNext
+// - asOfDate: format "YYYY-MM-DD"
+func (s *ERPNextService) GetBalanceSheet(
+	company, asOfDate string,
+) (*BalanceSheetData, error) {
+	log.Printf("🔍 Fetching Balance Sheet for company: %s, as of: %s", company, asOfDate)
+
+	if company == "" || asOfDate == "" {
+		return nil, fmt.Errorf("company and asOfDate cannot be empty")
+	}
+
+	year := strings.Split(asOfDate, "-")[0]
+
+	// PERBAIKAN: Tambahkan "from_date" untuk memenuhi validasi API ERPNext
+	filters := map[string]interface{}{
+		"company":                      company,
+		"period_start_date":            year + "-01-01", // Ganti dari 'from_date'
+		"period_end_date":              asOfDate,        // Ganti dari 'to_date'
+		"periodicity":                  "Yearly",
+		"accumulated_values":           1,
+		"include_default_book_entries": 1,
+		"from_fiscal_year":             year,
+		"to_fiscal_year":               year,
+		"selected_view":                "Report",
+		"cost_center":                  []string{},
+		"project":                      []string{},
+		"filter_based_on":              "Fiscal Year",
+	}
+
+	filtersJSON, err := json.Marshal(filters)
+	if err != nil {
+		return nil, fmt.Errorf("marshal Balance Sheet filters: %w", err)
+	}
+
+	params := url.Values{}
+	params.Set("report_name", "Balance Sheet")
+	params.Set("filters", string(filtersJSON))
+	params.Set("is_tree", "true")
+	params.Set("parent_field", "parent_account")
+
+	fullURL := fmt.Sprintf("%s/method/frappe.desk.query_report.run?%s", s.BaseURL, params.Encode())
+	log.Printf("📊 Balance Sheet Request URL: %s", fullURL)
+	log.Printf("📤 Balance Sheet Request filters: %s", string(filtersJSON))
+
+	req, err := http.NewRequest("GET", fullURL, nil)
+	if err != nil {
+		return nil, fmt.Errorf("create Balance Sheet request: %w", err)
+	}
+	req.Header.Set("Authorization", fmt.Sprintf("token %s:%s", s.APIKey, s.Secret))
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := s.Client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("exec Balance Sheet request: %w", err)
+	}
+	defer resp.Body.Close()
+
+	respBody, err := ioutil.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("read Balance Sheet response body: %w", err)
+	}
+
+	if resp.StatusCode >= 400 {
+		log.Printf("❌ ERPNext Balance Sheet API error (status %d): %s", resp.StatusCode, string(respBody))
+		return nil, fmt.Errorf("ERPNext Balance Sheet API error (status %d): %s", resp.StatusCode, string(respBody))
+	}
+
+	var wrapper struct {
+		Message BalanceSheetData `json:"message"`
+	}
+	if err := json.Unmarshal(respBody, &wrapper); err != nil {
+		log.Printf("❌ Failed to unmarshal Balance Sheet response: %v", err)
+		return nil, fmt.Errorf("decode Balance Sheet response failed: %w", err)
+	}
+
+	log.Printf("✅ Balance Sheet retrieved successfully. Result count: %d, Columns count: %d",
+		len(wrapper.Message.Result), len(wrapper.Message.Columns))
+
+	return &wrapper.Message, nil
+}
+
 // GetCompanyByUser retrieves company information based on user ID/GTIP ID
 // Note: This function assumes you have a custom field in ERPNext Company doctype to link to GTIP user ID
 func (s *ERPNextService) GetCompanyByUser(userID string) (map[string]interface{}, error) {

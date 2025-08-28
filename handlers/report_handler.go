@@ -5,6 +5,7 @@ import (
 	"finance-manager/services"
 	"log"
 	"net/http"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 )
@@ -25,6 +26,7 @@ func NewReportHandler(erpNextService *services.ERPNextService, reportService *se
 	}
 }
 
+// GetFinancialReport is a unified handler for both P&L and Balance Sheet reports.
 func (h *ReportHandler) GetFinancialReport(c *gin.Context) {
 	// Get user GTIP ID from authentication token
 	gtipID, exists := c.Get(models.GtipUserIDKey)
@@ -32,160 +34,161 @@ func (h *ReportHandler) GetFinancialReport(c *gin.Context) {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
 		return
 	}
-
 	userGTIPID := gtipID.(string)
 
-	// Get user's company from database using transaction service
+	// Get user's company from database
 	company, err := h.transactionService.GetCompanyByUserID(userGTIPID)
 	if err != nil {
-		c.JSON(http.StatusNotFound, gin.H{
-			"error": "Company not found for user: " + err.Error(),
-			"code":  "COMPANY_NOT_FOUND",
-		})
+		c.JSON(http.StatusNotFound, gin.H{"error": "Company not found for user: " + err.Error(), "code": "COMPANY_NOT_FOUND"})
 		return
 	}
 
-	// Use company name for ERPNext query
+	// --- LOGIKA BARU DIMULAI DI SINI ---
+
+	// Get query parameters
+	reportType := strings.ToUpper(c.Query("type")) // ex: "PL" or "BS"
+	start := c.Query("from")                       // ex: "2025-07-01"
+	end := c.Query("to")                           // ex: "2025-07-31"
 	companyName := company.Name
-	start := c.Query("from") // ex: "2025-07-01"
-	end := c.Query("to")     // ex: "2025-07-31"
 
-	// Log the company information
-	log.Printf("🏢 Getting financial report for company: %s (ID: %d, GTIP: %s)",
-		companyName, company.ID, userGTIPID)
-
-	// Validate date parameters
-	if start == "" || end == "" {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"error": "Missing required parameters: 'from' and 'to' date are required",
-			"code":  "MISSING_DATE_PARAMS",
-		})
+	// Validate report type
+	if reportType != "PL" && reportType != "BS" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid or missing 'type' parameter. Use 'PL' for Profit & Loss or 'BS' for Balance Sheet.", "code": "INVALID_REPORT_TYPE"})
 		return
 	}
 
-	// Validate company name is not empty
+	// Validate date parameters based on report type
+	if end == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Missing required parameter: 'to' date is required for all reports.", "code": "MISSING_DATE_PARAMS"})
+		return
+	}
+	if reportType == "PL" && start == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Missing required parameter: 'from' date is required for Profit & Loss report.", "code": "MISSING_DATE_PARAMS"})
+		return
+	}
 	if companyName == "" {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"error": "Company name is empty. Please ensure company is properly configured.",
-			"code":  "EMPTY_COMPANY_NAME",
-		})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Company name is empty. Please ensure company is properly configured.", "code": "EMPTY_COMPANY_NAME"})
 		return
 	}
 
-	log.Printf("📊 Requesting P&L report from ERPNext for period %s to %s", start, end)
+	var financialData interface{}
+	var reportErr error
 
-	// Get financial report from ERPNext using company name from user's relationship
-	data, err := h.erpNextService.GetProfitAndLossStatement(companyName, start, end)
-	if err != nil {
-		log.Printf("❌ ERPNext P&L error for company %s: %v", companyName, err)
+	// Switch logic based on the requested report type
+	switch reportType {
+	case "PL":
+		log.Printf("📊 Requesting P&L report from ERPNext for period %s to %s", start, end)
+		plData, plErr := h.erpNextService.GetProfitAndLossStatement(companyName, start, end)
+		if plErr != nil {
+			reportErr = plErr
+			break // Keluar dari switch untuk ditangani oleh error handler umum
+		}
+
+		// Logika fallback untuk P&L jika data kosong
+		hasData := false
+		if plData != nil && plData.Result != nil && len(plData.Result) > 0 {
+			hasData = true
+			log.Printf("✅ Standard P&L data retrieved successfully.")
+		} else {
+			log.Printf("⚠️ Standard P&L returned empty, attempting constructed P&L from GL...")
+			constructedData, constructErr := h.erpNextService.ConstructProfitAndLossFromGL(companyName)
+			if constructErr != nil {
+				reportErr = constructErr
+				break
+			}
+
+			// Transformasi data hasil konstruksi agar formatnya sama
+			transformedData, transformedOK := transformConstructedPL(constructedData)
+			if transformedOK {
+				plData = transformedData
+				hasData = true
+			}
+		}
+
+		if hasData {
+			financialData = plData
+		}
+
+	case "BS":
+		log.Printf("📊 Requesting Balance Sheet report from ERPNext as of %s", end)
+		// Memanggil service untuk Balance Sheet, menggunakan 'end' sebagai 'asOfDate'
+		bsData, bsErr := h.erpNextService.GetBalanceSheet(companyName, end)
+		if bsErr != nil {
+			reportErr = bsErr
+			break
+		}
+		financialData = bsData
+	}
+
+	// Penanganan Error Umum Setelah Switch
+	if reportErr != nil {
+		log.Printf("❌ ERPNext %s report error for company %s: %v", reportType, companyName, reportErr)
 		c.JSON(http.StatusBadGateway, gin.H{
-			"error":        "Failed to fetch financial report: " + err.Error(),
+			"error":        "Failed to fetch financial report: " + reportErr.Error(),
 			"code":         "ERPNEXT_ERROR",
 			"company_name": companyName,
 		})
 		return
 	}
 
-	// Check if the standard P&L report returned null or empty data
-	hasData := false
-	if data != nil && data.Result != nil && len(data.Result) > 0 {
-		hasData = true
-		log.Printf("✅ Standard P&L data retrieved successfully. Results: %d, Columns: %d", len(data.Result), len(data.Columns))
-	} else {
-		log.Printf("⚠️ Standard P&L returned null/empty data, attempting constructed P&L from GL...")
-	}
-
-	// If standard P&L has no data, try constructed P&L from General Ledger
-	if !hasData {
-		constructedData, constructErr := h.erpNextService.ConstructProfitAndLossFromGL(companyName)
-		if constructErr != nil {
-			log.Printf("❌ Constructed P&L also failed: %v", constructErr)
-			c.JSON(http.StatusBadGateway, gin.H{
-				"error":        "Both standard and constructed P&L reports failed: " + constructErr.Error(),
-				"code":         "ALL_PL_METHODS_FAILED",
-				"company_name": companyName,
-			})
-			return
-		}
-
-		// Check if constructed P&L has data
-		if constructedData != nil {
-			if message, ok := constructedData["message"].(map[string]interface{}); ok {
-				if doc, hasDoc := message["doc"]; hasDoc && doc != nil {
-					log.Printf("✅ Constructed P&L data retrieved successfully as fallback")
-
-					// Transform constructed data to match expected format
-					if docMap, isMap := doc.(map[string]interface{}); isMap {
-						totalIncome := 0.0
-						totalExpenses := 0.0
-
-						if income, ok := docMap["total_income"].(float64); ok {
-							totalIncome = income
-						}
-						if expenses, ok := docMap["total_expenses"].(float64); ok {
-							totalExpenses = expenses
-						}
-
-						// Create compatible data structure
-						data = &services.ProfitAndLossData{
-							Result: []map[string]interface{}{
-								{
-									"account": "Total Income",
-									"amount":  totalIncome,
-									"indent":  0,
-								},
-								{
-									"account": "Total Expenses",
-									"amount":  totalExpenses,
-									"indent":  0,
-								},
-								{
-									"account": "Net Profit/Loss",
-									"amount":  totalIncome - totalExpenses,
-									"indent":  0,
-								},
-							},
-							Columns: []map[string]interface{}{
-								{"fieldname": "account", "label": "Account", "width": 200},
-								{"fieldname": "amount", "label": "Amount (IDR)", "width": 150, "fieldtype": "Currency"},
-							},
-						}
-						hasData = true
-					}
-				}
-			}
-		}
-
-		if !hasData {
-			log.Printf("❌ Constructed P&L also returned no data")
-			c.JSON(http.StatusNotFound, gin.H{
-				"error":        "No financial data available for the specified period",
-				"code":         "NO_FINANCIAL_DATA",
-				"company_name": companyName,
-				"period":       start + " to " + end,
-			})
-			return
-		}
+	// Cek jika data akhir masih kosong
+	if financialData == nil {
+		log.Printf("❌ No financial data available for the specified criteria")
+		c.JSON(http.StatusNotFound, gin.H{
+			"error":        "No financial data available for the specified criteria",
+			"code":         "NO_FINANCIAL_DATA",
+			"company_name": companyName,
+		})
+		return
 	}
 
 	// Enhanced response with company information
 	response := gin.H{
 		"company_info": gin.H{
-			"id":              company.ID,
-			"name":            company.Name,
-			"business_type":   company.BusinessType,
-			"erp_next_synced": company.ERPNextSynced,
-			"user_gtip_id":    userGTIPID,
+			"id":            company.ID,
+			"name":          company.Name,
+			"business_type": company.BusinessType,
+			"user_gtip_id":  userGTIPID,
 		},
 		"report_period": gin.H{
 			"from": start,
 			"to":   end,
 		},
-		"financial_data": data,
-		"message":        "Financial report retrieved successfully for user's company",
+		"report_type":    reportType, // Menambahkan tipe laporan ke respons
+		"financial_data": financialData,
+		"message":        "Financial report retrieved successfully",
 	}
 
 	c.JSON(http.StatusOK, response)
+}
+
+func transformConstructedPL(constructedData map[string]interface{}) (*services.ProfitAndLossData, bool) {
+	if constructedData == nil {
+		return nil, false
+	}
+	if message, ok := constructedData["message"].(map[string]interface{}); ok {
+		if doc, hasDoc := message["doc"]; hasDoc && doc != nil {
+			if docMap, isMap := doc.(map[string]interface{}); isMap {
+				totalIncome, _ := docMap["total_income"].(float64)
+				totalExpenses, _ := docMap["total_expenses"].(float64)
+
+				data := &services.ProfitAndLossData{
+					Result: []map[string]interface{}{
+						{"account": "Total Income", "amount": totalIncome, "indent": 0},
+						{"account": "Total Expenses", "amount": totalExpenses, "indent": 0},
+						{"account": "Net Profit/Loss", "amount": totalIncome - totalExpenses, "indent": 0},
+					},
+					Columns: []map[string]interface{}{
+						{"fieldname": "account", "label": "Account", "width": 200},
+						{"fieldname": "amount", "label": "Amount (IDR)", "width": 150, "fieldtype": "Currency"},
+					},
+				}
+				log.Printf("✅ Constructed P&L data transformed successfully as fallback")
+				return data, true
+			}
+		}
+	}
+	return nil, false
 }
 
 // TestPL tests P&L connection for debugging
