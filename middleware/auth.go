@@ -180,6 +180,7 @@ func (a *AuthMiddleware) GtipProtectedHandler(c *gin.Context) {
 	userID, _ := userData["id"].(string)
 	email, _ := userData["email"].(string)
 	pk, _ := userData["pk"].(float64)
+	tenantPk, _ := userData["tenantPk"].(float64)
 	roleCodes, _ := userData["roleCodes"].([]interface{})
 
 	// Extract tenant information
@@ -211,6 +212,7 @@ func (a *AuthMiddleware) GtipProtectedHandler(c *gin.Context) {
 	c.Set(models.GtipUserIDKey, userID)
 	c.Set(models.GtipUserEmailKey, email)
 	c.Set(models.GtipUserPkKey, uint(pk))
+	c.Set(models.GtipUserTenantPKKey, int64(tenantPk)) // Add TenantPK to context
 	c.Set(models.GtipUserRoleKey, roleCodesStr)
 	c.Set(models.GtipUserTenantIDKey, tenantID)
 
@@ -220,6 +222,7 @@ func (a *AuthMiddleware) GtipProtectedHandler(c *gin.Context) {
 		Email:     email,
 		FullName:  userData["fullName"].(string),
 		PK:        uint(pk),
+		TenantPK:  uint(tenantPk),
 		RoleCodes: roleCodesStr,
 		Tenant:    tenantName, // Use the extracted tenant name
 	}
@@ -233,6 +236,8 @@ func (a *AuthMiddleware) GtipProtectedHandler(c *gin.Context) {
 	// Update context with local user ID and tenant ID
 	c.Set(models.GtipUserPkKey, localUser.ID)
 	c.Set(models.GtipUserTenantIDKey, localUser.TenantID)
+	// Ensure TenantPK from GTIP is authoritative
+	c.Set(models.GtipUserTenantPKKey, int64(tenantPk))
 
 	c.Next()
 }

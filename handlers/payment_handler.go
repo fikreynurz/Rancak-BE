@@ -4,12 +4,42 @@ import (
 	"finance-manager/config"
 	"finance-manager/models"
 	"finance-manager/services"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
 )
+
+// getAuth is a helper to extract authenticated user and tenant PKs from context.
+func getAuth(c *gin.Context) (userPk int64, tenantPk int64, err error) {
+	userPkUint := c.GetUint(models.GtipUserPkKey)
+	if userPkUint == 0 {
+		return 0, 0, fmt.Errorf("unauthenticated: user pk is zero")
+	}
+	userPk = int64(userPkUint)
+
+	tenantPkAny, ok := c.Get(models.GtipUserTenantPKKey)
+	if !ok {
+		return 0, 0, fmt.Errorf("unauthenticated: tenant pk missing")
+	}
+
+	switch v := tenantPkAny.(type) {
+	case int64:
+		tenantPk = v
+	case int:
+		tenantPk = int64(v)
+	default:
+		return 0, 0, fmt.Errorf("unauthenticated: tenant pk has invalid type")
+	}
+
+	if tenantPk == 0 {
+		return 0, 0, fmt.Errorf("unauthenticated: tenant pk is zero")
+	}
+
+	return
+}
 
 // PaymentHandler handles payment-related HTTP requests
 type PaymentHandler struct {
@@ -60,35 +90,9 @@ func (h *PaymentHandler) CreatePaymentTransaction(c *gin.Context) {
 		return
 	}
 
-	// Get user from context (from JWT middleware) - consistent with other handlers
-	userPk := c.GetUint(models.GtipUserPkKey)
-	if userPk == 0 {
-		c.JSON(http.StatusUnauthorized, gin.H{
-			"isSuccess": false,
-			"message":   "User not authenticated",
-			"errorCode": "0001",
-		})
-		return
-	}
-
-	// Get tenant ID from context for validation
-	tenantID, exists := c.Get(models.GtipUserTenantIDKey)
-	if !exists {
-		c.JSON(http.StatusUnauthorized, gin.H{
-			"isSuccess": false,
-			"message":   "Tenant ID not found",
-			"errorCode": "0002",
-		})
-		return
-	}
-
-	_, ok := tenantID.(string)
-	if !ok {
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"isSuccess": false,
-			"message":   "Invalid tenant ID format",
-			"errorCode": "0002",
-		})
+	userPk, tenantPk, err := getAuth(c)
+	if err != nil {
+		c.JSON(http.StatusUnauthorized, gin.H{"isSuccess": false, "message": err.Error()})
 		return
 	}
 
@@ -103,30 +107,10 @@ func (h *PaymentHandler) CreatePaymentTransaction(c *gin.Context) {
 		return
 	}
 
-	// SECURITY: Validate that frontend provided a valid tenant PK
-	if req.TenantPk == 0 {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"isSuccess": false,
-			"message":   "Tenant PK is required and must be provided by client",
-			"errorCode": "0006",
-		})
-		return
-	}
-
-	// Optional: If you want to restrict to specific mapping, uncomment this:
-	// expectedTenantPK := h.config.GetTenantPK(tenantIDStr)
-	// if expectedTenantPK != 0 && req.TenantPk != expectedTenantPK {
-	// 	c.JSON(http.StatusForbidden, gin.H{
-	// 		"isSuccess": false,
-	// 		"message":   "Tenant PK mismatch for tenant: " + tenantIDStr,
-	// 		"errorCode": "0007",
-	// 	})
-	// 	return
-	// }
-
-	// Ensure all invoices use the same tenant PK
+	// SECURITY: Override tenant PK from request with tenant PK from context
+	req.TenantPk = tenantPk
 	for i := range req.Invoices {
-		req.Invoices[i].TenantPk = req.TenantPk
+		req.Invoices[i].TenantPk = tenantPk
 	}
 
 	// Add default duration if not provided (12 hours = 43200 seconds)
@@ -134,8 +118,8 @@ func (h *PaymentHandler) CreatePaymentTransaction(c *gin.Context) {
 		req.Duration = 43200
 	}
 
-	// Create payment transaction (convert uint to int64)
-	resp, err := h.paymentService.CreatePaymentTransaction(c.Request.Context(), int64(userPk), accessToken, req)
+	// Create payment transaction
+	resp, err := h.paymentService.CreatePaymentTransaction(c.Request.Context(), userPk, accessToken, req)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"isSuccess": false,
@@ -166,30 +150,9 @@ func (h *PaymentHandler) CreatePaymentTransaction(c *gin.Context) {
 // @Failure 500 {object} models.ResponseBody
 // @Router /api/payments/transactions/{transactionId} [get]
 func (h *PaymentHandler) GetPaymentTransaction(c *gin.Context) {
-	// Get user from context
-	userPkInterface, exists := c.Get(models.GtipUserPkKey)
-	if !exists {
-		c.JSON(http.StatusUnauthorized, models.NewErrorResponse(
-			http.StatusUnauthorized,
-			"User not authenticated",
-			"Missing user information",
-		))
-		return
-	}
-
-	// Handle both uint and int64 types from context
-	var userPk int64
-	switch v := userPkInterface.(type) {
-	case uint:
-		userPk = int64(v)
-	case int64:
-		userPk = v
-	default:
-		c.JSON(http.StatusUnauthorized, models.NewErrorResponse(
-			http.StatusUnauthorized,
-			"Invalid user information",
-			"User PK is not valid",
-		))
+	userPk, tenantPk, err := getAuth(c)
+	if err != nil {
+		c.JSON(http.StatusUnauthorized, models.NewErrorResponse(http.StatusUnauthorized, "Authentication failed", err.Error()))
 		return
 	}
 
@@ -205,7 +168,7 @@ func (h *PaymentHandler) GetPaymentTransaction(c *gin.Context) {
 	}
 
 	// Get payment transaction
-	resp, err := h.paymentService.GetPaymentTransaction(c.Request.Context(), userPk, transactionId)
+	resp, err := h.paymentService.GetPaymentTransaction(c.Request.Context(), userPk, tenantPk, transactionId)
 	if err != nil {
 		if err.Error() == "payment transaction not found" {
 			c.JSON(http.StatusNotFound, models.NewErrorResponse(
@@ -240,30 +203,9 @@ func (h *PaymentHandler) GetPaymentTransaction(c *gin.Context) {
 // @Failure 500 {object} models.ResponseBody
 // @Router /api/payments/transactions/order/{orderId} [get]
 func (h *PaymentHandler) GetPaymentTransactionByOrderId(c *gin.Context) {
-	// Get user from context
-	userPkInterface, exists := c.Get(models.GtipUserPkKey)
-	if !exists {
-		c.JSON(http.StatusUnauthorized, models.NewErrorResponse(
-			http.StatusUnauthorized,
-			"User not authenticated",
-			"Missing user information",
-		))
-		return
-	}
-
-	// Handle both uint and int64 types from context
-	var userPk int64
-	switch v := userPkInterface.(type) {
-	case uint:
-		userPk = int64(v)
-	case int64:
-		userPk = v
-	default:
-		c.JSON(http.StatusUnauthorized, models.NewErrorResponse(
-			http.StatusUnauthorized,
-			"Invalid user information",
-			"User PK is not valid",
-		))
+	userPk, tenantPk, err := getAuth(c)
+	if err != nil {
+		c.JSON(http.StatusUnauthorized, models.NewErrorResponse(http.StatusUnauthorized, "Authentication failed", err.Error()))
 		return
 	}
 
@@ -279,7 +221,7 @@ func (h *PaymentHandler) GetPaymentTransactionByOrderId(c *gin.Context) {
 	}
 
 	// Get payment transaction by order ID
-	resp, err := h.paymentService.GetPaymentTransactionByOrderId(c.Request.Context(), userPk, orderId)
+	resp, err := h.paymentService.GetPaymentTransactionByOrderId(c.Request.Context(), userPk, tenantPk, orderId)
 	if err != nil {
 		if err.Error() == "payment transaction not found" {
 			c.JSON(http.StatusNotFound, models.NewErrorResponse(
@@ -371,30 +313,9 @@ func (h *PaymentHandler) GetTransactionStatusFromGTIP(c *gin.Context) {
 // @Failure 500 {object} models.ResponseBody
 // @Router /api/payments/transactions [get]
 func (h *PaymentHandler) ListPaymentTransactions(c *gin.Context) {
-	// Get user from context
-	userPkInterface, exists := c.Get(models.GtipUserPkKey)
-	if !exists {
-		c.JSON(http.StatusUnauthorized, models.NewErrorResponse(
-			http.StatusUnauthorized,
-			"User not authenticated",
-			"Missing user information",
-		))
-		return
-	}
-
-	// Handle both uint and int64 types from context
-	var userPk int64
-	switch v := userPkInterface.(type) {
-	case uint:
-		userPk = int64(v)
-	case int64:
-		userPk = v
-	default:
-		c.JSON(http.StatusUnauthorized, models.NewErrorResponse(
-			http.StatusUnauthorized,
-			"Invalid user information",
-			"User PK is not valid",
-		))
+	userPk, tenantPk, err := getAuth(c)
+	if err != nil {
+		c.JSON(http.StatusUnauthorized, models.NewErrorResponse(http.StatusUnauthorized, "Authentication failed", err.Error()))
 		return
 	}
 
@@ -416,7 +337,7 @@ func (h *PaymentHandler) ListPaymentTransactions(c *gin.Context) {
 	status := c.Query("status")
 
 	// Get payment transactions
-	resp, err := h.paymentService.ListPaymentTransactions(c.Request.Context(), userPk, page, pageSize, status)
+	resp, err := h.paymentService.ListPaymentTransactions(c.Request.Context(), userPk, tenantPk, page, pageSize, status)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
 			http.StatusInternalServerError,

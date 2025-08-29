@@ -18,10 +18,10 @@ const (
 // PaymentTransaction represents a payment transaction record
 type PaymentTransaction struct {
 	Base
-	TransactionId string        `gorm:"unique;not null" json:"transactionId"`
-	OrderId       string        `gorm:"not null" json:"orderId"`
+	TransactionId string        `gorm:"not null;index:uq_tenant_txn,unique" json:"transactionId"`
+	OrderId       string        `gorm:"not null;index:uq_tenant_order,unique" json:"orderId"`
 	UserPk        int64         `gorm:"not null;index" json:"userPk"`
-	TenantPk      int64         `gorm:"not null;index" json:"tenantPk"`
+	TenantPk      int64         `gorm:"not null;index:uq_tenant_txn,unique;index:uq_tenant_order,unique;index" json:"tenantPk"`
 	Amount        float64       `gorm:"not null" json:"amount"`
 	Status        PaymentStatus `gorm:"default:'pending'" json:"status"`
 	PaymentUrl    string        `gorm:"type:text" json:"paymentUrl"` // Template URL
@@ -53,4 +53,14 @@ type PaymentTransactionFee struct {
 	Name                 string  `gorm:"not null" json:"name"`
 	Value                float64 `gorm:"not null" json:"value"`
 	Type                 string  `gorm:"not null" json:"type"` // "fee" or "deduction"
+}
+
+// PaymentCredit represents a credit awarded to a user after a successful payment.
+// This is used to ensure idempotency for quota awards.
+type PaymentCredit struct {
+	ID            uint `gorm:"primaryKey"`
+	TransactionId string `gorm:"uniqueIndex"`
+	UserPk        int64
+	Units         int
+	CreatedAt     time.Time
 }

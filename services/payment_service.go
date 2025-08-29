@@ -8,11 +8,16 @@ import (
 	"finance-manager/utils"
 	"fmt"
 	"log"
+	"math"
 	"strings"
 	"time"
 
+	"github.com/golang-jwt/jwt/v4"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
+
+const floatEps = 0.0001
 
 // PaymentService handles payment operations
 type PaymentService struct {
@@ -31,44 +36,31 @@ func NewPaymentService(db *gorm.DB, gtipClient *gtip.Client, cfg *config.Config)
 }
 
 // getTodaySerialNumber gets the count of payment transactions created today
-// This will be used as the serial number for generating OrderID
 func (s *PaymentService) getTodaySerialNumber() (int, error) {
 	var count int64
 	today := time.Now().Format("2006-01-02")
-
-	err := s.db.Model(&models.PaymentTransaction{}).
-		Where("DATE(created_at) = ?", today).
-		Count(&count).Error
-
+	err := s.db.Model(&models.PaymentTransaction{}).Where("DATE(created_at) = ?", today).Count(&count).Error
 	if err != nil {
 		return 0, fmt.Errorf("failed to get today's serial number: %v", err)
 	}
-
 	return int(count), nil
 }
 
 // CreatePaymentTransaction creates a new payment transaction
 func (s *PaymentService) CreatePaymentTransaction(ctx context.Context, userPk int64, accessToken string, req models.CreatePaymentTransactionRequest) (*models.CreatePaymentTransactionResponse, error) {
-	// Validate request
 	if len(req.Invoices) == 0 {
 		return nil, fmt.Errorf("at least one invoice is required")
 	}
-
-	// Get tenant PK dynamically - NO HARDCODE
-	// The tenant PK should be passed from the handler based on user's actual tenant
 	if req.TenantPk == 0 {
 		return nil, fmt.Errorf("tenant PK is required and must be provided dynamically")
 	}
 
-	// Generate unique OrderID with format: {tahun-2000}{bulan}{hari}{5 random}{0}{serial per tanggal}
 	todaySerial, err := s.getTodaySerialNumber()
 	if err != nil {
 		return nil, fmt.Errorf("failed to get today's serial number: %v", err)
 	}
-
 	generatedOrderID := utils.GenerateOrderID(todaySerial)
 
-	// Calculate total amount and validate
 	var totalAmount float64
 	var gtipInvoices []gtip.CreateInvoiceDto
 
@@ -77,56 +69,34 @@ func (s *PaymentService) CreatePaymentTransaction(ctx context.Context, userPk in
 			return nil, fmt.Errorf("invoice %d must have at least one item", i+1)
 		}
 
-		// Validate userPk and tenantPk match in invoice
-		if invoice.UserPk != 0 && invoice.UserPk != userPk {
-			return nil, fmt.Errorf("invoice %d userPk mismatch: expected %d, got %d", i+1, userPk, invoice.UserPk)
-		}
-		if invoice.TenantPk != 0 && invoice.TenantPk != req.TenantPk {
-			return nil, fmt.Errorf("invoice %d tenantPk mismatch: expected %d, got %d", i+1, req.TenantPk, invoice.TenantPk)
-		}
-
-		// Convert items
 		var gtipItems []gtip.InvoiceItemDto
 		var itemsTotal float64
 		for _, item := range invoice.Items {
-			gtipItems = append(gtipItems, gtip.InvoiceItemDto{
-				Name:     item.Name,
-				Quantity: item.Quantity,
-				Price:    item.Price,
-			})
-			itemsTotal += item.Price
+			gtipItems = append(gtipItems, gtip.InvoiceItemDto{Name: item.Name, Quantity: item.Quantity, Price: item.Price})
+			itemsTotal += (item.Price * float64(item.Quantity)) // ✅ Corrected amount calculation
 		}
 
-		// Convert fees
 		var gtipFees []gtip.OrderFeeDto
 		var feesTotal float64
 		for _, fee := range invoice.Fees {
-			gtipFees = append(gtipFees, gtip.OrderFeeDto{
-				Name:  fee.Name,
-				Value: fee.Value,
-			})
+			gtipFees = append(gtipFees, gtip.OrderFeeDto{Name: fee.Name, Value: fee.Value})
 			feesTotal += fee.Value
 		}
 
-		// Convert deductions
 		var gtipDeductions []gtip.OrderFeeDto
 		var deductionsTotal float64
 		for _, deduction := range invoice.Deductions {
-			gtipDeductions = append(gtipDeductions, gtip.OrderFeeDto{
-				Name:  deduction.Name,
-				Value: deduction.Value,
-			})
+			gtipDeductions = append(gtipDeductions, gtip.OrderFeeDto{Name: deduction.Name, Value: deduction.Value})
 			deductionsTotal += deduction.Value
 		}
 
-		// Validate amount calculation
 		calculatedAmount := itemsTotal + feesTotal - deductionsTotal
-		if calculatedAmount != invoice.Amount {
+		if math.Abs(calculatedAmount-invoice.Amount) > floatEps { // ✅ Corrected float comparison
 			return nil, fmt.Errorf("invoice %d amount mismatch: expected %.2f, got %.2f", i+1, calculatedAmount, invoice.Amount)
 		}
 
 		gtipInvoices = append(gtipInvoices, gtip.CreateInvoiceDto{
-			OrderId:    generatedOrderID, // Use generated OrderID for all invoices
+			OrderId:    generatedOrderID,
 			UserPk:     userPk,
 			TenantPk:   req.TenantPk,
 			Items:      gtipItems,
@@ -134,17 +104,14 @@ func (s *PaymentService) CreatePaymentTransaction(ctx context.Context, userPk in
 			Deductions: gtipDeductions,
 			Amount:     invoice.Amount,
 		})
-
 		totalAmount += invoice.Amount
 	}
 
-	// Set default duration if not provided (12 hours = 43200 seconds)
 	duration := req.Duration
 	if duration == 0 {
-		duration = 43200
+		duration = 43200 // 12 hours
 	}
 
-	// Create GTIP transaction request
 	gtipReq := gtip.CreateTransactionDto{
 		UserPk:   userPk,
 		TenantPk: req.TenantPk,
@@ -152,31 +119,37 @@ func (s *PaymentService) CreatePaymentTransaction(ctx context.Context, userPk in
 		Invoices: gtipInvoices,
 	}
 
-	// Call GTIP API
 	gtipResp, err := s.gtipClient.CreateTransaction(ctx, gtipReq)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create GTIP transaction: %v", err)
 	}
 
-	// Calculate expiry time based on duration
 	expiresAt := time.Now().Add(time.Duration(duration) * time.Second)
 
-	// Generate skey using GTIP format: "5bdai1" + base64(transactionId|accessToken)
-	skey := utils.GeneratePaymentSkey(gtipResp.TransactionId, accessToken)
+	// ✅ Generate secure skey
+	skey, err := utils.GeneratePaymentSkeySecure(utils.SkeyClaims{
+		TxnID:    gtipResp.TransactionId,
+		UserPk:   userPk,
+		TenantPk: req.TenantPk,
+		RegisteredClaims: jwt.RegisteredClaims{
+			ExpiresAt: jwt.NewNumericDate(expiresAt),
+		},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to generate secure skey: %v", err)
+	}
 
-	// Replace {skey} placeholder with actual skey in payment URL
 	actualPaymentUrl := strings.Replace(gtipResp.PaymentUrl, "{skey}", skey, -1)
 
-	// Save to database
 	paymentTx := models.PaymentTransaction{
 		TransactionId: gtipResp.TransactionId,
-		OrderId:       generatedOrderID, // Use generated unique OrderID
+		OrderId:       generatedOrderID,
 		UserPk:        userPk,
 		TenantPk:      req.TenantPk,
 		Amount:        totalAmount,
 		Status:        models.PaymentStatusPending,
-		PaymentUrl:    actualPaymentUrl, // Store actual payment URL with skey
-		Skey:          skey,             // Store skey separately for reference
+		PaymentUrl:    actualPaymentUrl,
+		Skey:          skey,
 		ExpiresAt:     expiresAt,
 	}
 
@@ -203,8 +176,7 @@ func (s *PaymentService) CreatePaymentTransaction(ctx context.Context, userPk in
 		}
 
 		// Save fees
-		for j, fee := range invoice.Fees {
-			log.Printf("💰 Saving fee %d for invoice %d: %s = %.0f", j+1, i+1, fee.Name, fee.Value)
+		for _, fee := range invoice.Fees {
 			paymentFee := models.PaymentTransactionFee{
 				PaymentTransactionID: paymentTx.ID,
 				Name:                 fee.Name,
@@ -217,8 +189,7 @@ func (s *PaymentService) CreatePaymentTransaction(ctx context.Context, userPk in
 		}
 
 		// Save deductions
-		for j, deduction := range invoice.Deductions {
-			log.Printf("💸 Saving deduction %d for invoice %d: %s = %.0f", j+1, i+1, deduction.Name, deduction.Value)
+		for _, deduction := range invoice.Deductions {
 			paymentDeduction := models.PaymentTransactionFee{
 				PaymentTransactionID: paymentTx.ID,
 				Name:                 deduction.Name,
@@ -233,9 +204,9 @@ func (s *PaymentService) CreatePaymentTransaction(ctx context.Context, userPk in
 
 	return &models.CreatePaymentTransactionResponse{
 		TransactionId: gtipResp.TransactionId,
-		OrderId:       generatedOrderID, // Include generated OrderID in response
-		PaymentUrl:    actualPaymentUrl, // Include actual payment URL with skey
-		Skey:          skey,             // Include skey for frontend reference
+		OrderId:       generatedOrderID,
+		PaymentUrl:    actualPaymentUrl,
+		Skey:          skey,
 		ExpiresAt:     expiresAt.Format(time.RFC3339),
 		Amount:        totalAmount,
 		Status:        string(models.PaymentStatusPending),
@@ -243,14 +214,9 @@ func (s *PaymentService) CreatePaymentTransaction(ctx context.Context, userPk in
 }
 
 // GetPaymentTransaction retrieves a payment transaction by ID
-func (s *PaymentService) GetPaymentTransaction(ctx context.Context, userPk int64, transactionId string) (*models.GetPaymentTransactionResponse, error) {
+func (s *PaymentService) GetPaymentTransaction(ctx context.Context, userPk int64, tenantPk int64, transactionId string) (*models.GetPaymentTransactionResponse, error) {
 	var paymentTx models.PaymentTransaction
-
-	query := s.db.Where("transaction_id = ?", transactionId)
-	// If userPk is provided, filter by user
-	if userPk > 0 {
-		query = query.Where("user_pk = ?", userPk)
-	}
+	query := s.db.Where("transaction_id = ? AND user_pk = ? AND tenant_pk = ?", transactionId, userPk, tenantPk)
 
 	if err := query.Preload("Items").Preload("Fees").Preload("Deductions").First(&paymentTx).Error; err != nil {
 		if err == gorm.ErrRecordNotFound {
@@ -259,36 +225,21 @@ func (s *PaymentService) GetPaymentTransaction(ctx context.Context, userPk int64
 		return nil, fmt.Errorf("failed to get payment transaction: %v", err)
 	}
 
-	// Auto-reconcile if transaction is pending and not expired yet
 	if paymentTx.Status == models.PaymentStatusPending && time.Now().Before(paymentTx.ExpiresAt) {
-		// Try to reconcile with GTIP (ignore errors, just continue with current data)
-		if err := s.ReconcileStatusByOrderID(ctx, paymentTx.OrderId); err == nil {
-			// Reload the transaction if reconciliation was successful
-			if err := query.Preload("Items").Preload("Fees").Preload("Deductions").First(&paymentTx).Error; err == nil {
-				// Successfully reloaded with updated status
-			}
-		}
+		_ = s.ReconcileStatusByOrderID(ctx, paymentTx.OrderId)
+		_ = query.Preload("Items").Preload("Fees").Preload("Deductions").First(&paymentTx)
 	}
 
-	// Convert fees and deductions
 	var fees []models.PaymentTransactionFeeDto
 	var deductions []models.PaymentTransactionFeeDto
-
 	for _, fee := range paymentTx.Fees {
 		if fee.Type == "fee" {
-			fees = append(fees, models.PaymentTransactionFeeDto{
-				Name:  fee.Name,
-				Value: fee.Value,
-			})
+			fees = append(fees, models.PaymentTransactionFeeDto{Name: fee.Name, Value: fee.Value})
 		}
 	}
-
 	for _, deduction := range paymentTx.Deductions {
 		if deduction.Type == "deduction" {
-			deductions = append(deductions, models.PaymentTransactionFeeDto{
-				Name:  deduction.Name,
-				Value: deduction.Value,
-			})
+			deductions = append(deductions, models.PaymentTransactionFeeDto{Name: deduction.Name, Value: deduction.Value})
 		}
 	}
 
@@ -314,14 +265,9 @@ func (s *PaymentService) GetPaymentTransaction(ctx context.Context, userPk int64
 }
 
 // GetPaymentTransactionByOrderId retrieves a payment transaction by order ID
-func (s *PaymentService) GetPaymentTransactionByOrderId(ctx context.Context, userPk int64, orderId string) (*models.GetPaymentTransactionResponse, error) {
+func (s *PaymentService) GetPaymentTransactionByOrderId(ctx context.Context, userPk int64, tenantPk int64, orderId string) (*models.GetPaymentTransactionResponse, error) {
 	var paymentTx models.PaymentTransaction
-
-	query := s.db.Where("order_id = ?", orderId)
-	// If userPk is provided, filter by user
-	if userPk > 0 {
-		query = query.Where("user_pk = ?", userPk)
-	}
+	query := s.db.Where("order_id = ? AND user_pk = ? AND tenant_pk = ?", orderId, userPk, tenantPk)
 
 	if err := query.Preload("Items").Preload("Fees").Preload("Deductions").First(&paymentTx).Error; err != nil {
 		if err == gorm.ErrRecordNotFound {
@@ -330,36 +276,21 @@ func (s *PaymentService) GetPaymentTransactionByOrderId(ctx context.Context, use
 		return nil, fmt.Errorf("failed to get payment transaction: %v", err)
 	}
 
-	// Auto-reconcile if transaction is pending and not expired yet
 	if paymentTx.Status == models.PaymentStatusPending && time.Now().Before(paymentTx.ExpiresAt) {
-		// Try to reconcile with GTIP (ignore errors, just continue with current data)
-		if err := s.ReconcileStatusByOrderID(ctx, paymentTx.OrderId); err == nil {
-			// Reload the transaction if reconciliation was successful
-			if err := query.Preload("Items").Preload("Fees").Preload("Deductions").First(&paymentTx).Error; err == nil {
-				// Successfully reloaded with updated status
-			}
-		}
+		_ = s.ReconcileStatusByOrderID(ctx, paymentTx.OrderId)
+		_ = query.Preload("Items").Preload("Fees").Preload("Deductions").First(&paymentTx)
 	}
 
-	// Convert fees and deductions
 	var fees []models.PaymentTransactionFeeDto
 	var deductions []models.PaymentTransactionFeeDto
-
 	for _, fee := range paymentTx.Fees {
 		if fee.Type == "fee" {
-			fees = append(fees, models.PaymentTransactionFeeDto{
-				Name:  fee.Name,
-				Value: fee.Value,
-			})
+			fees = append(fees, models.PaymentTransactionFeeDto{Name: fee.Name, Value: fee.Value})
 		}
 	}
-
 	for _, deduction := range paymentTx.Deductions {
 		if deduction.Type == "deduction" {
-			deductions = append(deductions, models.PaymentTransactionFeeDto{
-				Name:  deduction.Name,
-				Value: deduction.Value,
-			})
+			deductions = append(deductions, models.PaymentTransactionFeeDto{Name: deduction.Name, Value: deduction.Value})
 		}
 	}
 
@@ -384,33 +315,19 @@ func (s *PaymentService) GetPaymentTransactionByOrderId(ctx context.Context, use
 	return resp, nil
 }
 
-// GetTransactionStatusFromGTIP gets detailed transaction status directly from GTIP API by order ID
-func (s *PaymentService) GetTransactionStatusFromGTIP(ctx context.Context, orderId string) (*gtip.GetTransactionStatusResponse, error) {
-	// Call GTIP API to get transaction status
-	gtipResp, err := s.gtipClient.GetTransactionStatus(ctx, orderId)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get transaction status from GTIP: %v", err)
-	}
-
-	return gtipResp, nil
-}
-
 // ListPaymentTransactions retrieves payment transactions with pagination
-func (s *PaymentService) ListPaymentTransactions(ctx context.Context, userPk int64, page, pageSize int, status string) (*models.PaymentTransactionListResponse, error) {
-	query := s.db.Model(&models.PaymentTransaction{}).Where("user_pk = ?", userPk)
+func (s *PaymentService) ListPaymentTransactions(ctx context.Context, userPk int64, tenantPk int64, page, pageSize int, status string) (*models.PaymentTransactionListResponse, error) {
+	query := s.db.Model(&models.PaymentTransaction{}).Where("user_pk = ? AND tenant_pk = ?", userPk, tenantPk)
 
-	// Filter by status if provided
 	if status != "" {
 		query = query.Where("status = ?", status)
 	}
 
-	// Count total records
 	var total int64
 	if err := query.Count(&total).Error; err != nil {
 		return nil, fmt.Errorf("failed to count payment transactions: %v", err)
 	}
 
-	// Calculate pagination
 	if page <= 0 {
 		page = 1
 	}
@@ -420,48 +337,31 @@ func (s *PaymentService) ListPaymentTransactions(ctx context.Context, userPk int
 	offset := (page - 1) * pageSize
 	totalPages := (int(total) + pageSize - 1) / pageSize
 
-	// Get records
 	var paymentTxs []models.PaymentTransaction
-	if err := query.Preload("Items").Preload("Fees").Preload("Deductions").
-		Offset(offset).Limit(pageSize).
-		Order("created_at DESC").Find(&paymentTxs).Error; err != nil {
+	if err := query.Preload("Items").Preload("Fees").Preload("Deductions").Offset(offset).Limit(pageSize).Order("created_at DESC").Find(&paymentTxs).Error; err != nil {
 		return nil, fmt.Errorf("failed to get payment transactions: %v", err)
 	}
 
-	// Auto-reconcile pending transactions that are not expired yet
-	// This ensures when user opens history page, they see the most current status
 	for i := range paymentTxs {
 		if paymentTxs[i].Status == models.PaymentStatusPending && time.Now().Before(paymentTxs[i].ExpiresAt) {
-			// Try to reconcile with GTIP (ignore errors, just continue)
 			if err := s.ReconcileStatusByOrderID(ctx, paymentTxs[i].OrderId); err == nil {
-				// Reload this specific transaction to get updated status
 				s.db.Preload("Items").Preload("Fees").Preload("Deductions").First(&paymentTxs[i], paymentTxs[i].ID)
 			}
 		}
 	}
 
-	// Convert to response format
 	var transactions []models.GetPaymentTransactionResponse
 	for _, paymentTx := range paymentTxs {
-		// Convert fees and deductions
 		var fees []models.PaymentTransactionFeeDto
 		var deductions []models.PaymentTransactionFeeDto
-
 		for _, fee := range paymentTx.Fees {
 			if fee.Type == "fee" {
-				fees = append(fees, models.PaymentTransactionFeeDto{
-					Name:  fee.Name,
-					Value: fee.Value,
-				})
+				fees = append(fees, models.PaymentTransactionFeeDto{Name: fee.Name, Value: fee.Value})
 			}
 		}
-
 		for _, deduction := range paymentTx.Deductions {
 			if deduction.Type == "deduction" {
-				deductions = append(deductions, models.PaymentTransactionFeeDto{
-					Name:  deduction.Name,
-					Value: deduction.Value,
-				})
+				deductions = append(deductions, models.PaymentTransactionFeeDto{Name: deduction.Name, Value: deduction.Value})
 			}
 		}
 
@@ -470,7 +370,7 @@ func (s *PaymentService) ListPaymentTransactions(ctx context.Context, userPk int
 			OrderId:       paymentTx.OrderId,
 			Amount:        paymentTx.Amount,
 			Status:        string(paymentTx.Status),
-			PaymentUrl:    paymentTx.PaymentUrl, // Include PaymentUrl for "Lanjutkan Pembayaran" feature
+			PaymentUrl:    paymentTx.PaymentUrl,
 			ExpiresAt:     paymentTx.ExpiresAt.Format(time.RFC3339),
 			CreatedAt:     paymentTx.CreatedAt.Format(time.RFC3339),
 			Items:         paymentTx.Items,
@@ -482,7 +382,6 @@ func (s *PaymentService) ListPaymentTransactions(ctx context.Context, userPk int
 			paidAtStr := paymentTx.PaidAt.Format(time.RFC3339)
 			resp.PaidAt = &paidAtStr
 		}
-
 		transactions = append(transactions, resp)
 	}
 
@@ -499,91 +398,162 @@ func (s *PaymentService) ListPaymentTransactions(ctx context.Context, userPk int
 
 // UpdatePaymentStatus updates the status of a payment transaction (for webhook)
 func (s *PaymentService) UpdatePaymentStatus(ctx context.Context, req models.UpdatePaymentStatusRequest) error {
-	var paymentTx models.PaymentTransaction
-	if err := s.db.Where("transaction_id = ?", req.TransactionId).First(&paymentTx).Error; err != nil {
-		if err == gorm.ErrRecordNotFound {
-			return fmt.Errorf("payment transaction not found")
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		var p models.PaymentTransaction
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("transaction_id = ?", req.TransactionId).First(&p).Error; err != nil {
+			if err == gorm.ErrRecordNotFound {
+				return fmt.Errorf("payment transaction not found")
+			}
+			return err
 		}
-		return fmt.Errorf("failed to get payment transaction: %v", err)
-	}
 
-	// Update status
-	updates := map[string]interface{}{
-		"status": req.Status,
-	}
+		current := p.Status
+		next := models.PaymentStatus(req.Status)
 
-	// Set timestamps based on status
-	now := time.Now()
-	switch models.PaymentStatus(req.Status) {
-	case models.PaymentStatusPaid:
-		if req.PaidAt != "" {
-			if paidAt, err := time.Parse(time.RFC3339, req.PaidAt); err == nil {
-				updates["paid_at"] = paidAt
-			} else {
+		allowed := map[models.PaymentStatus][]models.PaymentStatus{
+			models.PaymentStatusPending:  {models.PaymentStatusPaid, models.PaymentStatusFailed, models.PaymentStatusExpired, models.PaymentStatusCanceled},
+			models.PaymentStatusPaid:     {},
+			models.PaymentStatusFailed:   {},
+			models.PaymentStatusExpired:  {},
+			models.PaymentStatusCanceled: {},
+		}
+
+		if !contains(allowed[current], next) {
+			if current == next {
+				return nil // Idempotent OK
+			}
+			return fmt.Errorf("invalid status transition: %s -> %s", current, next)
+		}
+
+		updates := map[string]interface{}{"status": next}
+		now := time.Now()
+
+		switch next {
+		case models.PaymentStatusPaid:
+			if p.PaidAt == nil {
 				updates["paid_at"] = now
 			}
-		} else {
-			updates["paid_at"] = now
+		case models.PaymentStatusFailed:
+			updates["failed_at"] = now
+			if req.ErrorMessage != "" {
+				updates["error_message"] = req.ErrorMessage
+			}
 		}
-	case models.PaymentStatusFailed:
-		updates["failed_at"] = now
-		if req.ErrorMessage != "" {
-			updates["error_message"] = req.ErrorMessage
+
+		if err := tx.Model(&p).Updates(updates).Error; err != nil {
+			return err
 		}
-	}
 
-	if err := s.db.Model(&paymentTx).Updates(updates).Error; err != nil {
-		return fmt.Errorf("failed to update payment status: %v", err)
-	}
-
-	return nil
+		if next == models.PaymentStatusPaid {
+			if err := s.onPaidAwardQuota(tx, &p); err != nil {
+				return err // Rollback transaction if quota award fails
+			}
+		}
+		return nil
+	})
 }
 
-// ReconcileStatusByOrderID fetches status from GTIP and updates the DB (manual reconciliation)
+// ReconcileStatusByOrderID fetches status from GTIP and updates the DB
 func (s *PaymentService) ReconcileStatusByOrderID(ctx context.Context, orderId string) error {
-	// Get status from GTIP
 	gtipResp, err := s.gtipClient.GetTransactionStatus(ctx, orderId)
 	if err != nil {
 		return fmt.Errorf("failed to get GTIP status: %w", err)
 	}
 
-	// Map GTIP status to our internal status
-	status := strings.ToLower(gtipResp.Status)
-	switch status {
+	var nextStatus models.PaymentStatus
+	switch strings.ToLower(gtipResp.Status) {
 	case "paid", "success", "settlement":
-		status = string(models.PaymentStatusPaid)
+		nextStatus = models.PaymentStatusPaid
 	case "failed", "failure":
-		status = string(models.PaymentStatusFailed)
+		nextStatus = models.PaymentStatusFailed
 	case "expired", "timeout":
-		status = string(models.PaymentStatusExpired)
+		nextStatus = models.PaymentStatusExpired
 	case "canceled", "cancelled":
-		status = string(models.PaymentStatusCanceled)
+		nextStatus = models.PaymentStatusCanceled
 	default:
-		status = string(models.PaymentStatusPending)
+		return nil // No change if status is unknown or still pending
 	}
 
-	// Prepare updates
-	updates := map[string]interface{}{
-		"status": status,
+	updateReq := models.UpdatePaymentStatusRequest{
+		TransactionId: gtipResp.TransactionId,
+		Status:        string(nextStatus),
 	}
 
-	// Add paid_at timestamp if status is paid and we have the timestamp
-	if status == string(models.PaymentStatusPaid) && gtipResp.PaidAt != nil {
-		updates["paid_at"] = *gtipResp.PaidAt
+	return s.UpdatePaymentStatus(ctx, updateReq)
+}
+
+// ExpireOverduePending sets pending transactions to expired status if they are past their expiry time.
+func (s *PaymentService) ExpireOverduePending(ctx context.Context) error {
+	return s.db.Model(&models.PaymentTransaction{}).
+		Where("status = ? AND expires_at < ?", models.PaymentStatusPending, time.Now()).
+		Updates(map[string]interface{}{"status": models.PaymentStatusExpired}).Error
+}
+
+// onPaidAwardQuota handles awarding quota to a user after a successful payment.
+func (s *PaymentService) onPaidAwardQuota(tx *gorm.DB, p *models.PaymentTransaction) error {
+	credit := models.PaymentCredit{TransactionId: p.TransactionId}
+	result := tx.Where(&credit).First(&credit)
+	if result.Error == nil {
+		log.Printf("Quota for transaction %s already awarded. Skipping.", p.TransactionId)
+		return nil
+	}
+	if result.Error != gorm.ErrRecordNotFound {
+		return fmt.Errorf("failed to check for existing payment credit: %w", result.Error)
 	}
 
-	// Update the payment transaction using transaction_id (more reliable)
-	result := s.db.Model(&models.PaymentTransaction{}).
-		Where("transaction_id = ?", gtipResp.TransactionId).
-		Updates(updates)
+	units := mapAmountToUnits(p.Amount)
 
-	if result.Error != nil {
-		return fmt.Errorf("failed to update payment status: %w", result.Error)
+	credit = models.PaymentCredit{
+		TransactionId: p.TransactionId,
+		UserPk:        p.UserPk,
+		Units:         units,
+		CreatedAt:     time.Now(),
+	}
+	if err := tx.Create(&credit).Error; err != nil {
+		return fmt.Errorf("failed to create payment credit record: %w", err)
 	}
 
-	if result.RowsAffected == 0 {
-		return fmt.Errorf("no payment transaction found with transaction_id: %s", gtipResp.TransactionId)
+	var quota models.Quota
+	if err := tx.Where("user_id = ?", p.UserPk).First(&quota).Error; err != nil {
+		if err == gorm.ErrRecordNotFound {
+			quota = models.Quota{UserID: uint(p.UserPk), Total: units, Used: 0}
+			return tx.Create(&quota).Error
+		}
+		return err
 	}
 
-	return nil
+	return tx.Model(&quota).Update("total", gorm.Expr("total + ?", units)).Error
+}
+
+func contains(slice []models.PaymentStatus, item models.PaymentStatus) bool {
+	for _, v := range slice {
+		if v == item {
+			return true
+		}
+	}
+	return false
+}
+
+func mapAmountToUnits(amount float64) int {
+	switch int(amount) {
+	case 60000:
+		return 60
+	case 110000:
+		return 120
+	case 170000:
+		return 200
+	case 310000:
+		return 400
+	default:
+		return int(math.Round(amount / 1000))
+	}
+}
+
+// GetTransactionStatusFromGTIP gets detailed transaction status directly from GTIP API by order ID
+func (s *PaymentService) GetTransactionStatusFromGTIP(ctx context.Context, orderId string) (*gtip.GetTransactionStatusResponse, error) {
+	gtipResp, err := s.gtipClient.GetTransactionStatus(ctx, orderId)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get transaction status from GTIP: %v", err)
+	}
+	return gtipResp, nil
 }
