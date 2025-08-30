@@ -225,11 +225,6 @@ func (s *PaymentService) GetPaymentTransaction(ctx context.Context, userPk int64
 		return nil, fmt.Errorf("failed to get payment transaction: %v", err)
 	}
 
-	if paymentTx.Status == models.PaymentStatusPending && time.Now().Before(paymentTx.ExpiresAt) {
-		_ = s.ReconcileStatusByOrderID(ctx, paymentTx.OrderId)
-		_ = query.Preload("Items").Preload("Fees").Preload("Deductions").First(&paymentTx)
-	}
-
 	var fees []models.PaymentTransactionFeeDto
 	var deductions []models.PaymentTransactionFeeDto
 	for _, fee := range paymentTx.Fees {
@@ -274,11 +269,6 @@ func (s *PaymentService) GetPaymentTransactionByOrderId(ctx context.Context, use
 			return nil, fmt.Errorf("payment transaction not found")
 		}
 		return nil, fmt.Errorf("failed to get payment transaction: %v", err)
-	}
-
-	if paymentTx.Status == models.PaymentStatusPending && time.Now().Before(paymentTx.ExpiresAt) {
-		_ = s.ReconcileStatusByOrderID(ctx, paymentTx.OrderId)
-		_ = query.Preload("Items").Preload("Fees").Preload("Deductions").First(&paymentTx)
 	}
 
 	var fees []models.PaymentTransactionFeeDto
@@ -340,14 +330,6 @@ func (s *PaymentService) ListPaymentTransactions(ctx context.Context, userPk int
 	var paymentTxs []models.PaymentTransaction
 	if err := query.Preload("Items").Preload("Fees").Preload("Deductions").Offset(offset).Limit(pageSize).Order("created_at DESC").Find(&paymentTxs).Error; err != nil {
 		return nil, fmt.Errorf("failed to get payment transactions: %v", err)
-	}
-
-	for i := range paymentTxs {
-		if paymentTxs[i].Status == models.PaymentStatusPending && time.Now().Before(paymentTxs[i].ExpiresAt) {
-			if err := s.ReconcileStatusByOrderID(ctx, paymentTxs[i].OrderId); err == nil {
-				s.db.Preload("Items").Preload("Fees").Preload("Deductions").First(&paymentTxs[i], paymentTxs[i].ID)
-			}
-		}
 	}
 
 	var transactions []models.GetPaymentTransactionResponse
