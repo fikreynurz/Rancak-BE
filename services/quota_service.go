@@ -335,3 +335,180 @@ func (s *QuotaService) CheckQuotaLimitByGTIPID(gtipID string, amountToAdd int) (
 
 	return true, nil
 }
+
+// CreateQuotaPackage menambah paket quota baru
+func (s *QuotaService) CreateQuotaPackage(pkg *models.QuotaPackage) error {
+	return s.db.Create(pkg).Error
+}
+
+// ListAllQuotaPackages mengembalikan semua paket quota
+func (s *QuotaService) ListAllQuotaPackages() ([]models.QuotaPackage, error) {
+	var pkgs []models.QuotaPackage
+	err := s.db.Preload("PackageTemplate").Order("purchased_at desc").Find(&pkgs).Error
+	return pkgs, err
+}
+
+// InitializeDefaultQuotaPackageTemplates creates default quota package templates
+func (s *QuotaService) InitializeDefaultQuotaPackageTemplates() error {
+	// Check if templates already exist
+	var count int64
+	s.db.Model(&models.QuotaPackageTemplate{}).Count(&count)
+	if count > 0 {
+		return nil // Templates already exist
+	}
+
+	// Create default package templates
+	templates := []models.QuotaPackageTemplate{
+		{
+			Name:        "Paket Basic",
+			Description: "Paket quota dasar untuk kebutuhan bisnis kecil",
+			BasePrice:   50000,
+			Discount:    0,
+			FinalPrice:  50000,
+			Quantity:    500,
+			IsActive:    true,
+			SortOrder:   1,
+		},
+		{
+			Name:        "Paket Standard",
+			Description: "Paket quota standar untuk kebutuhan bisnis menengah",
+			BasePrice:   100000,
+			Discount:    0,
+			FinalPrice:  100000,
+			Quantity:    1000,
+			IsActive:    true,
+			SortOrder:   2,
+		},
+		{
+			Name:        "Paket Premium",
+			Description: "Paket quota premium dengan diskon menarik",
+			BasePrice:   200000,
+			Discount:    20000,
+			FinalPrice:  180000,
+			Quantity:    2000,
+			IsActive:    true,
+			SortOrder:   3,
+		},
+		{
+			Name:        "Paket Business",
+			Description: "Paket quota untuk kebutuhan bisnis besar",
+			BasePrice:   500000,
+			Discount:    100000,
+			FinalPrice:  400000,
+			Quantity:    5000,
+			IsActive:    true,
+			SortOrder:   4,
+		},
+	}
+
+	return s.db.Create(&templates).Error
+}
+
+// GetAvailablePackageTemplates returns all active package templates
+func (s *QuotaService) GetAvailablePackageTemplates() ([]models.QuotaPackageTemplate, error) {
+	var templates []models.QuotaPackageTemplate
+	err := s.db.Where("is_active = ?", true).Order("sort_order ASC").Find(&templates).Error
+	return templates, err
+}
+
+// PurchaseQuotaPackage handles the purchase of a quota package
+func (s *QuotaService) PurchaseQuotaPackage(gtipID string, templateID uint, paymentReference string) (*models.QuotaPackage, error) {
+	// Start transaction
+	tx := s.db.Begin()
+	if tx.Error != nil {
+		return nil, tx.Error
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			tx.Rollback()
+		}
+	}()
+
+	// Get package template
+	var template models.QuotaPackageTemplate
+	if err := tx.Where("id = ? AND is_active = ?", templateID, true).First(&template).Error; err != nil {
+		tx.Rollback()
+		return nil, err
+	}
+
+	// Get or create user quota
+	var quota models.Quota
+	err := tx.Where("gt_ip_id = ?", gtipID).First(&quota).Error
+	if err == gorm.ErrRecordNotFound {
+		quota = models.Quota{
+			GTIPID: gtipID,
+			Total:  50, // Default quota
+			Used:   0,
+			Limit:  0,
+		}
+		if err := tx.Create(&quota).Error; err != nil {
+			tx.Rollback()
+			return nil, err
+		}
+	} else if err != nil {
+		tx.Rollback()
+		return nil, err
+	}
+
+	// Create quota package purchase record
+	purchase := &models.QuotaPackage{
+		QuotaID:           quota.ID,
+		PackageTemplateID: template.ID,
+		PackageName:       template.Name,
+		BasePrice:         template.BasePrice,
+		Discount:          template.Discount,
+		FinalPrice:        template.FinalPrice,
+		Quantity:          template.Quantity,
+		PurchasedAt:       time.Now(),
+		PaymentStatus:     "paid", // Assuming payment is successful
+		PaymentReference:  paymentReference,
+		QuotaApplied:      false,
+	}
+
+	if err := tx.Create(purchase).Error; err != nil {
+		tx.Rollback()
+		return nil, err
+	}
+
+	// Apply quota to user account
+	if err := s.applyQuotaFromPackage(tx, &quota, purchase); err != nil {
+		tx.Rollback()
+		return nil, err
+	}
+
+	// Commit transaction
+	if err := tx.Commit().Error; err != nil {
+		return nil, err
+	}
+
+	// Load the template for response
+	s.db.Preload("PackageTemplate").First(purchase, purchase.ID)
+
+	return purchase, nil
+}
+
+// applyQuotaFromPackage adds quota from purchased package to user's account
+func (s *QuotaService) applyQuotaFromPackage(tx *gorm.DB, quota *models.Quota, purchase *models.QuotaPackage) error {
+	// Add quota to user's total
+	quota.Total += purchase.Quantity
+
+	if err := tx.Save(quota).Error; err != nil {
+		return err
+	}
+
+	// Mark package as applied
+	purchase.QuotaApplied = true
+	return tx.Save(purchase).Error
+}
+
+// GetUserPurchaseHistory returns purchase history for a user
+func (s *QuotaService) GetUserPurchaseHistory(gtipID string) ([]models.QuotaPackage, error) {
+	var quota models.Quota
+	if err := s.db.Where("gt_ip_id = ?", gtipID).First(&quota).Error; err != nil {
+		return []models.QuotaPackage{}, nil // Return empty if no quota found
+	}
+
+	var purchases []models.QuotaPackage
+	err := s.db.Preload("PackageTemplate").Where("quota_id = ?", quota.ID).Order("purchased_at DESC").Find(&purchases).Error
+	return purchases, err
+}

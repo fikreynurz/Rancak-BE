@@ -1,0 +1,455 @@
+{
+  "info": {
+    "name": "Quota Package Management API",
+    "description": "API collection for testing quota package purchase and management features",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "base_url",
+      "value": "http://localhost:8080",
+      "type": "string"
+    },
+    {
+      "key": "auth_token",
+      "value": "your_jwt_token_here",
+      "type": "string"
+    }
+  ],
+  "item": [
+    {
+      "name": "Client Endpoints",
+      "description": "Endpoints for regular users (clients)",
+      "item": [
+        {
+          "name": "Get Available Packages",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{auth_token}}",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/quota/packages/available",
+              "host": ["{{base_url}}"],
+              "path": ["api", "quota", "packages", "available"]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Get Current Quota",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{auth_token}}",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/quota/me",
+              "host": ["{{base_url}}"],
+              "path": ["api", "quota", "me"]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Purchase Basic Package",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{auth_token}}",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"packageTemplateId\": 1,\n  \"paymentReference\": \"TEST-BASIC-001\"\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/api/quota/packages/purchase",
+              "host": ["{{base_url}}"],
+              "path": ["api", "quota", "packages", "purchase"]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Purchase Standard Package",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{auth_token}}",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"packageTemplateId\": 2,\n  \"paymentReference\": \"TEST-STANDARD-001\"\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/api/quota/packages/purchase",
+              "host": ["{{base_url}}"],
+              "path": ["api", "quota", "packages", "purchase"]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Purchase Premium Package",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{auth_token}}",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"packageTemplateId\": 3,\n  \"paymentReference\": \"TEST-PREMIUM-001\"\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/api/quota/packages/purchase",
+              "host": ["{{base_url}}"],
+              "path": ["api", "quota", "packages", "purchase"]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Purchase Business Package",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{auth_token}}",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"packageTemplateId\": 4,\n  \"paymentReference\": \"TEST-BUSINESS-001\"\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/api/quota/packages/purchase",
+              "host": ["{{base_url}}"],
+              "path": ["api", "quota", "packages", "purchase"]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Get Purchase History",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{auth_token}}",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/quota/packages/history",
+              "host": ["{{base_url}}"],
+              "path": ["api", "quota", "packages", "history"]
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Admin Endpoints",
+      "description": "Endpoints for admin users only",
+      "item": [
+        {
+          "name": "List All Purchases (Admin)",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{auth_token}}",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/quota/admin/packages",
+              "host": ["{{base_url}}"],
+              "path": ["api", "quota", "admin", "packages"]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Add Quota to User (Admin)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{auth_token}}",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"gtipId\": \"user123\",\n  \"quantity\": 100\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/api/quota/admin/add",
+              "host": ["{{base_url}}"],
+              "path": ["api", "quota", "admin", "add"]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Set Quota Limit (Admin)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{auth_token}}",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"gtipId\": \"user123\",\n  \"limit\": 10000\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/api/quota/admin/set-limit",
+              "host": ["{{base_url}}"],
+              "path": ["api", "quota", "admin", "set-limit"]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Check Quota Limit (Admin)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{auth_token}}",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"gtipId\": \"user123\",\n  \"amount\": 500\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/api/quota/admin/check-limit",
+              "host": ["{{base_url}}"],
+              "path": ["api", "quota", "admin", "check-limit"]
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Testing Scenarios",
+      "description": "Complete testing scenarios",
+      "item": [
+        {
+          "name": "1. Check Initial Quota",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{auth_token}}",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/quota/me",
+              "host": ["{{base_url}}"],
+              "path": ["api", "quota", "me"]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "2. View Available Packages",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{auth_token}}",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/quota/packages/available",
+              "host": ["{{base_url}}"],
+              "path": ["api", "quota", "packages", "available"]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "3. Purchase Premium Package",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{auth_token}}",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"packageTemplateId\": 3,\n  \"paymentReference\": \"SCENARIO-TEST-001\"\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/api/quota/packages/purchase",
+              "host": ["{{base_url}}"],
+              "path": ["api", "quota", "packages", "purchase"]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "4. Verify Quota Increased",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{auth_token}}",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/quota/me",
+              "host": ["{{base_url}}"],
+              "path": ["api", "quota", "me"]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "5. Check Purchase History",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{auth_token}}",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/quota/packages/history",
+              "host": ["{{base_url}}"],
+              "path": ["api", "quota", "packages", "history"]
+            }
+          },
+          "response": []
+        }
+      ]
+    }
+  ]
+}

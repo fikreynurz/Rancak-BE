@@ -61,6 +61,11 @@ func main() {
 		log.Printf("Warning: failed to initialize default quotas: %v", err)
 	}
 
+	// Initialize default quota package templates
+	if err := quotaService.InitializeDefaultQuotaPackageTemplates(); err != nil {
+		log.Printf("Warning: failed to initialize default quota package templates: %v", err)
+	}
+
 	// Initialize auth controller from the existing GTIP auth
 	authExchangeService := services.NewAuthExchangeService()
 	authExchangeHandler := handlers.NewAuthExchangeHandler(authExchangeService)
@@ -250,6 +255,9 @@ func main() {
 		{
 			// Client routes - available to all authenticated users
 			quotaRoutes.GET("/me", quotaHandler.GetUserOwnQuota)
+			quotaRoutes.GET("/packages/available", quotaHandler.GetAvailablePackages)
+			quotaRoutes.POST("/packages/purchase", quotaHandler.PurchasePackage)
+			quotaRoutes.GET("/packages/history", quotaHandler.GetUserPurchaseHistory)
 
 			// Admin routes
 			adminQuota := quotaRoutes.Group("/admin")
@@ -258,6 +266,8 @@ func main() {
 				adminQuota.POST("/add", quotaHandler.AddQuota)
 				adminQuota.POST("/set-limit", quotaHandler.SetQuotaLimit)
 				adminQuota.POST("/check-limit", quotaHandler.CheckQuotaLimit)
+				adminQuota.POST("/package", quotaHandler.CreateQuotaPackage) // Deprecated
+				adminQuota.GET("/packages", quotaHandler.ListAllQuotaPackages)
 			}
 		}
 

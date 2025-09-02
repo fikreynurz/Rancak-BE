@@ -5,6 +5,7 @@ import (
 	"finance-manager/services"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/gin-gonic/gin"
 )
@@ -246,4 +247,105 @@ func (h *QuotaHandler) GetUserOwnQuota(c *gin.Context) {
 		response,
 		"Quota information retrieved successfully",
 	))
+}
+
+// CreateQuotaPackage menambah paket quota baru (admin only) - DEPRECATED
+// This method is kept for backward compatibility but should not be used for new purchases
+func (h *QuotaHandler) CreateQuotaPackage(c *gin.Context) {
+	var input struct {
+		QuotaID     uint    `json:"quotaId" binding:"required"`
+		PackageName string  `json:"packageName" binding:"required"`
+		Price       float64 `json:"price" binding:"required"`
+		Quantity    int     `json:"quantity" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&input); err != nil {
+		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
+			http.StatusBadRequest, "Invalid input", err.Error(),
+		))
+		return
+	}
+	pkg := &models.QuotaPackage{
+		QuotaID:       input.QuotaID,
+		PackageName:   input.PackageName,
+		BasePrice:     input.Price,
+		FinalPrice:    input.Price,
+		Quantity:      input.Quantity,
+		PurchasedAt:   time.Now(),
+		PaymentStatus: "paid",
+		QuotaApplied:  true,
+	}
+	if err := h.quotaService.CreateQuotaPackage(pkg); err != nil {
+		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
+			http.StatusInternalServerError, "Could not create quota package", err.Error(),
+		))
+		return
+	}
+	c.JSON(http.StatusOK, models.NewSuccessResponse(pkg, "Quota package created successfully"))
+}
+
+// ListAllQuotaPackages mengembalikan semua paket quota (admin only)
+func (h *QuotaHandler) ListAllQuotaPackages(c *gin.Context) {
+	pkgs, err := h.quotaService.ListAllQuotaPackages()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
+			http.StatusInternalServerError, "Could not retrieve quota packages", err.Error(),
+		))
+		return
+	}
+	c.JSON(http.StatusOK, models.NewSuccessResponse(pkgs, "Quota packages retrieved successfully"))
+}
+
+// GetAvailablePackages returns available quota package templates for purchase
+func (h *QuotaHandler) GetAvailablePackages(c *gin.Context) {
+	templates, err := h.quotaService.GetAvailablePackageTemplates()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
+			http.StatusInternalServerError, "Could not retrieve package templates", err.Error(),
+		))
+		return
+	}
+	c.JSON(http.StatusOK, models.NewSuccessResponse(templates, "Available packages retrieved successfully"))
+}
+
+// PurchasePackage handles quota package purchase
+func (h *QuotaHandler) PurchasePackage(c *gin.Context) {
+	gtipID := c.GetString(models.GtipUserIDKey)
+
+	var input struct {
+		PackageTemplateID uint   `json:"packageTemplateId" binding:"required"`
+		PaymentReference  string `json:"paymentReference"` // Optional payment gateway reference
+	}
+
+	if err := c.ShouldBindJSON(&input); err != nil {
+		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
+			http.StatusBadRequest, "Invalid input", err.Error(),
+		))
+		return
+	}
+
+	// Purchase the package
+	purchase, err := h.quotaService.PurchaseQuotaPackage(gtipID, input.PackageTemplateID, input.PaymentReference)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
+			http.StatusInternalServerError, "Could not purchase quota package", err.Error(),
+		))
+		return
+	}
+
+	c.JSON(http.StatusOK, models.NewSuccessResponse(purchase, "Quota package purchased successfully"))
+}
+
+// GetUserPurchaseHistory returns user's quota package purchase history
+func (h *QuotaHandler) GetUserPurchaseHistory(c *gin.Context) {
+	gtipID := c.GetString(models.GtipUserIDKey)
+
+	purchases, err := h.quotaService.GetUserPurchaseHistory(gtipID)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
+			http.StatusInternalServerError, "Could not retrieve purchase history", err.Error(),
+		))
+		return
+	}
+
+	c.JSON(http.StatusOK, models.NewSuccessResponse(purchases, "Purchase history retrieved successfully"))
 }

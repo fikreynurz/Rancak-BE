@@ -144,6 +144,9 @@ func (h *ReportHandler) GetFinancialReport(c *gin.Context) {
 
 	// Enhanced response with company information
 	response := gin.H{
+		"isSuccess":   true,
+		"message":     "Financial report retrieved successfully",
+		"report_type": reportType,
 		"company_info": gin.H{
 			"id":            company.ID,
 			"name":          company.Name,
@@ -154,9 +157,7 @@ func (h *ReportHandler) GetFinancialReport(c *gin.Context) {
 			"from": start,
 			"to":   end,
 		},
-		"report_type":    reportType, // Menambahkan tipe laporan ke respons
-		"financial_data": financialData,
-		"message":        "Financial report retrieved successfully",
+		"data": financialData,
 	}
 
 	c.JSON(http.StatusOK, response)

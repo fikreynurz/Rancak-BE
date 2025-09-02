@@ -52,21 +52,43 @@ type Company struct {
 // Quota tracks the quota available to a client
 type Quota struct {
 	Base
-	GTIPID    string `gorm:"column:gt_ip_id;index" json:"gtipId"` // ID from GTIP with index for faster lookups
-	UserID    uint   `gorm:"column:user_id" json:"userId"`        // Kept for backwards compatibility
-	Total     int    `json:"total"`
-	Used      int    `json:"used"`
-	Limit     int    `json:"limit"` // Maximum quota allowed for this user
-	Remaining int    `gorm:"-" json:"remaining"`
-	Packages  []QuotaPackage
+	GTIPID    string         `gorm:"column:gt_ip_id;index" json:"gtipId"` // ID from GTIP with index for faster lookups
+	UserID    uint           `gorm:"column:user_id" json:"userId"`        // Kept for backwards compatibility
+	Total     int            `json:"total"`
+	Used      int            `json:"used"`
+	Limit     int            `json:"limit"` // Maximum quota allowed for this user
+	Remaining int            `gorm:"-" json:"remaining"`
+	Packages  []QuotaPackage `gorm:"foreignKey:QuotaID" json:"packages,omitempty"`
+}
+
+// QuotaPackageTemplate represents available quota packages for purchase
+type QuotaPackageTemplate struct {
+	Base
+	Name        string  `gorm:"unique;not null" json:"name"`  // e.g., "Paket Basic"
+	Description string  `json:"description"`                  // Package description
+	BasePrice   float64 `gorm:"not null" json:"basePrice"`    // Original price
+	Discount    float64 `gorm:"default:0" json:"discount"`    // Discount amount
+	FinalPrice  float64 `gorm:"not null" json:"finalPrice"`   // Final price after discount
+	Quantity    int     `gorm:"not null" json:"quantity"`     // Quota amount
+	IsActive    bool    `gorm:"default:true" json:"isActive"` // Whether package is available for purchase
+	SortOrder   int     `gorm:"default:0" json:"sortOrder"`   // Display order
 }
 
 // QuotaPackage represents a purchased quota package
 type QuotaPackage struct {
 	Base
-	QuotaID     uint      `gorm:"column:quota_id" json:"quotaId"`
-	Quantity    int       `json:"quantity"`
-	PurchasedAt time.Time `gorm:"column:purchased_at" json:"purchasedAt"`
+	QuotaID           uint                 `gorm:"column:quota_id" json:"quotaId"`
+	PackageTemplateID uint                 `gorm:"column:package_template_id" json:"packageTemplateId"`
+	PackageTemplate   QuotaPackageTemplate `gorm:"foreignKey:PackageTemplateID" json:"packageTemplate,omitempty"`
+	PackageName       string               `gorm:"column:package_name" json:"packageName"` // Snapshot of package name at purchase
+	BasePrice         float64              `gorm:"column:base_price" json:"basePrice"`     // Snapshot of original price at purchase
+	Discount          float64              `gorm:"column:discount" json:"discount"`        // Snapshot of discount at purchase
+	FinalPrice        float64              `gorm:"column:final_price" json:"finalPrice"`   // Snapshot of final price at purchase
+	Quantity          int                  `json:"quantity"`                               // Snapshot of quota amount at purchase
+	PurchasedAt       time.Time            `gorm:"column:purchased_at" json:"purchasedAt"`
+	PaymentStatus     string               `gorm:"column:payment_status;default:'pending'" json:"paymentStatus"` // pending, paid, failed
+	PaymentReference  string               `gorm:"column:payment_reference" json:"paymentReference"`             // Payment gateway reference
+	QuotaApplied      bool                 `gorm:"column:quota_applied;default:false" json:"quotaApplied"`       // Whether quota has been added to user's account
 }
 
 // TransactionStatus represents the status of a transaction
