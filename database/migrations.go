@@ -112,6 +112,11 @@ func RunAllMigrations(db *gorm.DB) error {
 		return err
 	}
 
+	// Add abbreviation cache to companies table for performance
+	if err := MigrateAddCompanyAbbreviation(db); err != nil {
+		return err
+	}
+
 	return nil
 }
 

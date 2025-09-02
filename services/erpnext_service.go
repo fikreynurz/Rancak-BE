@@ -2,12 +2,14 @@ package services
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"finance-manager/config"
 	"fmt"
 	"io"
 	"io/ioutil"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -20,19 +22,52 @@ import (
 
 // ERPNextService handles communication with ERPNext
 type ERPNextService struct {
-	BaseURL string
-	APIKey  string
-	Secret  string
-	Client  *http.Client
+	BaseURL                  string
+	APIKey                   string
+	Secret                   string
+	Client                   *http.Client
+	CircuitBreaker           *CircuitBreaker
+	CompanyAbbreviationCache *CompanyAbbreviationCache
+	lastERPNextHealthCheck   time.Time
+	erpNextHealthy           bool
 }
 
-// NewERPNextService creates a new ERPNext service
+// NewERPNextService creates a new ERPNext service with optimized HTTP client
 func NewERPNextService(cfg *config.Config) *ERPNextService {
+	// Create HTTP transport with aggressive timeouts for ERPNext calls
+	tr := &http.Transport{
+		DialContext: (&net.Dialer{
+			Timeout:   200 * time.Millisecond, // Very quick connection timeout
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		TLSHandshakeTimeout:   300 * time.Millisecond,
+		ResponseHeaderTimeout: 400 * time.Millisecond,
+		ExpectContinueTimeout: 100 * time.Millisecond,
+		MaxIdleConns:          10,
+		IdleConnTimeout:       90 * time.Second,
+		DisableCompression:    true, // Reduce CPU overhead
+	}
+
+	// Create HTTP client with tight timeout
+	client := &http.Client{
+		Transport: tr,
+		Timeout:   500 * time.Millisecond, // Total request timeout
+	}
+
+	// Initialize circuit breaker (3 failures, 500ms timeout, 1 minute reset)
+	circuitBreaker := NewCircuitBreaker(3, 500*time.Millisecond, 1*time.Minute)
+
+	// Initialize abbreviation cache (5 minute TTL)
+	abbreviationCache := NewCompanyAbbreviationCache(5 * time.Minute)
+
 	return &ERPNextService{
-		BaseURL: cfg.ERPNextBaseURL,
-		APIKey:  cfg.ERPNextAPIKey,
-		Secret:  cfg.ERPNextSecret,
-		Client:  &http.Client{},
+		BaseURL:                  cfg.ERPNextBaseURL,
+		APIKey:                   cfg.ERPNextAPIKey,
+		Secret:                   cfg.ERPNextSecret,
+		Client:                   client,
+		CircuitBreaker:           circuitBreaker,
+		CompanyAbbreviationCache: abbreviationCache,
+		erpNextHealthy:           true, // Assume healthy initially
 	}
 }
 
@@ -1145,42 +1180,103 @@ func (s *ERPNextService) GetCompanyAbbr(companyName string) (string, error) {
 		return "", fmt.Errorf("company name cannot be empty")
 	}
 
+	// Check memory cache first
+	if cached, found := s.CompanyAbbreviationCache.Get(companyName); found {
+		log.Printf("📋 Using cached abbreviation for '%s': %s", companyName, cached)
+		return cached, nil
+	}
+
+	// Check if circuit breaker is open
+	if s.CircuitBreaker.IsOpen() {
+		log.Printf("⚠️ Circuit breaker is open, using fallback for '%s'", companyName)
+		fallback := s.generateFallbackAbbreviation(companyName)
+		s.CompanyAbbreviationCache.Set(companyName, fallback, true)
+		return fallback, nil
+	}
+
 	endpoint := fmt.Sprintf("%s/resource/Company/%s", s.BaseURL, url.PathEscape(companyName))
 	log.Printf("🔎 Fetching abbreviation for company: %s", companyName)
 
-	req, err := http.NewRequest("GET", endpoint, nil)
+	var abbreviation string
+	err := s.CircuitBreaker.Call(context.Background(), func() error {
+		req, err := http.NewRequest("GET", endpoint, nil)
+		if err != nil {
+			return fmt.Errorf("failed to create request: %w", err)
+		}
+		req.Header.Set("Authorization", fmt.Sprintf("token %s:%s", s.APIKey, s.Secret))
+
+		resp, err := s.Client.Do(req)
+		if err != nil {
+			return fmt.Errorf("request failed: %w", err)
+		}
+		defer resp.Body.Close()
+
+		if resp.StatusCode >= 400 {
+			body, _ := ioutil.ReadAll(resp.Body)
+			return fmt.Errorf("failed to fetch company data: %s", string(body))
+		}
+
+		var response struct {
+			Data struct {
+				Abbr string `json:"abbr"`
+			} `json:"data"`
+		}
+
+		if err := json.NewDecoder(resp.Body).Decode(&response); err != nil {
+			return fmt.Errorf("failed to decode response: %w", err)
+		}
+
+		if response.Data.Abbr == "" {
+			return fmt.Errorf("company abbreviation not found in response")
+		}
+
+		abbreviation = response.Data.Abbr
+		return nil
+	})
+
 	if err != nil {
-		return "", fmt.Errorf("failed to create request: %w", err)
-	}
-	req.Header.Set("Authorization", fmt.Sprintf("token %s:%s", s.APIKey, s.Secret))
-
-	resp, err := s.Client.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("request failed: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode >= 400 {
-		body, _ := ioutil.ReadAll(resp.Body)
-		return "", fmt.Errorf("failed to fetch company data: %s", string(body))
+		log.Printf("⚠️ Failed to fetch company abbreviation for '%s': %v", companyName, err)
+		// Use fallback and cache it
+		fallback := s.generateFallbackAbbreviation(companyName)
+		s.CompanyAbbreviationCache.Set(companyName, fallback, true)
+		log.Printf("🔄 Using fallback abbreviation: %s", fallback)
+		return fallback, nil
 	}
 
-	var response struct {
-		Data struct {
-			Abbr string `json:"abbr"`
-		} `json:"data"`
+	// Cache successful result
+	s.CompanyAbbreviationCache.Set(companyName, abbreviation, false)
+	log.Printf("✅ Company abbreviation for %s is: %s", companyName, abbreviation)
+	return abbreviation, nil
+}
+
+// generateFallbackAbbreviation generates abbreviation from company name as fallback
+func (s *ERPNextService) generateFallbackAbbreviation(companyName string) string {
+	// Remove common prefixes and suffixes
+	name := companyName
+	name = strings.ReplaceAll(name, "PT ", "")
+	name = strings.ReplaceAll(name, "CV ", "")
+	name = strings.ReplaceAll(name, "Ltd", "")
+	name = strings.ReplaceAll(name, "Inc", "")
+
+	// Split by space and take first letters
+	words := strings.Fields(strings.ToUpper(name))
+	var abbr strings.Builder
+
+	for i, word := range words {
+		if i >= 3 { // Limit to 3 characters max
+			break
+		}
+		if len(word) > 0 {
+			abbr.WriteByte(word[0])
+		}
 	}
 
-	if err := json.NewDecoder(resp.Body).Decode(&response); err != nil {
-		return "", fmt.Errorf("failed to decode response: %w", err)
+	result := abbr.String()
+	if result == "" {
+		result = "UNK" // Unknown fallback
 	}
 
-	if response.Data.Abbr == "" {
-		return "", fmt.Errorf("company abbreviation not found in response")
-	}
-
-	log.Printf("✅ Company abbreviation for %s is: %s", companyName, response.Data.Abbr)
-	return response.Data.Abbr, nil
+	return result
 }
 
 func (s *ERPNextService) UpdateDocument(docType, docName string, data map[string]interface{}) error {

@@ -122,15 +122,33 @@ func (s *TransactionService) CreateTransaction(transaction *models.Transaction) 
 	return nil
 }
 
-// GetTransactionByID retrieves a transaction by ID
+// GetTransactionByID retrieves a transaction by ID with optimized query
 func (s *TransactionService) GetTransactionByID(id uint) (*models.Transaction, error) {
 	var tx models.Transaction
+
+	// Use more specific SELECT instead of SELECT * to reduce data transfer
+	// Also preload related data in parallel queries to avoid N+1 problem
 	err := s.db.
-		Preload("DocumentFiles").
-		Preload("Items").
-		Preload("ClientItems").
-		Preload("Company").
+		Select("id, created_at, updated_at, deleted_at, gt_ip_id, user_id, company_id, "+
+			"type, status, description, document_date, recorder_gt_ip_id, "+
+			"reviewer_gt_ip_id, review_notes, clarification_notes, erp_next_doc_type, "+
+			"erp_next_doc_name").
+		Preload("DocumentFiles", func(db *gorm.DB) *gorm.DB {
+			return db.Select("id, transaction_id, file_path, file_name, file_type, created_at, uploaded_by_gt_ip_id")
+		}).
+		Preload("Items", func(db *gorm.DB) *gorm.DB {
+			return db.Select("id, transaction_id, name, description, quantity, unit, price, discount, tax, total, " +
+				"item_code, required_by, is_asset, asset_name, asset_category, useful_life_months, depreciation_method")
+		}).
+		Preload("ClientItems", func(db *gorm.DB) *gorm.DB {
+			return db.Select("id, transaction_id, name, description, quantity, unit, price, discount, tax, total, " +
+				"item_code, required_by, is_asset, asset_name, asset_category, useful_life_months, depreciation_method")
+		}).
+		Preload("Company", func(db *gorm.DB) *gorm.DB {
+			return db.Select("id, name, address, phone_number, erp_next_id, abbreviation")
+		}).
 		First(&tx, id).Error
+
 	return &tx, err
 }
 
@@ -1180,16 +1198,61 @@ func (s *TransactionService) getClientName(gtipID string) string {
 }
 
 func (s *TransactionService) getCompanyAbbrWithFallback(company string) string {
+	// First, try to get abbreviation from database cache
+	var dbCompany models.Company
+	err := s.db.Where("name = ?", company).First(&dbCompany).Error
+
+	if err == nil && dbCompany.Abbreviation != "" {
+		// Check if cache is still valid (within 24 hours)
+		if dbCompany.AbbreviationCachedAt != nil &&
+			time.Since(*dbCompany.AbbreviationCachedAt) < 24*time.Hour {
+			log.Printf("📋 Using database cached abbreviation for '%s': %s", company, dbCompany.Abbreviation)
+			return dbCompany.Abbreviation
+		}
+	}
+
+	// Try to fetch from ERPNext (with circuit breaker and timeout)
 	abbr, err := s.erpNextService.GetCompanyAbbr(company)
 	if err != nil {
 		log.Printf("⚠️ Failed to fetch company abbreviation for '%s': %v", company, err)
 
+		// If we have an old cached value, use it as fallback
+		if dbCompany.Abbreviation != "" {
+			log.Printf("🔄 Using old cached abbreviation as fallback: %s", dbCompany.Abbreviation)
+			return dbCompany.Abbreviation
+		}
+
 		// Generate fallback abbreviation from company name
 		fallbackAbbr := s.generateAbbrFromCompanyName(company)
-		log.Printf("🔄 Using fallback abbreviation: %s", fallbackAbbr)
+		log.Printf("🔄 Using generated fallback abbreviation: %s", fallbackAbbr)
+
+		// Cache the fallback in database for future use
+		s.cacheAbbreviationInDB(company, fallbackAbbr)
+
 		return fallbackAbbr
 	}
+
+	// Cache successful result in database
+	s.cacheAbbreviationInDB(company, abbr)
+
 	return abbr
+}
+
+// cacheAbbreviationInDB caches the abbreviation in the database
+func (s *TransactionService) cacheAbbreviationInDB(companyName, abbreviation string) {
+	now := time.Now()
+
+	// Update or create company record with cached abbreviation
+	err := s.db.Model(&models.Company{}).Where("name = ?", companyName).Updates(map[string]interface{}{
+		"abbreviation":           abbreviation,
+		"abbreviation_cached_at": now,
+	}).Error
+
+	if err != nil {
+		log.Printf("⚠️ Failed to cache abbreviation in database for '%s': %v", companyName, err)
+	} else {
+		log.Printf("💾 Cached abbreviation for '%s' in database: %s", companyName, abbreviation)
+	}
 }
 
 // GetCompanyAbbrWithFallback is a public method to get company abbreviation
