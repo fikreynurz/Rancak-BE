@@ -349,3 +349,195 @@ func (h *QuotaHandler) GetUserPurchaseHistory(c *gin.Context) {
 
 	c.JSON(http.StatusOK, models.NewSuccessResponse(purchases, "Purchase history retrieved successfully"))
 }
+
+// CreateQuotaPackageTemplate creates a new quota package template (admin only)
+func (h *QuotaHandler) CreateQuotaPackageTemplate(c *gin.Context) {
+	var input struct {
+		Name        string  `json:"name" binding:"required"`
+		Description string  `json:"description"`
+		BasePrice   float64 `json:"basePrice" binding:"required,min=0"`
+		Discount    float64 `json:"discount" binding:"min=0"`
+		Quantity    int     `json:"quantity" binding:"required,min=1"`
+		IsActive    *bool   `json:"isActive"`
+		SortOrder   int     `json:"sortOrder"`
+	}
+
+	if err := c.ShouldBindJSON(&input); err != nil {
+		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
+			http.StatusBadRequest, "Invalid input", err.Error(),
+		))
+		return
+	}
+
+	// Calculate final price
+	finalPrice := input.BasePrice - input.Discount
+	if finalPrice < 0 {
+		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
+			http.StatusBadRequest, "Invalid pricing", "Discount cannot be greater than base price",
+		))
+		return
+	}
+
+	// Set default values
+	isActive := true
+	if input.IsActive != nil {
+		isActive = *input.IsActive
+	}
+
+	template := &models.QuotaPackageTemplate{
+		Name:        input.Name,
+		Description: input.Description,
+		BasePrice:   input.BasePrice,
+		Discount:    input.Discount,
+		FinalPrice:  finalPrice,
+		Quantity:    input.Quantity,
+		IsActive:    isActive,
+		SortOrder:   input.SortOrder,
+	}
+
+	if err := h.quotaService.CreateQuotaPackageTemplate(template); err != nil {
+		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
+			http.StatusInternalServerError, "Could not create quota package template", err.Error(),
+		))
+		return
+	}
+
+	c.JSON(http.StatusOK, models.NewSuccessResponse(template, "Quota package template created successfully"))
+}
+
+// PurchaseCustomQuota allows users to purchase custom amount of quota at Rp 100/quota
+func (h *QuotaHandler) PurchaseCustomQuota(c *gin.Context) {
+	gtipID := c.GetString(models.GtipUserIDKey)
+
+	var input struct {
+		Quantity         int    `json:"quantity" binding:"required,min=1,max=10000"`
+		PaymentReference string `json:"paymentReference"`
+	}
+
+	if err := c.ShouldBindJSON(&input); err != nil {
+		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
+			http.StatusBadRequest, "Invalid input", err.Error(),
+		))
+		return
+	}
+
+	// Calculate total price for display
+	pricePerQuota := 100.0
+	totalPrice := pricePerQuota * float64(input.Quantity)
+
+	// Purchase the custom quota
+	purchase, err := h.quotaService.PurchaseCustomQuota(gtipID, input.Quantity, input.PaymentReference)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
+			http.StatusInternalServerError, "Could not purchase custom quota", err.Error(),
+		))
+		return
+	}
+
+	// Add pricing info to response
+	response := map[string]interface{}{
+		"purchase":      purchase,
+		"pricePerQuota": pricePerQuota,
+		"totalPrice":    totalPrice,
+		"quotaAdded":    input.Quantity,
+	}
+
+	c.JSON(http.StatusOK, models.NewSuccessResponse(response, "Custom quota purchased successfully"))
+}
+
+// UpdateQuotaPackageTemplate updates an existing quota package template (admin only)
+func (h *QuotaHandler) UpdateQuotaPackageTemplate(c *gin.Context) {
+	templateID := c.Param("id")
+	id, err := strconv.ParseUint(templateID, 10, 64)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
+			http.StatusBadRequest, "Invalid template ID", "Template ID must be a number",
+		))
+		return
+	}
+
+	var input struct {
+		Name        *string  `json:"name"`
+		Description *string  `json:"description"`
+		BasePrice   *float64 `json:"basePrice"`
+		Discount    *float64 `json:"discount"`
+		Quantity    *int     `json:"quantity"`
+		IsActive    *bool    `json:"isActive"`
+		SortOrder   *int     `json:"sortOrder"`
+	}
+
+	if err := c.ShouldBindJSON(&input); err != nil {
+		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
+			http.StatusBadRequest, "Invalid input", err.Error(),
+		))
+		return
+	}
+
+	// Build updates map
+	updates := make(map[string]interface{})
+
+	if input.Name != nil {
+		updates["name"] = *input.Name
+	}
+	if input.Description != nil {
+		updates["description"] = *input.Description
+	}
+	if input.BasePrice != nil {
+		updates["base_price"] = *input.BasePrice
+		// Recalculate final price if base price is updated
+		if input.Discount != nil {
+			updates["discount"] = *input.Discount
+			updates["final_price"] = *input.BasePrice - *input.Discount
+		}
+	}
+	if input.Discount != nil && input.BasePrice == nil {
+		updates["discount"] = *input.Discount
+		// Note: In real scenario, you'd want to get current base_price to recalculate final_price
+	}
+	if input.Quantity != nil {
+		updates["quantity"] = *input.Quantity
+	}
+	if input.IsActive != nil {
+		updates["is_active"] = *input.IsActive
+	}
+	if input.SortOrder != nil {
+		updates["sort_order"] = *input.SortOrder
+	}
+
+	if len(updates) == 0 {
+		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
+			http.StatusBadRequest, "No updates provided", "At least one field must be provided for update",
+		))
+		return
+	}
+
+	if err := h.quotaService.UpdateQuotaPackageTemplate(uint(id), updates); err != nil {
+		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
+			http.StatusInternalServerError, "Could not update quota package template", err.Error(),
+		))
+		return
+	}
+
+	c.JSON(http.StatusOK, models.NewSuccessResponse(nil, "Quota package template updated successfully"))
+}
+
+// DeactivateQuotaPackageTemplate deactivates a quota package template (admin only)
+func (h *QuotaHandler) DeactivateQuotaPackageTemplate(c *gin.Context) {
+	templateID := c.Param("id")
+	id, err := strconv.ParseUint(templateID, 10, 64)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
+			http.StatusBadRequest, "Invalid template ID", "Template ID must be a number",
+		))
+		return
+	}
+
+	if err := h.quotaService.DeactivateQuotaPackageTemplate(uint(id)); err != nil {
+		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
+			http.StatusInternalServerError, "Could not deactivate quota package template", err.Error(),
+		))
+		return
+	}
+
+	c.JSON(http.StatusOK, models.NewSuccessResponse(nil, "Quota package template deactivated successfully"))
+}

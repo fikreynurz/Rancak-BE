@@ -249,7 +249,70 @@ Content-Type: application/json
 
 ---
 
-### 4. Get User Quota Information
+### 4. Purchase Custom Quota
+**POST** `/api/quota/custom/purchase`
+
+Membeli quota dengan jumlah custom. Harga Rp 100 per quota.
+
+**Headers:**
+```
+Authorization: Bearer <jwt_token>
+Content-Type: application/json
+```
+
+**Request Body:**
+```json
+{
+  "quantity": 1500,
+  "paymentReference": "CUSTOM-PAY-2025090201-12345"
+}
+```
+
+**Parameters:**
+- `quantity` (int, required): Jumlah quota yang ingin dibeli (min: 1, max: 10000)
+- `paymentReference` (string, optional): Referensi pembayaran dari payment gateway
+
+**Response Success (200):**
+```json
+{
+  "success": true,
+  "message": "Custom quota purchased successfully",
+  "data": {
+    "purchase": {
+      "id": 3,
+      "quotaId": 1,
+      "packageTemplateId": 0,
+      "packageName": "Custom Quota Purchase",
+      "basePrice": 150000,
+      "discount": 0,
+      "finalPrice": 150000,
+      "quantity": 1500,
+      "purchasedAt": "2025-09-02T12:00:00Z",
+      "paymentStatus": "paid",
+      "paymentReference": "CUSTOM-PAY-2025090201-12345",
+      "quotaApplied": true,
+      "createdAt": "2025-09-02T12:00:00Z",
+      "updatedAt": "2025-09-02T12:00:00Z"
+    },
+    "pricePerQuota": 100,
+    "totalPrice": 150000,
+    "quotaAdded": 1500
+  }
+}
+```
+
+**Response Error (400):**
+```json
+{
+  "success": false,
+  "message": "Invalid input",
+  "error": "Key: 'quantity' Error:Field validation for 'quantity' failed on the 'min' tag"
+}
+```
+
+---
+
+### 5. Get User Quota Information
 **GET** `/api/quota/me`
 
 Mendapatkan informasi quota terkini dari user yang sedang login.
@@ -339,6 +402,133 @@ Content-Type: application/json
       "updatedAt": "2025-09-02T10:30:00Z"
     }
   ]
+}
+```
+
+---
+
+## Admin Template Management Endpoints
+
+### 6. Create Quota Package Template (Admin Only)
+**POST** `/api/quota/admin/templates`
+
+Membuat template paket quota baru (admin only).
+
+**Headers:**
+```
+Authorization: Bearer <jwt_token>
+Content-Type: application/json
+```
+
+**Permission:** Admin role required
+
+**Request Body:**
+```json
+{
+  "name": "Paket Enterprise",
+  "description": "Paket quota untuk enterprise dengan volume besar",
+  "basePrice": 1000000,
+  "discount": 200000,
+  "quantity": 10000,
+  "isActive": true,
+  "sortOrder": 5
+}
+```
+
+**Parameters:**
+- `name` (string, required): Nama paket
+- `description` (string, optional): Deskripsi paket
+- `basePrice` (float64, required): Harga dasar paket
+- `discount` (float64, optional): Jumlah diskon (default: 0)
+- `quantity` (int, required): Jumlah quota dalam paket
+- `isActive` (bool, optional): Status aktif paket (default: true)
+- `sortOrder` (int, optional): Urutan tampilan paket (default: 0)
+
+**Response Success (200):**
+```json
+{
+  "success": true,
+  "message": "Quota package template created successfully",
+  "data": {
+    "id": 5,
+    "name": "Paket Enterprise",
+    "description": "Paket quota untuk enterprise dengan volume besar",
+    "basePrice": 1000000,
+    "discount": 200000,
+    "finalPrice": 800000,
+    "quantity": 10000,
+    "isActive": true,
+    "sortOrder": 5,
+    "createdAt": "2025-09-02T12:30:00Z",
+    "updatedAt": "2025-09-02T12:30:00Z"
+  }
+}
+```
+
+---
+
+### 7. Update Quota Package Template (Admin Only)
+**PUT** `/api/quota/admin/templates/:id`
+
+Update template paket quota yang sudah ada (admin only).
+
+**Headers:**
+```
+Authorization: Bearer <jwt_token>
+Content-Type: application/json
+```
+
+**Permission:** Admin role required
+
+**URL Parameters:**
+- `id` (uint, required): ID template yang akan diupdate
+
+**Request Body (semua field optional):**
+```json
+{
+  "name": "Paket Enterprise Updated",
+  "description": "Deskripsi yang telah diperbarui",
+  "basePrice": 1200000,
+  "discount": 300000,
+  "quantity": 12000,
+  "isActive": true,
+  "sortOrder": 6
+}
+```
+
+**Response Success (200):**
+```json
+{
+  "success": true,
+  "message": "Quota package template updated successfully",
+  "data": null
+}
+```
+
+---
+
+### 8. Deactivate Quota Package Template (Admin Only)
+**DELETE** `/api/quota/admin/templates/:id`
+
+Menonaktifkan template paket quota (admin only). Template tidak dihapus dari database, hanya dinonaktifkan.
+
+**Headers:**
+```
+Authorization: Bearer <jwt_token>
+Content-Type: application/json
+```
+
+**Permission:** Admin role required
+
+**URL Parameters:**
+- `id` (uint, required): ID template yang akan dinonaktifkan
+
+**Response Success (200):**
+```json
+{
+  "success": true,
+  "message": "Quota package template deactivated successfully",
+  "data": null
 }
 ```
 

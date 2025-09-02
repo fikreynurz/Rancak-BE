@@ -512,3 +512,93 @@ func (s *QuotaService) GetUserPurchaseHistory(gtipID string) ([]models.QuotaPack
 	err := s.db.Preload("PackageTemplate").Where("quota_id = ?", quota.ID).Order("purchased_at DESC").Find(&purchases).Error
 	return purchases, err
 }
+
+// CreateQuotaPackageTemplate creates a new quota package template (admin only)
+func (s *QuotaService) CreateQuotaPackageTemplate(template *models.QuotaPackageTemplate) error {
+	return s.db.Create(template).Error
+}
+
+// UpdateQuotaPackageTemplate updates an existing quota package template (admin only)
+func (s *QuotaService) UpdateQuotaPackageTemplate(id uint, updates map[string]interface{}) error {
+	return s.db.Model(&models.QuotaPackageTemplate{}).Where("id = ?", id).Updates(updates).Error
+}
+
+// DeactivateQuotaPackageTemplate deactivates a quota package template (admin only)
+func (s *QuotaService) DeactivateQuotaPackageTemplate(id uint) error {
+	return s.db.Model(&models.QuotaPackageTemplate{}).Where("id = ?", id).Update("is_active", false).Error
+}
+
+// PurchaseCustomQuota allows users to purchase custom amount of quota at Rp 100/quota
+func (s *QuotaService) PurchaseCustomQuota(gtipID string, quantity int, paymentReference string) (*models.QuotaPackage, error) {
+	// Validate minimum purchase
+	if quantity < 1 {
+		return nil, gorm.ErrInvalidData
+	}
+
+	// Calculate price at Rp 100 per quota
+	pricePerQuota := float64(100)
+	totalPrice := pricePerQuota * float64(quantity)
+
+	// Start transaction
+	tx := s.db.Begin()
+	if tx.Error != nil {
+		return nil, tx.Error
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			tx.Rollback()
+		}
+	}()
+
+	// Get or create user quota
+	var quota models.Quota
+	err := tx.Where("gt_ip_id = ?", gtipID).First(&quota).Error
+	if err == gorm.ErrRecordNotFound {
+		quota = models.Quota{
+			GTIPID: gtipID,
+			Total:  50, // Default quota
+			Used:   0,
+			Limit:  0,
+		}
+		if err := tx.Create(&quota).Error; err != nil {
+			tx.Rollback()
+			return nil, err
+		}
+	} else if err != nil {
+		tx.Rollback()
+		return nil, err
+	}
+
+	// Create quota package purchase record for custom purchase
+	purchase := &models.QuotaPackage{
+		QuotaID:           quota.ID,
+		PackageTemplateID: 0, // 0 indicates custom purchase
+		PackageName:       "Custom Quota Purchase",
+		BasePrice:         totalPrice,
+		Discount:          0,
+		FinalPrice:        totalPrice,
+		Quantity:          quantity,
+		PurchasedAt:       time.Now(),
+		PaymentStatus:     "paid", // Assuming payment is successful
+		PaymentReference:  paymentReference,
+		QuotaApplied:      false,
+	}
+
+	if err := tx.Create(purchase).Error; err != nil {
+		tx.Rollback()
+		return nil, err
+	}
+
+	// Apply quota to user account
+	if err := s.applyQuotaFromPackage(tx, &quota, purchase); err != nil {
+		tx.Rollback()
+		return nil, err
+	}
+
+	// Commit transaction
+	if err := tx.Commit().Error; err != nil {
+		return nil, err
+	}
+
+	return purchase, nil
+}

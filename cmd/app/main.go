@@ -257,6 +257,7 @@ func main() {
 			quotaRoutes.GET("/me", quotaHandler.GetUserOwnQuota)
 			quotaRoutes.GET("/packages/available", quotaHandler.GetAvailablePackages)
 			quotaRoutes.POST("/packages/purchase", quotaHandler.PurchasePackage)
+			quotaRoutes.POST("/custom/purchase", quotaHandler.PurchaseCustomQuota)
 			quotaRoutes.GET("/packages/history", quotaHandler.GetUserPurchaseHistory)
 
 			// Admin routes
@@ -268,6 +269,11 @@ func main() {
 				adminQuota.POST("/check-limit", quotaHandler.CheckQuotaLimit)
 				adminQuota.POST("/package", quotaHandler.CreateQuotaPackage) // Deprecated
 				adminQuota.GET("/packages", quotaHandler.ListAllQuotaPackages)
+
+				// Template management routes
+				adminQuota.POST("/templates", quotaHandler.CreateQuotaPackageTemplate)
+				adminQuota.PUT("/templates/:id", quotaHandler.UpdateQuotaPackageTemplate)
+				adminQuota.DELETE("/templates/:id", quotaHandler.DeactivateQuotaPackageTemplate)
 			}
 		}
 

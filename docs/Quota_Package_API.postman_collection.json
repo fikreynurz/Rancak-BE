@@ -182,6 +182,34 @@
           "response": []
         },
         {
+          "name": "Purchase Custom Quota",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{auth_token}}",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"quantity\": 1500,\n  \"paymentReference\": \"TEST-CUSTOM-001\"\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/api/quota/custom/purchase",
+              "host": ["{{base_url}}"],
+              "path": ["api", "quota", "custom", "purchase"]
+            }
+          },
+          "response": []
+        },
+        {
           "name": "Get Purchase History",
           "request": {
             "method": "GET",
@@ -315,6 +343,86 @@
               "raw": "{{base_url}}/api/quota/admin/check-limit",
               "host": ["{{base_url}}"],
               "path": ["api", "quota", "admin", "check-limit"]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Create Package Template (Admin)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{auth_token}}",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Paket Enterprise\",\n  \"description\": \"Paket quota untuk enterprise dengan volume besar\",\n  \"basePrice\": 1000000,\n  \"discount\": 200000,\n  \"quantity\": 10000,\n  \"isActive\": true,\n  \"sortOrder\": 5\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/api/quota/admin/templates",
+              "host": ["{{base_url}}"],
+              "path": ["api", "quota", "admin", "templates"]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Update Package Template (Admin)",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{auth_token}}",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Paket Enterprise Updated\",\n  \"basePrice\": 1200000,\n  \"discount\": 300000,\n  \"quantity\": 12000\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/api/quota/admin/templates/5",
+              "host": ["{{base_url}}"],
+              "path": ["api", "quota", "admin", "templates", "5"]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Deactivate Package Template (Admin)",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{auth_token}}",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/quota/admin/templates/5",
+              "host": ["{{base_url}}"],
+              "path": ["api", "quota", "admin", "templates", "5"]
             }
           },
           "response": []

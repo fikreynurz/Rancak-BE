@@ -50,6 +50,23 @@ GET /api/quota/packages/history
 ```
 **Expected:** List pembelian termasuk yang baru saja dibeli
 
+### Test 6: Beli Custom Quota
+```
+POST /api/quota/custom/purchase
+Body:
+{
+  "quantity": 750,
+  "paymentReference": "CUSTOM-TEST-001"
+}
+```
+**Expected:** Response success, total price = 750 * 100 = Rp 75.000
+
+### Test 7: Verifikasi Quota Bertambah dari Custom Purchase
+```
+GET /api/quota/me
+```
+**Expected:** Total quota bertambah 750
+
 ## Testing Different Packages
 
 ### Paket Basic (ID: 1)
@@ -90,6 +107,36 @@ Body:
   "gtipId": "user123",
   "quantity": 100
 }
+```
+
+### Create New Package Template
+```
+POST /api/quota/admin/templates
+Body:
+{
+  "name": "Paket Testing",
+  "description": "Paket untuk testing",
+  "basePrice": 800000,
+  "discount": 50000,
+  "quantity": 8000,
+  "isActive": true,
+  "sortOrder": 10
+}
+```
+
+### Update Package Template
+```
+PUT /api/quota/admin/templates/{template_id}
+Body:
+{
+  "basePrice": 900000,
+  "discount": 100000
+}
+```
+
+### Deactivate Package Template
+```
+DELETE /api/quota/admin/templates/{template_id}
 ```
 
 ## Expected Behaviors
