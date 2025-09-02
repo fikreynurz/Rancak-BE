@@ -30,7 +30,7 @@ type PaymentTransaction struct {
 	PaidAt        *time.Time    `json:"paidAt,omitempty"`
 	FailedAt      *time.Time    `json:"failedAt,omitempty"`
 	ErrorMessage  string        `gorm:"type:text" json:"errorMessage,omitempty"`
-
+	 IsQuotaAwarded  bool          `gorm:"default:false" json:"isQuotaAwarded"`
 	// Relations
 	Items      []PaymentTransactionItem `gorm:"foreignKey:PaymentTransactionID" json:"items,omitempty"`
 	Fees       []PaymentTransactionFee  `gorm:"foreignKey:PaymentTransactionID;constraint:OnDelete:CASCADE" json:"fees,omitempty"`

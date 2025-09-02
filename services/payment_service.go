@@ -73,7 +73,14 @@ func (s *PaymentService) CreatePaymentTransaction(ctx context.Context, userPk in
 		var itemsTotal float64
 		for _, item := range invoice.Items {
 			gtipItems = append(gtipItems, gtip.InvoiceItemDto{Name: item.Name, Quantity: item.Quantity, Price: item.Price})
-			itemsTotal += (item.Price * float64(item.Quantity)) // ✅ Corrected amount calculation
+			
+			// Jika item adalah paket kuota, anggap harga adalah total, bukan per unit.
+			if item.Name == "Kuota Rancak" {
+				itemsTotal += item.Price
+			} else {
+				// Untuk item lain di masa depan, gunakan kalkulasi standar.
+				itemsTotal += (item.Price * float64(item.Quantity))
+			}
 		}
 
 		var gtipFees []gtip.OrderFeeDto
@@ -471,40 +478,56 @@ func (s *PaymentService) ExpireOverduePending(ctx context.Context) error {
 		Updates(map[string]interface{}{"status": models.PaymentStatusExpired}).Error
 }
 
-// onPaidAwardQuota handles awarding quota to a user after a successful payment.
 func (s *PaymentService) onPaidAwardQuota(tx *gorm.DB, p *models.PaymentTransaction) error {
-	credit := models.PaymentCredit{TransactionId: p.TransactionId}
-	result := tx.Where(&credit).First(&credit)
-	if result.Error == nil {
+	// 1. Cek apakah kuota sudah pernah diberikan untuk transaksi ini.
+	if p.IsQuotaAwarded {
 		log.Printf("Quota for transaction %s already awarded. Skipping.", p.TransactionId)
 		return nil
 	}
-	if result.Error != gorm.ErrRecordNotFound {
-		return fmt.Errorf("failed to check for existing payment credit: %w", result.Error)
+
+	// 2. Ambil semua item yang terkait dengan transaksi ini.
+	var items []models.PaymentTransactionItem
+	if err := tx.Where("payment_transaction_id = ?", p.ID).Find(&items).Error; err != nil {
+		return fmt.Errorf("failed to get transaction items for quota award: %w", err)
 	}
 
-	units := mapAmountToUnits(p.Amount)
-
-	credit = models.PaymentCredit{
-		TransactionId: p.TransactionId,
-		UserPk:        p.UserPk,
-		Units:         units,
-		CreatedAt:     time.Now(),
-	}
-	if err := tx.Create(&credit).Error; err != nil {
-		return fmt.Errorf("failed to create payment credit record: %w", err)
+	// Jika tidak ada item, tidak ada kuota yang ditambahkan.
+	if len(items) == 0 {
+		log.Printf("No items found for transaction %s, no quota awarded.", p.TransactionId)
+		// Tandai agar tidak dicek lagi di masa depan.
+		return tx.Model(p).Update("is_quota_awarded", true).Error
 	}
 
+	// 3. Hitung total kuota dari quantity semua item.
+	var units int
+	for _, item := range items {
+		// Pastikan nama item adalah "Kuota Rancak" sebelum menambahkan quantity
+		if item.Name == "Kuota Rancak" {
+			units += item.Quantity
+		}
+	}
+
+	// 4. Cari data kuota pengguna.
 	var quota models.Quota
 	if err := tx.Where("user_id = ?", p.UserPk).First(&quota).Error; err != nil {
+		// Jika pengguna belum punya kuota, buat baru.
 		if err == gorm.ErrRecordNotFound {
 			quota = models.Quota{UserID: uint(p.UserPk), Total: units, Used: 0}
-			return tx.Create(&quota).Error
+			if err := tx.Create(&quota).Error; err != nil {
+				return err
+			}
+		} else {
+			return err
 		}
-		return err
+	} else {
+		// Jika pengguna sudah punya kuota, tambahkan ke total.
+		if err := tx.Model(&quota).Update("total", gorm.Expr("total + ?", units)).Error; err != nil {
+			return err
+		}
 	}
 
-	return tx.Model(&quota).Update("total", gorm.Expr("total + ?", units)).Error
+	// 5. Setelah kuota berhasil ditambahkan, tandai transaksi ini.
+	return tx.Model(p).Update("is_quota_awarded", true).Error
 }
 
 func contains(slice []models.PaymentStatus, item models.PaymentStatus) bool {
@@ -514,21 +537,6 @@ func contains(slice []models.PaymentStatus, item models.PaymentStatus) bool {
 		}
 	}
 	return false
-}
-
-func mapAmountToUnits(amount float64) int {
-	switch int(amount) {
-	case 60000:
-		return 60
-	case 110000:
-		return 120
-	case 170000:
-		return 200
-	case 310000:
-		return 400
-	default:
-		return int(math.Round(amount / 1000))
-	}
 }
 
 // GetTransactionStatusFromGTIP gets detailed transaction status directly from GTIP API by order ID
