@@ -426,6 +426,30 @@
             }
           },
           "response": []
+        },
+        {
+          "name": "Get All Package Templates (Admin)",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{auth_token}}",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/quota/packages",
+              "host": ["{{base_url}}"],
+              "path": ["api", "quota", "packages"]
+            }
+          },
+          "response": []
         }
       ]
     },

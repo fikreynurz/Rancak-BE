@@ -139,6 +139,12 @@ Body:
 DELETE /api/quota/admin/templates/{template_id}
 ```
 
+### Get All Package Templates (Admin)
+```
+GET /api/quota/packages
+```
+**Expected:** Semua template termasuk yang inactive, dengan summary statistics
+
 ## Expected Behaviors
 
 1. **Setelah pembelian paket:**

@@ -422,7 +422,7 @@ func (h *QuotaHandler) PurchaseCustomQuota(c *gin.Context) {
 	}
 
 	// Calculate total price for display
-	pricePerQuota := 100.0
+	pricePerQuota := 20.0
 	totalPrice := pricePerQuota * float64(input.Quantity)
 
 	// Purchase the custom quota
@@ -540,4 +540,39 @@ func (h *QuotaHandler) DeactivateQuotaPackageTemplate(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, models.NewSuccessResponse(nil, "Quota package template deactivated successfully"))
+}
+
+// GetAllPackageTemplates returns all package templates including inactive ones (admin only)
+func (h *QuotaHandler) GetAllPackageTemplates(c *gin.Context) {
+	templates, err := h.quotaService.GetAllPackageTemplates()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
+			http.StatusInternalServerError, "Could not retrieve package templates", err.Error(),
+		))
+		return
+	}
+
+	// Add summary statistics
+	totalTemplates := len(templates)
+	activeTemplates := 0
+	inactiveTemplates := 0
+
+	for _, template := range templates {
+		if template.IsActive {
+			activeTemplates++
+		} else {
+			inactiveTemplates++
+		}
+	}
+
+	response := map[string]interface{}{
+		"templates": templates,
+		"summary": map[string]interface{}{
+			"total":    totalTemplates,
+			"active":   activeTemplates,
+			"inactive": inactiveTemplates,
+		},
+	}
+
+	c.JSON(http.StatusOK, models.NewSuccessResponse(response, "All package templates retrieved successfully"))
 }

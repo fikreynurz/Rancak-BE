@@ -277,6 +277,13 @@ func main() {
 			}
 		}
 
+		// Admin only route for all package templates (active + inactive)
+		quotaAdminRoutes := protected.Group("/quota")
+		quotaAdminRoutes.Use(authCtrl.GtipRolesGuard(middleware.RoleAdmin))
+		{
+			quotaAdminRoutes.GET("/packages", quotaHandler.GetAllPackageTemplates)
+		}
+
 		// Notification routes
 		notificationRoutes := protected.Group("/notifications")
 		{

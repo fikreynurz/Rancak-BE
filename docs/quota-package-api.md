@@ -534,6 +534,70 @@ Content-Type: application/json
 
 ---
 
+### 9. Get All Package Templates (Admin Only)
+**GET** `/api/quota/packages`
+
+Mendapatkan semua template paket quota termasuk yang inactive (admin only).
+
+**Headers:**
+```
+Authorization: Bearer <jwt_token>
+Content-Type: application/json
+```
+
+**Permission:** Admin role required
+
+**Response Success (200):**
+```json
+{
+  "success": true,
+  "message": "All package templates retrieved successfully",
+  "data": {
+    "templates": [
+      {
+        "id": 1,
+        "name": "Paket Basic",
+        "description": "Paket quota dasar untuk kebutuhan bisnis kecil",
+        "basePrice": 50000,
+        "discount": 0,
+        "finalPrice": 50000,
+        "quantity": 500,
+        "isActive": true,
+        "sortOrder": 1,
+        "createdAt": "2025-09-02T10:00:00Z",
+        "updatedAt": "2025-09-02T10:00:00Z"
+      },
+      {
+        "id": 5,
+        "name": "Paket Enterprise",
+        "description": "Paket quota untuk enterprise dengan volume besar",
+        "basePrice": 1000000,
+        "discount": 200000,
+        "finalPrice": 800000,
+        "quantity": 10000,
+        "isActive": false,
+        "sortOrder": 5,
+        "createdAt": "2025-09-02T12:30:00Z",
+        "updatedAt": "2025-09-02T13:00:00Z"
+      }
+    ],
+    "summary": {
+      "total": 5,
+      "active": 4,
+      "inactive": 1
+    }
+  }
+}
+```
+
+**Penjelasan:**
+- Endpoint ini hanya bisa diakses oleh admin
+- Menampilkan semua template packages (active dan inactive)
+- Termasuk summary statistics (total, active, inactive)
+- Diurutkan berdasarkan sortOrder ASC, kemudian createdAt DESC
+
+---
+
 ## Testing Steps di Postman
 
 ### 1. Setup Environment

@@ -411,6 +411,13 @@ func (s *QuotaService) GetAvailablePackageTemplates() ([]models.QuotaPackageTemp
 	return templates, err
 }
 
+// GetAllPackageTemplates returns all package templates (active and inactive) for admin
+func (s *QuotaService) GetAllPackageTemplates() ([]models.QuotaPackageTemplate, error) {
+	var templates []models.QuotaPackageTemplate
+	err := s.db.Order("sort_order ASC, created_at DESC").Find(&templates).Error
+	return templates, err
+}
+
 // PurchaseQuotaPackage handles the purchase of a quota package
 func (s *QuotaService) PurchaseQuotaPackage(gtipID string, templateID uint, paymentReference string) (*models.QuotaPackage, error) {
 	// Start transaction
