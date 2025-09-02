@@ -32,21 +32,23 @@ type User struct {
 // Company represents a client company
 type Company struct {
 	Base
-	GTIPID                        string `gorm:"column:gt_ip_id;index" json:"gtipId"` // Owner GTIP ID with index
-	UserID                        uint   `gorm:"column:user_id" json:"userId"`        // Kept for backwards compatibility
-	Name                          string `gorm:"unique" json:"name"`                  // Company name, same as ERPNextID
-	Address                       string `json:"address"`
-	PhoneNumber                   string `json:"phoneNumber"`
-	ERPNextID                     string `gorm:"unique" json:"erpNextId"`                                                     // ID in ERPNext system, same as Name
-	ERPNextSynced                 bool   `gorm:"default:false" json:"erpNextSynced"`                                          // Status sinkronisasi dengan ERPNext
-	ERPNextSyncError              string `gorm:"type:text" json:"erpNextSyncError"`                                           // Pesan error jika sinkronisasi gagal
-	ERPNextSyncAttempts           int    `gorm:"default:0" json:"erpNextSyncAttempts"`                                        // Jumlah percobaan sinkronisasi
-	MaintainStock                 bool   `gorm:"column:maintain_stock;default:false;not null" json:"maintainStock"`           // Stock tracking setting (immutable)
-	BusinessType                  string `gorm:"column:business_type;default:'service'" json:"businessType"`                  // service, trading, manufacturing, mixed
-	EnableManufacturing           bool   `gorm:"column:enable_manufacturing;default:false" json:"enableManufacturing"`        // Manufacturing capability
-	DefaultWarehouse              string `gorm:"column:default_warehouse" json:"defaultWarehouse"`                            // Default warehouse for stock
-	DefaultManufacturingWarehouse string `gorm:"column:default_manufacturing_warehouse" json:"defaultManufacturingWarehouse"` // WIP warehouse for manufacturing
-	User                          User   `gorm:"foreignKey:UserID" json:"user,omitempty"`                                     // Company owner
+	GTIPID                        string     `gorm:"column:gt_ip_id;index" json:"gtipId"` // Owner GTIP ID with index
+	UserID                        uint       `gorm:"column:user_id" json:"userId"`        // Kept for backwards compatibility
+	Name                          string     `gorm:"unique" json:"name"`                  // Company name, same as ERPNextID
+	Address                       string     `json:"address"`
+	PhoneNumber                   string     `json:"phoneNumber"`
+	ERPNextID                     string     `gorm:"unique" json:"erpNextId"`                                                     // ID in ERPNext system, same as Name
+	ERPNextSynced                 bool       `gorm:"default:false" json:"erpNextSynced"`                                          // Status sinkronisasi dengan ERPNext
+	ERPNextSyncError              string     `gorm:"type:text" json:"erpNextSyncError"`                                           // Pesan error jika sinkronisasi gagal
+	ERPNextSyncAttempts           int        `gorm:"default:0" json:"erpNextSyncAttempts"`                                        // Jumlah percobaan sinkronisasi
+	MaintainStock                 bool       `gorm:"column:maintain_stock;default:false;not null" json:"maintainStock"`           // Stock tracking setting (immutable)
+	BusinessType                  string     `gorm:"column:business_type;default:'service'" json:"businessType"`                  // service, trading, manufacturing, mixed
+	EnableManufacturing           bool       `gorm:"column:enable_manufacturing;default:false" json:"enableManufacturing"`        // Manufacturing capability
+	DefaultWarehouse              string     `gorm:"column:default_warehouse" json:"defaultWarehouse"`                            // Default warehouse for stock
+	DefaultManufacturingWarehouse string     `gorm:"column:default_manufacturing_warehouse" json:"defaultManufacturingWarehouse"` // WIP warehouse for manufacturing
+	Abbreviation                  string     `gorm:"column:abbreviation" json:"abbreviation"`                                     // Cached company abbreviation from ERPNext
+	AbbreviationCachedAt          *time.Time `gorm:"column:abbreviation_cached_at" json:"abbreviationCachedAt"`                   // When abbreviation was last cached
+	User                          User       `gorm:"foreignKey:UserID" json:"user,omitempty"`                                     // Company owner
 }
 
 // Quota tracks the quota available to a client
