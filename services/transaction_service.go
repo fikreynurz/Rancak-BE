@@ -145,7 +145,7 @@ func (s *TransactionService) GetTransactionByID(id uint) (*models.Transaction, e
 				"item_code, required_by, is_asset, asset_name, asset_category, useful_life_months, depreciation_method")
 		}).
 		Preload("Company", func(db *gorm.DB) *gorm.DB {
-			return db.Select("id, name, address, phone_number, erp_next_id, abbreviation")
+			return db.Select("id, name, address, phone_number, erp_next_id, abbreviation, business_type, maintain_stock, enable_manufacturing")
 		}).
 		First(&tx, id).Error
 
