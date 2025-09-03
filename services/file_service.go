@@ -167,8 +167,8 @@ func (s *FileService) SaveFile(file *multipart.FileHeader, transactionID uint, u
 		TransactionID: transactionID,
 		FileName:      filename,
 		FileType:      file.Header.Get("Content-Type"),
-		FilePath:      filePath, // Store the complete URL
-		FileSize:      file.Size,
+		FilePath:      filePath,                // Store the complete URL
+		FileSize:      int64(fileBuffer.Len()), // Use actual file buffer size instead of file.Size
 		UploadedBy:    userID,
 	}
 
@@ -365,6 +365,10 @@ func (s *FileService) SaveFileWithGTIP(file *multipart.FileHeader, transactionID
 		return nil, fmt.Errorf("failed to read file content: %w", err)
 	}
 
+	// Debug: Log the actual file size
+	actualFileSize := int64(fileBuffer.Len())
+	fmt.Printf("📁 [SaveFileWithGTIP] File: %s, Buffer size: %d bytes, Header size: %d\n", filename, actualFileSize, file.Size)
+
 	// Encode file content as base64
 	fileBase64 := base64.StdEncoding.EncodeToString(fileBuffer.Bytes())
 
@@ -426,11 +430,14 @@ func (s *FileService) SaveFileWithGTIP(file *multipart.FileHeader, transactionID
 		TransactionID:    transactionID,
 		FileName:         filename,
 		FileType:         file.Header.Get("Content-Type"),
-		FilePath:         filePath, // Store the complete URL
-		FileSize:         file.Size,
+		FilePath:         filePath,                // Store the complete URL
+		FileSize:         int64(fileBuffer.Len()), // Use actual file buffer size instead of file.Size
 		UploadedBy:       userID,
 		UploadedByGTIPID: gtipUserID,
 	}
+
+	// Debug: Log before saving to database
+	fmt.Printf("📁 [SaveFileWithGTIP] About to save to DB - File: %s, Size: %d\n", docFile.FileName, docFile.FileSize)
 
 	// Save document to database using TransactionService
 	err = s.transactionService.SaveDocumentFile(docFile)

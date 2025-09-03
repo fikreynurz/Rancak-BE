@@ -134,7 +134,7 @@ func (s *TransactionService) GetTransactionByID(id uint) (*models.Transaction, e
 			"reviewer_gt_ip_id, review_notes, clarification_notes, erp_next_doc_type, "+
 			"erp_next_doc_name").
 		Preload("DocumentFiles", func(db *gorm.DB) *gorm.DB {
-			return db.Select("id, transaction_id, file_path, file_name, file_type, created_at, uploaded_by_gt_ip_id")
+			return db.Select("id, transaction_id, file_path, file_name, file_type, file_size, created_at, uploaded_by_gt_ip_id")
 		}).
 		Preload("Items", func(db *gorm.DB) *gorm.DB {
 			return db.Select("id, transaction_id, name, description, quantity, unit, price, discount, tax, total, " +
