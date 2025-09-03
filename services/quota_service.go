@@ -1,6 +1,7 @@
 package services
 
 import (
+	"errors"
 	"finance-manager/models"
 	"time"
 
@@ -360,44 +361,61 @@ func (s *QuotaService) InitializeDefaultQuotaPackageTemplates() error {
 	// Create default package templates
 	templates := []models.QuotaPackageTemplate{
 		{
-			Name:        "Paket Basic",
-			Description: "Paket quota dasar untuk kebutuhan bisnis kecil",
-			BasePrice:   50000,
-			Discount:    0,
-			FinalPrice:  50000,
-			Quantity:    500,
-			IsActive:    true,
-			SortOrder:   1,
+			Name:           "Paket Basic",
+			Description:    "Paket quota dasar untuk kebutuhan bisnis kecil",
+			BasePrice:      50000,
+			Discount:       0,
+			FinalPrice:     50000,
+			Quantity:       500,
+			IsActive:       true,
+			IsCustomizable: false,
+			SortOrder:      1,
 		},
 		{
-			Name:        "Paket Standard",
-			Description: "Paket quota standar untuk kebutuhan bisnis menengah",
-			BasePrice:   100000,
-			Discount:    0,
-			FinalPrice:  100000,
-			Quantity:    1000,
-			IsActive:    true,
-			SortOrder:   2,
+			Name:           "Paket Standard",
+			Description:    "Paket quota standar untuk kebutuhan bisnis menengah",
+			BasePrice:      100000,
+			Discount:       0,
+			FinalPrice:     100000,
+			Quantity:       1000,
+			IsActive:       true,
+			IsCustomizable: false,
+			SortOrder:      2,
 		},
 		{
-			Name:        "Paket Premium",
-			Description: "Paket quota premium dengan diskon menarik",
-			BasePrice:   200000,
-			Discount:    20000,
-			FinalPrice:  180000,
-			Quantity:    2000,
-			IsActive:    true,
-			SortOrder:   3,
+			Name:           "Paket Premium",
+			Description:    "Paket quota premium dengan diskon menarik",
+			BasePrice:      200000,
+			Discount:       20000,
+			FinalPrice:     180000,
+			Quantity:       2000,
+			IsActive:       true,
+			IsCustomizable: false,
+			SortOrder:      3,
 		},
 		{
-			Name:        "Paket Business",
-			Description: "Paket quota untuk kebutuhan bisnis besar",
-			BasePrice:   500000,
-			Discount:    100000,
-			FinalPrice:  400000,
-			Quantity:    5000,
-			IsActive:    true,
-			SortOrder:   4,
+			Name:           "Paket Business",
+			Description:    "Paket quota untuk kebutuhan bisnis besar",
+			BasePrice:      500000,
+			Discount:       100000,
+			FinalPrice:     400000,
+			Quantity:       5000,
+			IsActive:       true,
+			IsCustomizable: false,
+			SortOrder:      4,
+		},
+		{
+			Name:           "Custom Quota",
+			Description:    "Beli quota dengan jumlah sesuai kebutuhan Anda",
+			BasePrice:      100, // Harga per quota
+			Discount:       0,
+			FinalPrice:     100,
+			Quantity:       1, // Base unit
+			IsActive:       true,
+			IsCustomizable: true,
+			MinQuantity:    1,
+			MaxQuantity:    10000,
+			SortOrder:      99, // Tampilkan di akhir
 		},
 	}
 
@@ -606,6 +624,95 @@ func (s *QuotaService) PurchaseCustomQuota(gtipID string, quantity int, paymentR
 	if err := tx.Commit().Error; err != nil {
 		return nil, err
 	}
+
+	return purchase, nil
+}
+
+// PurchaseCustomizablePackage handles purchase of customizable packages with custom quantity
+func (s *QuotaService) PurchaseCustomizablePackage(gtipID string, templateID uint, customQuantity int, paymentReference string) (*models.QuotaPackage, error) {
+	// Start transaction
+	tx := s.db.Begin()
+	if tx.Error != nil {
+		return nil, tx.Error
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			tx.Rollback()
+		}
+	}()
+
+	// Get package template and validate it's customizable
+	var template models.QuotaPackageTemplate
+	if err := tx.Where("id = ? AND is_active = ? AND is_customizable = ?", templateID, true, true).First(&template).Error; err != nil {
+		tx.Rollback()
+		if err == gorm.ErrRecordNotFound {
+			return nil, errors.New("template not found")
+		}
+		return nil, err
+	}
+
+	// Validate custom quantity within limits
+	if customQuantity < template.MinQuantity || customQuantity > template.MaxQuantity {
+		tx.Rollback()
+		return nil, errors.New("quantity exceeds limits")
+	}
+
+	// Calculate price based on custom quantity
+	// For customizable packages, basePrice is price per unit
+	finalPrice := template.FinalPrice * float64(customQuantity)
+
+	// Get or create user quota
+	var quota models.Quota
+	err := tx.Where("gt_ip_id = ?", gtipID).First(&quota).Error
+	if err == gorm.ErrRecordNotFound {
+		quota = models.Quota{
+			GTIPID: gtipID,
+			Total:  50, // Default quota
+			Used:   0,
+			Limit:  0,
+		}
+		if err := tx.Create(&quota).Error; err != nil {
+			tx.Rollback()
+			return nil, err
+		}
+	} else if err != nil {
+		tx.Rollback()
+		return nil, err
+	}
+
+	// Create quota package purchase record
+	purchase := &models.QuotaPackage{
+		QuotaID:           quota.ID,
+		PackageTemplateID: template.ID,
+		PackageName:       template.Name,
+		BasePrice:         template.FinalPrice * float64(customQuantity), // Total price
+		Discount:          0,
+		FinalPrice:        finalPrice,
+		Quantity:          customQuantity,
+		PurchasedAt:       time.Now(),
+		PaymentStatus:     "paid",
+		PaymentReference:  paymentReference,
+		QuotaApplied:      false,
+	}
+
+	if err := tx.Create(purchase).Error; err != nil {
+		tx.Rollback()
+		return nil, err
+	}
+
+	// Apply quota to user account
+	if err := s.applyQuotaFromPackage(tx, &quota, purchase); err != nil {
+		tx.Rollback()
+		return nil, err
+	}
+
+	// Commit transaction
+	if err := tx.Commit().Error; err != nil {
+		return nil, err
+	}
+
+	// Load the template for response
+	s.db.Preload("PackageTemplate").First(purchase, purchase.ID)
 
 	return purchase, nil
 }

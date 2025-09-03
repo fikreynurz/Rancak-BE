@@ -257,6 +257,7 @@ func main() {
 			quotaRoutes.GET("/me", quotaHandler.GetUserOwnQuota)
 			quotaRoutes.GET("/packages/available", quotaHandler.GetAvailablePackages)
 			quotaRoutes.POST("/packages/purchase", quotaHandler.PurchasePackage)
+			quotaRoutes.POST("/packages/purchase-custom", quotaHandler.PurchaseCustomizablePackage)
 			quotaRoutes.POST("/custom/purchase", quotaHandler.PurchaseCustomQuota)
 			quotaRoutes.GET("/packages/history", quotaHandler.GetUserPurchaseHistory)
 

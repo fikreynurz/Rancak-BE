@@ -66,14 +66,17 @@ type Quota struct {
 // QuotaPackageTemplate represents available quota packages for purchase
 type QuotaPackageTemplate struct {
 	Base
-	Name        string  `gorm:"unique;not null" json:"name"`  // e.g., "Paket Basic"
-	Description string  `json:"description"`                  // Package description
-	BasePrice   float64 `gorm:"not null" json:"basePrice"`    // Original price
-	Discount    float64 `gorm:"default:0" json:"discount"`    // Discount amount
-	FinalPrice  float64 `gorm:"not null" json:"finalPrice"`   // Final price after discount
-	Quantity    int     `gorm:"not null" json:"quantity"`     // Quota amount
-	IsActive    bool    `gorm:"default:true" json:"isActive"` // Whether package is available for purchase
-	SortOrder   int     `gorm:"default:0" json:"sortOrder"`   // Display order
+	Name           string  `gorm:"unique;not null" json:"name"`         // e.g., "Paket Basic"
+	Description    string  `json:"description"`                         // Package description
+	BasePrice      float64 `gorm:"not null" json:"basePrice"`           // Original price
+	Discount       float64 `gorm:"default:0" json:"discount"`           // Discount amount
+	FinalPrice     float64 `gorm:"not null" json:"finalPrice"`          // Final price after discount
+	Quantity       int     `gorm:"not null" json:"quantity"`            // Quota amount
+	IsActive       bool    `gorm:"default:true" json:"isActive"`        // Whether package is available for purchase
+	IsCustomizable bool    `gorm:"default:false" json:"isCustomizable"` // Whether client can choose custom quantity
+	MinQuantity    int     `gorm:"default:1" json:"minQuantity"`        // Minimum quantity for customizable packages
+	MaxQuantity    int     `gorm:"default:10000" json:"maxQuantity"`    // Maximum quantity for customizable packages
+	SortOrder      int     `gorm:"default:0" json:"sortOrder"`          // Display order
 }
 
 // QuotaPackage represents a purchased quota package

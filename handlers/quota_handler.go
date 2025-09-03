@@ -353,13 +353,16 @@ func (h *QuotaHandler) GetUserPurchaseHistory(c *gin.Context) {
 // CreateQuotaPackageTemplate creates a new quota package template (admin only)
 func (h *QuotaHandler) CreateQuotaPackageTemplate(c *gin.Context) {
 	var input struct {
-		Name        string  `json:"name" binding:"required"`
-		Description string  `json:"description"`
-		BasePrice   float64 `json:"basePrice" binding:"required,min=0"`
-		Discount    float64 `json:"discount" binding:"min=0"`
-		Quantity    int     `json:"quantity" binding:"required,min=1"`
-		IsActive    *bool   `json:"isActive"`
-		SortOrder   int     `json:"sortOrder"`
+		Name           string  `json:"name" binding:"required"`
+		Description    string  `json:"description"`
+		BasePrice      float64 `json:"basePrice" binding:"required,min=0"`
+		Discount       float64 `json:"discount" binding:"min=0"`
+		Quantity       int     `json:"quantity" binding:"required,min=1"`
+		IsActive       *bool   `json:"isActive"`
+		IsCustomizable *bool   `json:"isCustomizable"`
+		MinQuantity    *int    `json:"minQuantity"`
+		MaxQuantity    *int    `json:"maxQuantity"`
+		SortOrder      int     `json:"sortOrder"`
 	}
 
 	if err := c.ShouldBindJSON(&input); err != nil {
@@ -384,15 +387,41 @@ func (h *QuotaHandler) CreateQuotaPackageTemplate(c *gin.Context) {
 		isActive = *input.IsActive
 	}
 
+	isCustomizable := false
+	if input.IsCustomizable != nil {
+		isCustomizable = *input.IsCustomizable
+	}
+
+	minQuantity := 1
+	if input.MinQuantity != nil {
+		minQuantity = *input.MinQuantity
+	}
+
+	maxQuantity := 10000
+	if input.MaxQuantity != nil {
+		maxQuantity = *input.MaxQuantity
+	}
+
+	// Validate customizable package settings
+	if isCustomizable && minQuantity > maxQuantity {
+		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
+			http.StatusBadRequest, "Invalid quantity range", "minQuantity cannot be greater than maxQuantity",
+		))
+		return
+	}
+
 	template := &models.QuotaPackageTemplate{
-		Name:        input.Name,
-		Description: input.Description,
-		BasePrice:   input.BasePrice,
-		Discount:    input.Discount,
-		FinalPrice:  finalPrice,
-		Quantity:    input.Quantity,
-		IsActive:    isActive,
-		SortOrder:   input.SortOrder,
+		Name:           input.Name,
+		Description:    input.Description,
+		BasePrice:      input.BasePrice,
+		Discount:       input.Discount,
+		FinalPrice:     finalPrice,
+		Quantity:       input.Quantity,
+		IsActive:       isActive,
+		IsCustomizable: isCustomizable,
+		MinQuantity:    minQuantity,
+		MaxQuantity:    maxQuantity,
+		SortOrder:      input.SortOrder,
 	}
 
 	if err := h.quotaService.CreateQuotaPackageTemplate(template); err != nil {
@@ -575,4 +604,46 @@ func (h *QuotaHandler) GetAllPackageTemplates(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, models.NewSuccessResponse(response, "All package templates retrieved successfully"))
+}
+
+// PurchaseCustomizablePackage handles custom quantity purchase for customizable packages
+func (h *QuotaHandler) PurchaseCustomizablePackage(c *gin.Context) {
+	gtipID := c.GetString(models.GtipUserIDKey)
+
+	var input struct {
+		PackageTemplateID uint   `json:"packageTemplateId" binding:"required"`
+		Quantity          int    `json:"quantity" binding:"required,min=1"`
+		PaymentReference  string `json:"paymentReference"` // Optional payment gateway reference
+	}
+
+	if err := c.ShouldBindJSON(&input); err != nil {
+		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
+			http.StatusBadRequest, "Invalid input", err.Error(),
+		))
+		return
+	}
+
+	purchase, err := h.quotaService.PurchaseCustomizablePackage(gtipID, input.PackageTemplateID, input.Quantity, input.PaymentReference)
+	if err != nil {
+		// Check for specific errors
+		if err.Error() == "record not found" || err.Error() == "template not found" {
+			c.JSON(http.StatusNotFound, models.NewErrorResponse(
+				http.StatusNotFound, "Package template not found or not customizable", err.Error(),
+			))
+			return
+		}
+		if err.Error() == "quantity exceeds limits" {
+			c.JSON(http.StatusBadRequest, models.NewErrorResponse(
+				http.StatusBadRequest, "Quantity exceeds template limits", err.Error(),
+			))
+			return
+		}
+
+		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
+			http.StatusInternalServerError, "Could not purchase customizable package", err.Error(),
+		))
+		return
+	}
+
+	c.JSON(http.StatusOK, models.NewSuccessResponse(purchase, "Customizable package purchased successfully"))
 }

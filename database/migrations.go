@@ -117,6 +117,11 @@ func RunAllMigrations(db *gorm.DB) error {
 		return err
 	}
 
+	// Add customizable fields to quota_package_templates table
+	if err := MigrationAddCustomizableQuotaFields(db); err != nil {
+		return err
+	}
+
 	return nil
 }
 

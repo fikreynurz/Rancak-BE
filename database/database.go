@@ -51,6 +51,7 @@ func autoMigrate(db *gorm.DB) error {
 		&models.User{},
 		&models.Company{},
 		&models.Quota{},
+		&models.QuotaPackageTemplate{},
 		&models.QuotaPackage{},
 		&models.Transaction{},
 		&models.TransactionItem{},

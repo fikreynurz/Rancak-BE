@@ -1,0 +1,372 @@
+{
+  "info": {
+    "name": "Quota Management API",
+    "description": "API collection for quota package management system",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:8080",
+      "type": "string"
+    },
+    {
+      "key": "authToken",
+      "value": "",
+      "type": "string"
+    }
+  ],
+  "item": [
+    {
+      "name": "Authentication",
+      "item": [
+        {
+          "name": "Login",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"admin@example.com\",\n  \"password\": \"password123\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/auth/login",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "auth", "login"]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "if (pm.response.code === 200) {",
+                  "    const response = pm.response.json();",
+                  "    pm.collectionVariables.set('authToken', response.data.token);",
+                  "}"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Quota Management - Client",
+      "item": [
+        {
+          "name": "Get My Quota",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{authToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/quota/me",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "quota", "me"]
+            }
+          }
+        },
+        {
+          "name": "Get Available Packages",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{authToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/quota/packages/available",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "quota", "packages", "available"]
+            }
+          }
+        },
+        {
+          "name": "Purchase Fixed Package",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{authToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"packageTemplateId\": 2,\n  \"paymentReference\": \"PAY_STANDARD_001\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/quota/packages/purchase",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "quota", "packages", "purchase"]
+            }
+          }
+        },
+        {
+          "name": "Purchase Customizable Package",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{authToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"packageTemplateId\": 1,\n  \"quantity\": 500,\n  \"paymentReference\": \"PAY_CUSTOM_001\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/quota/packages/purchase-custom",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "quota", "packages", "purchase-custom"]
+            }
+          }
+        },
+        {
+          "name": "Purchase Custom Quota (Legacy)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{authToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"quantity\": 1000,\n  \"paymentReference\": \"PAY_LEGACY_001\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/quota/custom/purchase",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "quota", "custom", "purchase"]
+            }
+          }
+        },
+        {
+          "name": "Get Purchase History",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{authToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/quota/packages/history",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "quota", "packages", "history"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Quota Management - Admin",
+      "item": [
+        {
+          "name": "Get All Package Templates",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{authToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/quota/packages",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "quota", "packages"]
+            }
+          }
+        },
+        {
+          "name": "Create Package Template",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{authToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Enterprise Package\",\n  \"description\": \"Large scale package for enterprise\",\n  \"basePrice\": 500000,\n  \"discount\": 10,\n  \"quotaAmount\": 5000,\n  \"isCustomizable\": false,\n  \"minQuantity\": 1,\n  \"maxQuantity\": 1\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/quota/admin/templates",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "quota", "admin", "templates"]
+            }
+          }
+        },
+        {
+          "name": "Update Package Template",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{authToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Enterprise Package Updated\",\n  \"description\": \"Updated description\",\n  \"basePrice\": 550000,\n  \"discount\": 15\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/quota/admin/templates/5",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "quota", "admin", "templates", "5"]
+            }
+          }
+        },
+        {
+          "name": "Deactivate Package Template",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{authToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/quota/admin/templates/5",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "quota", "admin", "templates", "5"]
+            }
+          }
+        },
+        {
+          "name": "Add Quota to User",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{authToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"gtipId\": \"user123\",\n  \"amount\": 1000\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/quota/admin/add",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "quota", "admin", "add"]
+            }
+          }
+        },
+        {
+          "name": "Set Quota Limit",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{authToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"gtipId\": \"user123\",\n  \"limit\": 5000\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/quota/admin/set-limit",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "quota", "admin", "set-limit"]
+            }
+          }
+        },
+        {
+          "name": "Check Quota Limit",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{authToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"gtipId\": \"user123\",\n  \"requestedAmount\": 100\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/quota/admin/check-limit",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "quota", "admin", "check-limit"]
+            }
+          }
+        },
+        {
+          "name": "List All Quota Packages",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{authToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/quota/admin/packages",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "quota", "admin", "packages"]
+            }
+          }
+        }
+      ]
+    }
+  ]
+}
