@@ -1,0 +1,446 @@
+{
+  "info": {
+    "name": "Payment API Collection",
+    "description": "Complete API collection for GTIP Payment integration",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:8080",
+      "type": "string"
+    },
+    {
+      "key": "authToken",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "transactionId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "orderId",
+      "value": "",
+      "type": "string"
+    }
+  ],
+  "item": [
+    {
+      "name": "Authentication",
+      "item": [
+        {
+          "name": "Login",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"admin@example.com\",\n  \"password\": \"password123\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/login",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "login"]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "if (pm.response.code === 200) {",
+                  "    const response = pm.response.json();",
+                  "    pm.collectionVariables.set('authToken', response.data.token);",
+                  "    console.log('Auth token saved:', response.data.token);",
+                  "}"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Payment Transactions",
+      "item": [
+        {
+          "name": "Create Payment Transaction",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{authToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"orderType\": \"QUOTA_PURCHASE\",\n  \"productName\": \"Paket Quota Premium\",\n  \"description\": \"Pembelian paket quota 1000 transaksi\",\n  \"amount\": 50000,\n  \"items\": [\n    {\n      \"name\": \"Premium Quota Package\",\n      \"quantity\": 1,\n      \"price\": 50000\n    }\n  ],\n  \"fees\": [\n    {\n      \"name\": \"Admin Fee\",\n      \"value\": 2500\n    }\n  ],\n  \"customerInfo\": {\n    \"name\": \"John Doe\",\n    \"email\": \"john@example.com\",\n    \"phone\": \"081234567890\"\n  }\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/payments/transactions",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "payments", "transactions"]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "if (pm.response.code === 201) {",
+                  "    const response = pm.response.json();",
+                  "    pm.collectionVariables.set('transactionId', response.data.transactionId);",
+                  "    pm.collectionVariables.set('orderId', response.data.orderId);",
+                  "    console.log('Transaction created:', response.data.transactionId);",
+                  "    console.log('Order ID:', response.data.orderId);",
+                  "    console.log('Payment URL:', response.data.paymentUrl);",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Create Test Payment (Minimal)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{authToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"orderType\": \"TEST\",\n  \"productName\": \"Test Product\",\n  \"description\": \"Test payment for development\",\n  \"amount\": 10000,\n  \"items\": [\n    {\n      \"name\": \"Test Item\",\n      \"quantity\": 1,\n      \"price\": 10000\n    }\n  ]\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/payments/transactions",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "payments", "transactions"]
+            }
+          }
+        },
+        {
+          "name": "List Payment Transactions",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{authToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/payments/transactions?page=1&pageSize=10",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "payments", "transactions"],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "1"
+                },
+                {
+                  "key": "pageSize",
+                  "value": "10"
+                },
+                {
+                  "key": "status",
+                  "value": "PAID",
+                  "disabled": true
+                },
+                {
+                  "key": "startDate",
+                  "value": "2024-01-01",
+                  "disabled": true
+                },
+                {
+                  "key": "endDate",
+                  "value": "2024-12-31",
+                  "disabled": true
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "List PAID Transactions",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{authToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/payments/transactions?status=PAID&page=1&pageSize=20",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "payments", "transactions"],
+              "query": [
+                {
+                  "key": "status",
+                  "value": "PAID"
+                },
+                {
+                  "key": "page",
+                  "value": "1"
+                },
+                {
+                  "key": "pageSize",
+                  "value": "20"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Get Payment Transaction by ID",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{authToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/payments/transactions/{{transactionId}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "payments", "transactions", "{{transactionId}}"]
+            }
+          }
+        },
+        {
+          "name": "Get Payment Transaction by Order ID",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{authToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/payments/transactions/order/{{orderId}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "payments", "transactions", "order", "{{orderId}}"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Payment Management",
+      "item": [
+        {
+          "name": "Manual Payment Reconciliation",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{authToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/payments/reconcile/{{orderId}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "payments", "reconcile", "{{orderId}}"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "GTIP Integration",
+      "item": [
+        {
+          "name": "Get Transaction Status from GTIP",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{authToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/transactions/services-get-transaction/{{orderId}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "transactions", "services-get-transaction", "{{orderId}}"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Webhooks (Testing)",
+      "item": [
+        {
+          "name": "Payment Status Webhook (PAID)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"orderId\": \"{{orderId}}\",\n  \"status\": \"PAID\",\n  \"amount\": 52500,\n  \"paymentMethod\": \"BANK_TRANSFER\",\n  \"transactionTime\": \"2024-01-01T10:15:00Z\",\n  \"referenceNumber\": \"REF123456789\",\n  \"signature\": \"webhook_signature_hash\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/payments/webhook/status",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "payments", "webhook", "status"]
+            }
+          }
+        },
+        {
+          "name": "Payment Status Webhook (FAILED)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"orderId\": \"{{orderId}}\",\n  \"status\": \"FAILED\",\n  \"amount\": 52500,\n  \"paymentMethod\": \"BANK_TRANSFER\",\n  \"transactionTime\": \"2024-01-01T10:15:00Z\",\n  \"failureReason\": \"Insufficient balance\",\n  \"signature\": \"webhook_signature_hash\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/payments/webhook/status",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "payments", "webhook", "status"]
+            }
+          }
+        },
+        {
+          "name": "Payment Status Webhook (EXPIRED)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"orderId\": \"{{orderId}}\",\n  \"status\": \"EXPIRED\",\n  \"amount\": 52500,\n  \"transactionTime\": \"2024-01-01T11:00:00Z\",\n  \"signature\": \"webhook_signature_hash\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/payments/webhook/status",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "payments", "webhook", "status"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Payment Test Scenarios",
+      "item": [
+        {
+          "name": "Scenario 1: Quota Package Purchase",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{authToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"orderType\": \"QUOTA_PACKAGE\",\n  \"productName\": \"Paket Quota Business\",\n  \"description\": \"Pembelian paket quota untuk kebutuhan bisnis\",\n  \"amount\": 100000,\n  \"items\": [\n    {\n      \"name\": \"Business Quota Package\",\n      \"quantity\": 1,\n      \"price\": 100000\n    }\n  ],\n  \"fees\": [\n    {\n      \"name\": \"Platform Fee\",\n      \"value\": 5000\n    },\n    {\n      \"name\": \"Tax\",\n      \"value\": 10000\n    }\n  ],\n  \"customerInfo\": {\n    \"name\": \"PT Contoh Perusahaan\",\n    \"email\": \"admin@contoh.com\",\n    \"phone\": \"021-12345678\"\n  }\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/payments/transactions",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "payments", "transactions"]
+            }
+          }
+        },
+        {
+          "name": "Scenario 2: Custom Quota Purchase",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{authToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"orderType\": \"CUSTOM_QUOTA\",\n  \"productName\": \"Custom Quota Purchase\",\n  \"description\": \"Pembelian quota custom sesuai kebutuhan\",\n  \"amount\": 75000,\n  \"items\": [\n    {\n      \"name\": \"Custom Quota\",\n      \"quantity\": 750,\n      \"price\": 100\n    }\n  ],\n  \"customerInfo\": {\n    \"name\": \"Individual User\",\n    \"email\": \"user@example.com\",\n    \"phone\": \"081234567890\"\n  }\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/payments/transactions",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "payments", "transactions"]
+            }
+          }
+        },
+        {
+          "name": "Scenario 3: Service Payment",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{authToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"orderType\": \"SERVICE_PAYMENT\",\n  \"productName\": \"Consultation Service\",\n  \"description\": \"Pembayaran jasa konsultasi keuangan\",\n  \"amount\": 500000,\n  \"items\": [\n    {\n      \"name\": \"Financial Consultation\",\n      \"quantity\": 1,\n      \"price\": 500000\n    }\n  ],\n  \"customerInfo\": {\n    \"name\": \"Corporate Client\",\n    \"email\": \"finance@corporate.com\",\n    \"phone\": \"021-87654321\"\n  }\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/payments/transactions",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "payments", "transactions"]
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

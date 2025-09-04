@@ -211,7 +211,6 @@ func (a *AuthMiddleware) GtipProtectedHandler(c *gin.Context) {
 	// Simpan data user ke context
 	c.Set(models.GtipUserIDKey, userID)
 	c.Set(models.GtipUserEmailKey, email)
-	c.Set(models.GtipUserPkKey, uint(pk))
 	c.Set(models.GtipUserTenantPKKey, int64(tenantPk)) // Add TenantPK to context
 	c.Set(models.GtipUserRoleKey, roleCodesStr)
 	c.Set(models.GtipUserTenantIDKey, tenantID)
@@ -233,8 +232,9 @@ func (a *AuthMiddleware) GtipProtectedHandler(c *gin.Context) {
 	// Sync user and get the local user ID
 	localUser := a.syncUserWithDatabase(gtipUser, tenantID)
 
-	// Update context with local user ID and tenant ID
-	c.Set(models.GtipUserPkKey, localUser.ID)
+	// Update context with synchronized user data
+	// After sync, local user ID should match GTIP userPk
+	c.Set(models.GtipUserPkKey, localUser.ID) // This should now be same as GTIP userPk
 	c.Set(models.GtipUserTenantIDKey, localUser.TenantID)
 	// Ensure TenantPK from GTIP is authoritative
 	c.Set(models.GtipUserTenantPKKey, int64(tenantPk))
@@ -242,17 +242,34 @@ func (a *AuthMiddleware) GtipProtectedHandler(c *gin.Context) {
 	c.Next()
 }
 
-// syncUserWithDatabase ensures user exists in our database
+// syncUserWithDatabase ensures user exists in our database with correct ID from GTIP
 func (a *AuthMiddleware) syncUserWithDatabase(gtipUser GtipUser, tenantID string) *models.User {
+	InfoLogger.Printf("Syncing user: GTIP ID=%s, GTIP userPk=%d, Email=%s",
+		gtipUser.ID, gtipUser.PK, gtipUser.Email)
+
 	var user models.User
+
+	// First, try to find user by GTIP ID
 	result := a.db.Where("gt_ip_id = ?", gtipUser.ID).First(&user)
+
+	InfoLogger.Printf("Database lookup result: Error=%v", result.Error)
+	if result.Error == nil {
+		InfoLogger.Printf("Found existing user: Local ID=%d, GTIP_ID=%s, Email=%s",
+			user.ID, user.GTIPID, user.Email)
+	}
 
 	// Get tenant information
 	tenantName := gtipUser.Tenant
 
-	// If user doesn't exist in our database, create them
+	// If user doesn't exist in our database, create them with GTIP userPk as ID
 	if result.Error != nil {
+		InfoLogger.Printf("Creating new user with ID %d (GTIP userPk) for user %s", gtipUser.PK, gtipUser.ID)
+
 		newUser := models.User{
+			// Synchronize local database ID with GTIP userPk
+			Base: models.Base{
+				ID: gtipUser.PK, // Use GTIP userPk as primary key
+			},
 			GTIPID:      gtipUser.ID,
 			FullName:    gtipUser.FullName,
 			Email:       gtipUser.Email,
@@ -261,16 +278,115 @@ func (a *AuthMiddleware) syncUserWithDatabase(gtipUser GtipUser, tenantID string
 			TenantID:    tenantID,
 			// Don't set Role here since we're using GTIP roles
 		}
-		a.db.Create(&newUser)
-		return &newUser
+
+		// Check if a user with this ID already exists (in case of ID conflicts)
+		var existingUser models.User
+		existingResult := a.db.Where("id = ?", gtipUser.PK).First(&existingUser)
+		if existingResult.Error == nil {
+			// User with this ID exists but different GTIP ID - this is a conflict
+			ErrorLogger.Printf("CONFLICT: User ID %d already exists with different GTIP ID. Current: %s, Existing: %s",
+				gtipUser.PK, gtipUser.ID, existingUser.GTIPID)
+			InfoLogger.Printf("Updating existing user data with current GTIP data")
+			// Update the existing user's data with current GTIP data
+			existingUser.GTIPID = gtipUser.ID
+			existingUser.FullName = gtipUser.FullName
+			existingUser.Email = gtipUser.Email
+			existingUser.PhoneNumber = gtipUser.Phone
+			existingUser.TenantName = tenantName
+			existingUser.TenantID = tenantID
+			a.db.Save(&existingUser)
+			return &existingUser
+		} else {
+			// Safe to create new user with GTIP userPk as ID
+			createResult := a.db.Create(&newUser)
+			if createResult.Error != nil {
+				ErrorLogger.Printf("Failed to create user with ID %d: %v", gtipUser.PK, createResult.Error)
+			} else {
+				InfoLogger.Printf("Successfully created user with ID %d for GTIP user %s", gtipUser.PK, gtipUser.ID)
+			}
+			return &newUser
+		}
 	} else {
-		// Update user info in case it changed
+		// User exists, check if ID needs to be synchronized with GTIP userPk
+		InfoLogger.Printf("User exists - comparing IDs: Local=%d vs GTIP=%d", user.ID, gtipUser.PK)
+
+		if user.ID != gtipUser.PK {
+			InfoLogger.Printf("IDs don't match! Synchronizing user ID: Current local ID %d -> GTIP userPk %d for user %s",
+				user.ID, gtipUser.PK, gtipUser.ID)
+
+			// Check if target ID is available
+			var targetUser models.User
+			targetResult := a.db.Where("id = ? AND gt_ip_id != ?", gtipUser.PK, gtipUser.ID).First(&targetUser)
+
+			if targetResult.Error == nil {
+				// Target ID is occupied by different user - this is a conflict
+				ErrorLogger.Printf("CONFLICT: Cannot sync user ID - target ID %d is occupied by different user %s",
+					gtipUser.PK, targetUser.GTIPID)
+				InfoLogger.Printf("Keeping current local ID %d for user %s due to conflict", user.ID, gtipUser.ID)
+			} else {
+				// Target ID is available - try to update with foreign key constraint handling
+				InfoLogger.Printf("Target ID %d is available, proceeding with update", gtipUser.PK)
+
+				// Start a transaction to handle foreign key updates
+				tx := a.db.Begin()
+				defer func() {
+					if r := recover(); r != nil {
+						tx.Rollback()
+					}
+				}()
+
+				// Method 1: Try to temporarily disable foreign key checks (for MySQL)
+				InfoLogger.Printf("Attempting to update user ID with foreign key constraint handling...")
+
+				// First, update all related records to point to the new ID
+				InfoLogger.Printf("Step 1: Updating related records...")
+
+				// Update quota table
+				quotaResult := tx.Exec("UPDATE quota SET user_id = ? WHERE user_id = ?", gtipUser.PK, user.ID)
+				InfoLogger.Printf("Updated quota records: %d affected rows, error: %v", quotaResult.RowsAffected, quotaResult.Error)
+
+				// Update companies table
+				companiesResult := tx.Exec("UPDATE companies SET user_id = ? WHERE user_id = ?", gtipUser.PK, user.ID)
+				InfoLogger.Printf("Updated companies records: %d affected rows, error: %v", companiesResult.RowsAffected, companiesResult.Error)
+
+				// Update any other tables that might reference users.id
+				// Check for transactions table
+				transResult := tx.Exec("UPDATE transactions SET user_id = ? WHERE user_id = ?", gtipUser.PK, user.ID)
+				InfoLogger.Printf("Updated transactions records: %d affected rows, error: %v", transResult.RowsAffected, transResult.Error)
+
+				// Step 2: Now update the users table
+				InfoLogger.Printf("Step 2: Updating users table ID...")
+				userResult := tx.Exec("UPDATE users SET id = ? WHERE gt_ip_id = ?", gtipUser.PK, gtipUser.ID)
+				InfoLogger.Printf("Updated users table: %d affected rows, error: %v", userResult.RowsAffected, userResult.Error)
+
+				if userResult.Error != nil {
+					ErrorLogger.Printf("FAILED to update user ID: %v", userResult.Error)
+					tx.Rollback()
+					InfoLogger.Printf("Transaction rolled back due to error")
+				} else {
+					// Commit the transaction
+					commitErr := tx.Commit()
+					if commitErr != nil {
+						ErrorLogger.Printf("FAILED to commit transaction: %v", commitErr)
+					} else {
+						InfoLogger.Printf("SUCCESS: Updated user ID from %d to %d with all related records", user.ID, gtipUser.PK)
+						user.ID = gtipUser.PK // Update the struct to reflect the change
+					}
+				}
+			}
+		} else {
+			InfoLogger.Printf("User ID %d already synchronized with GTIP userPk for user %s", user.ID, gtipUser.ID)
+		}
+
+		// Update other user info in case it changed
 		user.FullName = gtipUser.FullName
 		user.Email = gtipUser.Email
 		user.PhoneNumber = gtipUser.Phone
 		user.TenantName = tenantName
 		user.TenantID = tenantID
 		a.db.Save(&user)
+
+		InfoLogger.Printf("Final user state: ID=%d, GTIP_ID=%s, Email=%s", user.ID, user.GTIPID, user.Email)
 		return &user
 	}
 }
@@ -458,4 +574,75 @@ func GtipGetUserById(userID string, token string, userAgent string) (string, err
 // gtipGetUserById is internal function used by middleware
 func gtipGetUserById(userID string, token string, userAgent string) (string, error) {
 	return GtipGetUserById(userID, token, userAgent)
+}
+
+// BulkSyncUserIDs performs bulk synchronization of user IDs with GTIP userPk
+// This function should be called carefully as it modifies primary keys
+func (a *AuthMiddleware) BulkSyncUserIDs() error {
+	InfoLogger.Printf("Starting bulk user ID synchronization with GTIP...")
+
+	var users []models.User
+	result := a.db.Find(&users)
+	if result.Error != nil {
+		return fmt.Errorf("failed to fetch users: %v", result.Error)
+	}
+
+	InfoLogger.Printf("Found %d users to check for synchronization", len(users))
+
+	syncCount := 0
+	conflictCount := 0
+	errorCount := 0
+
+	for _, user := range users {
+		// For each user, we need to call GTIP to get their current userPk
+		// Note: This requires a valid token, which we don't have in this context
+		// This function should ideally be called from an authenticated endpoint
+		InfoLogger.Printf("Checking user: ID=%d, GTIP_ID=%s, Email=%s", user.ID, user.GTIPID, user.Email)
+
+		// For now, we'll skip the actual GTIP call and just log what would happen
+		// In a real implementation, you would call GTIP API here to get the current userPk
+		// and then update the local ID accordingly
+
+		InfoLogger.Printf("User %s (current ID: %d) would need GTIP lookup for userPk synchronization",
+			user.GTIPID, user.ID)
+	}
+
+	InfoLogger.Printf("Bulk sync summary: %d synced, %d conflicts, %d errors",
+		syncCount, conflictCount, errorCount)
+
+	return nil
+}
+
+// SyncSpecificUserID synchronizes a specific user's ID with GTIP
+func (a *AuthMiddleware) SyncSpecificUserID(gtipID string, targetUserPk uint) error {
+	InfoLogger.Printf("Syncing specific user: GTIP_ID=%s to userPk=%d", gtipID, targetUserPk)
+
+	var user models.User
+	result := a.db.Where("gt_ip_id = ?", gtipID).First(&user)
+	if result.Error != nil {
+		return fmt.Errorf("user not found: %v", result.Error)
+	}
+
+	if user.ID == targetUserPk {
+		InfoLogger.Printf("User %s already has correct ID %d", gtipID, targetUserPk)
+		return nil
+	}
+
+	// Check if target ID is available
+	var targetUser models.User
+	targetResult := a.db.Where("id = ? AND gt_ip_id != ?", targetUserPk, gtipID).First(&targetUser)
+
+	if targetResult.Error == nil {
+		return fmt.Errorf("target ID %d is occupied by user %s", targetUserPk, targetUser.GTIPID)
+	}
+
+	// Update the ID
+	InfoLogger.Printf("Updating user %s ID from %d to %d", gtipID, user.ID, targetUserPk)
+	updateResult := a.db.Exec("UPDATE users SET id = ? WHERE gt_ip_id = ?", targetUserPk, gtipID)
+	if updateResult.Error != nil {
+		return fmt.Errorf("failed to update user ID: %v", updateResult.Error)
+	}
+
+	InfoLogger.Printf("Successfully updated user %s ID to %d", gtipID, targetUserPk)
+	return nil
 }

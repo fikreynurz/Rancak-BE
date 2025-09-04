@@ -55,15 +55,20 @@ func main() {
 	fileService := services.NewFileService(os.Getenv("UPLOAD_DIR"), os.Getenv("API_URL_OPEN_FILE"), os.Getenv("OCR_API_KEY"), transactionService)
 	reportService := services.NewReportService(db, erpNextService)
 
-	// Initialize default quota values
-	quotaInitializer := services.NewQuotaDefaultInitializer(db)
-	if err := quotaInitializer.InitializeDefaultQuotas(); err != nil {
-		log.Printf("Warning: failed to initialize default quotas: %v", err)
-	}
+	// Initialize default quota values (controlled by environment variable)
+	if os.Getenv("ENABLE_QUOTA_AUTO_INIT") == "true" {
+		quotaInitializer := services.NewQuotaDefaultInitializer(db)
+		if err := quotaInitializer.InitializeDefaultQuotas(); err != nil {
+			log.Printf("Warning: failed to initialize default quotas: %v", err)
+		}
 
-	// Initialize default quota package templates
-	if err := quotaService.InitializeDefaultQuotaPackageTemplates(); err != nil {
-		log.Printf("Warning: failed to initialize default quota package templates: %v", err)
+		// Initialize default quota package templates
+		if err := quotaService.InitializeDefaultQuotaPackageTemplates(); err != nil {
+			log.Printf("Warning: failed to initialize default quota package templates: %v", err)
+		}
+		log.Println("✅ Quota auto-initialization is ENABLED")
+	} else {
+		log.Println("⚠️  Quota auto-initialization is DISABLED (set ENABLE_QUOTA_AUTO_INIT=true to enable)")
 	}
 
 	// Initialize auth controller from the existing GTIP auth
@@ -276,9 +281,7 @@ func main() {
 				adminQuota.PUT("/templates/:id", quotaHandler.UpdateQuotaPackageTemplate)
 				adminQuota.DELETE("/templates/:id", quotaHandler.DeactivateQuotaPackageTemplate)
 			}
-		}
-
-		// Admin only route for all package templates (active + inactive)
+		} // Admin only route for all package templates (active + inactive)
 		quotaAdminRoutes := protected.Group("/quota")
 		quotaAdminRoutes.Use(authCtrl.GtipRolesGuard(middleware.RoleAdmin))
 		{
@@ -329,6 +332,15 @@ func main() {
 		debug.GET("/user", userHandler.DebugGtipUser)
 		debug.GET("/secret", userHandler.DebugSecret)
 		debug.GET("/roles", userHandler.DebugUserRoles) // Tambahkan ini
+
+		// User ID synchronization debug routes
+		userSync := debug.Group("/user-sync")
+		userSync.Use(authCtrl.GtipProtectedHandler) // Require authentication
+		{
+			userSync.GET("/manual", userHandler.ManualSyncUserID)
+			userSync.GET("/trigger", userHandler.TriggerProfileSync)
+			userSync.GET("/bulk-analysis", userHandler.BulkSyncAllUserIDs)
+		}
 
 		// Data cleanup routes (DEVELOPMENT ONLY - VERY DANGEROUS!)
 		cleanup := debug.Group("/cleanup")

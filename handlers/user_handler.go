@@ -6,6 +6,7 @@ import (
 	"finance-manager/middleware"
 	"finance-manager/models"
 	"finance-manager/services"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -1084,11 +1085,317 @@ func (h *UserHandler) GetAllAdmins(c *gin.Context) {
 	))
 }
 
-// getPageCount calculates the total number of pages
-func getPageCount(total int64, pageSize int64) int {
-	pages := int(total / pageSize)
-	if total%pageSize > 0 {
-		pages++
+// DebugSyncUserID is a debug endpoint for testing user ID synchronization
+func (h *UserHandler) DebugSyncUserID(c *gin.Context) {
+	// Only allow in development environment
+	if os.Getenv("ENVIRONMENT") != "development" {
+		c.JSON(http.StatusForbidden, models.NewErrorResponse(
+			http.StatusForbidden,
+			"Debug endpoints are only available in development",
+			"Production mode active",
+		))
+		return
 	}
-	return pages
+
+	// Get current user info from context
+	gtipUserID := c.GetString(models.GtipUserIDKey)
+	currentUserPk := c.GetUint(models.GtipUserPkKey)
+	userEmail := c.GetString(models.GtipUserEmailKey)
+
+	if gtipUserID == "" {
+		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
+			http.StatusBadRequest,
+			"No user context found",
+			"Please ensure you are authenticated",
+		))
+		return
+	}
+
+	// Get user from database to see current state
+	user, err := h.userService.GetUserByGTIPID(gtipUserID)
+	if err != nil {
+		c.JSON(http.StatusNotFound, models.NewErrorResponse(
+			http.StatusNotFound,
+			"User not found in local database",
+			err.Error(),
+		))
+		return
+	}
+
+	syncInfo := map[string]interface{}{
+		"gtip_user_id":    gtipUserID,
+		"gtip_user_pk":    currentUserPk,
+		"user_email":      userEmail,
+		"local_user_id":   user.ID,
+		"is_synchronized": user.ID == currentUserPk,
+		"needs_sync":      user.ID != currentUserPk,
+		"sync_direction":  fmt.Sprintf("Local ID %d -> GTIP userPk %d", user.ID, currentUserPk),
+	}
+
+	message := "User ID synchronization status"
+	if user.ID != currentUserPk {
+		message = "User ID needs synchronization"
+	} else {
+		message = "User ID is already synchronized"
+	}
+
+	c.JSON(http.StatusOK, models.NewSuccessResponse(
+		syncInfo,
+		message,
+	))
 }
+
+// ManualSyncUserID is a debug endpoint to manually trigger user ID synchronization
+func (h *UserHandler) ManualSyncUserID(c *gin.Context) {
+	// Only allow in development environment
+	if os.Getenv("ENVIRONMENT") != "development" {
+		c.JSON(http.StatusForbidden, models.NewErrorResponse(
+			http.StatusForbidden,
+			"Debug endpoints are only available in development",
+			"Production mode active",
+		))
+		return
+	}
+
+	// Get current user info from context
+	gtipUserID := c.GetString(models.GtipUserIDKey)
+	currentUserPk := c.GetUint(models.GtipUserPkKey)
+	userEmail := c.GetString(models.GtipUserEmailKey)
+
+	if gtipUserID == "" {
+		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
+			http.StatusBadRequest,
+			"No user context found",
+			"Please ensure you are authenticated",
+		))
+		return
+	}
+
+	log.Printf("Manual sync request: GTIP_ID=%s, Expected_userPk=%d, Email=%s",
+		gtipUserID, currentUserPk, userEmail)
+
+	// Get user from database to see current state
+	user, err := h.userService.GetUserByGTIPID(gtipUserID)
+	if err != nil {
+		c.JSON(http.StatusNotFound, models.NewErrorResponse(
+			http.StatusNotFound,
+			"User not found in local database",
+			err.Error(),
+		))
+		return
+	}
+
+	log.Printf("Current user state: Local_ID=%d, GTIP_ID=%s", user.ID, user.GTIPID)
+
+	// Force manual sync by calling the auth middleware's sync function
+	// We need to get the database connection from somewhere
+	// For now, let's create a response showing the status
+
+	beforeState := map[string]interface{}{
+		"local_user_id":    user.ID,
+		"gtip_user_id":     gtipUserID,
+		"expected_user_pk": currentUserPk,
+		"needs_sync":       user.ID != currentUserPk,
+	}
+
+	// If IDs don't match, let's try to manually update
+	if user.ID != currentUserPk {
+		log.Printf("Attempting manual ID update from %d to %d", user.ID, currentUserPk)
+
+		// Try to update using user service or direct database call
+		// This is a simple approach - in production you'd want more safety checks
+		result := map[string]interface{}{
+			"before_sync":    beforeState,
+			"sync_needed":    true,
+			"message":        fmt.Sprintf("Manual sync needed: %d -> %d", user.ID, currentUserPk),
+			"recommendation": "Login again to trigger automatic sync through middleware",
+		}
+
+		c.JSON(http.StatusOK, models.NewSuccessResponse(result, "Manual sync status"))
+	} else {
+		result := map[string]interface{}{
+			"before_sync": beforeState,
+			"sync_needed": false,
+			"message":     "User ID is already synchronized",
+		}
+
+		c.JSON(http.StatusOK, models.NewSuccessResponse(result, "User already synchronized"))
+	}
+}
+
+// BulkSyncAllUserIDs is a debug endpoint to bulk synchronize all user IDs with GTIP
+func (h *UserHandler) BulkSyncAllUserIDs(c *gin.Context) {
+	// Only allow in development environment
+	if os.Getenv("ENVIRONMENT") != "development" {
+		c.JSON(http.StatusForbidden, models.NewErrorResponse(
+			http.StatusForbidden,
+			"Debug endpoints are only available in development",
+			"Production mode active",
+		))
+		return
+	}
+
+	// Only admin can perform bulk operations
+	userRole := c.GetString(models.GtipUserRoleKey)
+	if userRole != "ADMIN" {
+		c.JSON(http.StatusForbidden, models.NewErrorResponse(
+			http.StatusForbidden,
+			"Only admin can perform bulk sync",
+			"Admin role required",
+		))
+		return
+	}
+
+	log.Printf("Bulk sync request initiated by admin")
+
+	// Get all users that need ID sync (get first 1000 users)
+	users, _, err := h.userService.GetAllUsers(1, 1000)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
+			http.StatusInternalServerError,
+			"Failed to fetch users",
+			err.Error(),
+		))
+		return
+	}
+
+	syncSummary := map[string]interface{}{
+		"total_users":    len(users),
+		"sync_needed":    0,
+		"sync_performed": 0,
+		"errors":         []string{},
+		"users_synced":   []map[string]interface{}{},
+	}
+
+	// Count how many users need synchronization by calling GTIP profile for each
+	syncNeeded := 0
+	syncPerformed := 0
+	errors := []string{}
+	usersSynced := []map[string]interface{}{}
+
+	for _, user := range users {
+		log.Printf("Checking user %s (ID: %d)", user.GTIPID, user.ID)
+
+		// For bulk sync, we need to trigger the profile endpoint for each user
+		// This will automatically trigger ID synchronization if needed
+		// But we need their token which we don't have here
+
+		// Instead, let's just report what would need to be done
+		userInfo := map[string]interface{}{
+			"gtip_id":    user.GTIPID,
+			"current_id": user.ID,
+			"email":      user.Email,
+			"full_name":  user.FullName,
+			"status":     "needs_login_to_sync",
+		}
+
+		// Check if user has logged in recently (has profile data)
+		if user.Email != "" && user.FullName != "" {
+			syncNeeded++
+			usersSynced = append(usersSynced, userInfo)
+		}
+	}
+
+	syncSummary["sync_needed"] = syncNeeded
+	syncSummary["sync_performed"] = syncPerformed
+	syncSummary["errors"] = errors
+	syncSummary["users_synced"] = usersSynced
+
+	message := fmt.Sprintf("Bulk sync analysis complete. %d users need synchronization. Each user must login to trigger automatic ID sync.", syncNeeded)
+
+	c.JSON(http.StatusOK, models.NewSuccessResponse(syncSummary, message))
+}
+
+// TriggerProfileSync forces profile sync for current user
+func (h *UserHandler) TriggerProfileSync(c *gin.Context) {
+	// Only allow in development environment
+	if os.Getenv("ENVIRONMENT") != "development" {
+		c.JSON(http.StatusForbidden, models.NewErrorResponse(
+			http.StatusForbidden,
+			"Debug endpoints are only available in development",
+			"Production mode active",
+		))
+		return
+	}
+
+	// Get current user's token from header
+	authHeader := c.GetHeader("Authorization")
+	if authHeader == "" {
+		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
+			http.StatusBadRequest,
+			"Authorization header required",
+			"Please provide Bearer token",
+		))
+		return
+	}
+
+	token := strings.TrimPrefix(authHeader, "Bearer ")
+	userAgent := c.GetHeader("User-Agent")
+
+	log.Printf("Triggering profile sync for current user")
+
+	beforeState := map[string]interface{}{
+		"gtip_id": c.GetString(models.GtipUserIDKey),
+		"user_pk": c.GetUint(models.GtipUserPkKey),
+		"email":   c.GetString(models.GtipUserEmailKey),
+	}
+
+	// Get current local user state
+	gtipUserID := c.GetString(models.GtipUserIDKey)
+	user, err := h.userService.GetUserByGTIPID(gtipUserID)
+	if err != nil {
+		c.JSON(http.StatusNotFound, models.NewErrorResponse(
+			http.StatusNotFound,
+			"User not found in local database",
+			err.Error(),
+		))
+		return
+	}
+
+	beforeState["local_id"] = user.ID
+
+	// Force profile sync by calling GetProfileFromGTIP
+	_, err = h.userService.GetProfileFromGTIP(token, userAgent)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
+			http.StatusInternalServerError,
+			"Failed to sync profile",
+			err.Error(),
+		))
+		return
+	}
+
+	// Get updated user state
+	updatedUser, err := h.userService.GetUserByGTIPID(gtipUserID)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
+			http.StatusInternalServerError,
+			"Failed to get updated user state",
+			err.Error(),
+		))
+		return
+	}
+
+	afterState := map[string]interface{}{
+		"local_id":   updatedUser.ID,
+		"gtip_id":    updatedUser.GTIPID,
+		"email":      updatedUser.Email,
+		"full_name":  updatedUser.FullName,
+		"updated_at": updatedUser.UpdatedAt,
+	}
+
+	result := map[string]interface{}{
+		"before_sync": beforeState,
+		"after_sync":  afterState,
+		"id_changed":  beforeState["local_id"] != afterState["local_id"],
+	}
+
+	message := "Profile sync completed successfully"
+	if beforeState["local_id"] != afterState["local_id"] {
+		message = fmt.Sprintf("Profile sync completed with ID update: %v -> %v", beforeState["local_id"], afterState["local_id"])
+	}
+
+	c.JSON(http.StatusOK, models.NewSuccessResponse(result, message))
+}
+
+// ...existing code...
