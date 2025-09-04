@@ -30,6 +30,15 @@ func (s *UserInfoService) GetFullNameByGTIPID(gtipID string) (string, error) {
 	return user.FullName, nil
 }
 
+// GetUserByGTIPID retrieves a user by GTIP ID
+func (s *UserInfoService) GetUserByGTIPID(gtipID string) (*models.User, error) {
+	var user models.User
+	if err := s.db.Where("gt_ip_id = ?", gtipID).First(&user).Error; err != nil {
+		return nil, err
+	}
+	return &user, nil
+}
+
 // GetUserMapByGTIPIDs retrieves multiple users' full names by their GTIP IDs
 // Returns a map of GTIP ID -> Full Name
 func (s *UserInfoService) GetUserMapByGTIPIDs(gtipIDs []string) (map[string]string, error) {

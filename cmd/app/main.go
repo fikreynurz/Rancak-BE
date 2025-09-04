@@ -92,6 +92,10 @@ func main() {
 	cleanupHandler := handlers.NewCleanupHandler(db)                  // Cleanup handler for data management
 	paymentHandler := handlers.NewPaymentHandler(paymentService, cfg) // Payment handler
 
+	// Initialize transaction note service and handler
+	transactionNoteService := services.NewTransactionNoteService(db)
+	transactionNoteHandler := handlers.NewTransactionNoteHandler(transactionNoteService, transactionService, userInfoService)
+
 	// Initialize router
 	router := gin.Default()
 	// Setup CORS and other middleware
@@ -203,6 +207,10 @@ func main() {
 			txRoutes.GET("/:id/files", fileHandler.ListTransactionFiles) // id adalah transactions ID
 			txRoutes.GET("/files/:id", fileHandler.GetDocumentFile)      // id adalah file ID
 			txRoutes.GET("/files/:id/download", fileHandler.DownloadDocumentFile)
+
+			// Notes routes accessible by all authenticated users
+			txRoutes.GET("/:id/notes", middleware.APIAccessLogger("GET /api/transactions/:id/notes"), transactionNoteHandler.GetTransactionNotes)
+			txRoutes.POST("/:id/notes", middleware.APIAccessLogger("POST /api/transactions/:id/notes"), transactionNoteHandler.CreateNote)
 
 			// Client routes
 			clientTx := txRoutes.Group("")

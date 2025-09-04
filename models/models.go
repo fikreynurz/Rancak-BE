@@ -108,6 +108,7 @@ const (
 	TransactionStatusRevision            TransactionStatus = "revision"
 	TransactionStatusApproved            TransactionStatus = "approved"
 	TransactionStatusSubmitted           TransactionStatus = "submitted"
+	TransactionStatusNeedCorrection      TransactionStatus = "need_correction"
 )
 
 // TransactionType represents the type of transaction
@@ -157,10 +158,11 @@ type Transaction struct {
 	DocumentFiles      []DocumentFile          `gorm:"foreignKey:TransactionID" json:"documentFiles"`
 	Items              []TransactionItem       `gorm:"foreignKey:TransactionID" json:"items"` // Item-item dalam transaksi
 	ClientItems        []ClientTransactionItem `gorm:"foreignKey:TransactionID" json:"clientItems"`
-	RecorderGTIPID     string                  `gorm:"column:recorder_gt_ip_id" json:"recorderGtipId"` // Use GTIP ID for recorder
-	RecorderID         *uint                   `gorm:"column:recorder_id" json:"recorderId"`           // Kept for backwards compatibility
-	ReviewerGTIPID     string                  `gorm:"column:reviewer_gt_ip_id" json:"reviewerGtipId"` // Use GTIP ID for reviewer
-	ReviewerID         *uint                   `gorm:"column:reviewer_id" json:"reviewerId"`           // Kept for backwards compatibility
+	Notes              []TransactionNote       `gorm:"foreignKey:TransactionID" json:"notes,omitempty"` // Transaction notes/feedback
+	RecorderGTIPID     string                  `gorm:"column:recorder_gt_ip_id" json:"recorderGtipId"`  // Use GTIP ID for recorder
+	RecorderID         *uint                   `gorm:"column:recorder_id" json:"recorderId"`            // Kept for backwards compatibility
+	ReviewerGTIPID     string                  `gorm:"column:reviewer_gt_ip_id" json:"reviewerGtipId"`  // Use GTIP ID for reviewer
+	ReviewerID         *uint                   `gorm:"column:reviewer_id" json:"reviewerId"`            // Kept for backwards compatibility
 	AssignedAt         *time.Time              `gorm:"column:assigned_at" json:"assignedAt"`
 	RecordedAt         *time.Time              `gorm:"column:recorded_at" json:"recordedAt"`
 	ReviewedAt         *time.Time              `gorm:"column:reviewed_at" json:"reviewedAt"`
@@ -254,6 +256,16 @@ type Report struct {
 	EndDate     time.Time `gorm:"column:end_date" json:"endDate"`
 	FilePath    string    `gorm:"column:file_path" json:"filePath"`
 	GeneratedAt time.Time `gorm:"column:generated_at" json:"generatedAt"`
+}
+
+// TransactionNote represents a feedback note on a transaction
+type TransactionNote struct {
+	Base
+	TransactionID uint   `gorm:"column:transaction_id;not null;index" json:"transactionId"`
+	UserGTIPID    string `gorm:"column:user_gt_ip_id;not null;index" json:"userGtipId"`
+	UserName      string `gorm:"column:user_name;not null" json:"userName"`
+	Note          string `gorm:"type:text;not null" json:"note"`
+	NoteType      string `gorm:"column:note_type;default:'feedback'" json:"noteType"` // 'feedback', 'correction', 'clarification'
 }
 
 // BeforeSave hook for Company to ensure Name and ERPNextID are the same

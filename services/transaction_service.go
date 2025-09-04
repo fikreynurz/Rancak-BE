@@ -152,6 +152,13 @@ func (s *TransactionService) GetTransactionByID(id uint) (*models.Transaction, e
 	return &tx, err
 }
 
+// UpdateTransactionStatusOnly updates only the status of a transaction
+func (s *TransactionService) UpdateTransactionStatusOnly(txID uint, status models.TransactionStatus) error {
+	return s.db.Model(&models.Transaction{}).
+		Where("id = ?", txID).
+		Update("status", status).Error
+}
+
 // GetTransactionsByUserID retrieves transactions for a user
 func (s *TransactionService) GetTransactionsByUserID(userID uint, page, pageSize int) ([]models.Transaction, int64, error) {
 	var transactions []models.Transaction
