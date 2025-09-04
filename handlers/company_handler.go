@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -403,4 +404,314 @@ func (h *CompanyHandler) GetUserCompaniesERPNext(c *gin.Context) {
 		"user_gtip_id": userGTIPID,
 		"message":      "User companies retrieved successfully",
 	})
+}
+
+// AdminSyncAllCompanies syncs all companies that haven't been synced with ERPNext
+func (h *CompanyHandler) AdminSyncAllCompanies(c *gin.Context) {
+	// Check if user is admin
+	userRole := c.GetString(models.GtipUserRoleKey)
+	userRoles := c.GetStringSlice(models.GtipUserRoleKey)
+
+	// Log the actual role for debugging
+	log.Printf("DEBUG - AdminSyncAllCompanies - User role: '%s'", userRole)
+	log.Printf("DEBUG - AdminSyncAllCompanies - User GTIP ID: '%s'", c.GetString(models.GtipUserIDKey))
+	log.Printf("DEBUG - AdminSyncAllCompanies - User roles array: %v", userRoles)
+
+	// Check if the user has admin role in either the single role or roles array
+	isAdmin := (userRole == "CEK2_ADMI" || userRole == "CEK2_SUPE")
+
+	// Also check in the roles slice if needed
+	if !isAdmin {
+		for _, role := range userRoles {
+			if role == "CEK2_ADMI" || role == "CEK2_SUPE" {
+				isAdmin = true
+				break
+			}
+		}
+	}
+
+	if !isAdmin {
+		c.JSON(http.StatusForbidden, models.NewErrorResponse(
+			http.StatusForbidden,
+			"Only admin can perform bulk sync",
+			"Admin role required",
+		))
+		return
+	}
+
+	// Call service to sync all companies
+	results, err := h.CompanyService.AdminSyncAllCompanies()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
+			http.StatusInternalServerError,
+			"Failed to sync companies",
+			err.Error(),
+		))
+		return
+	}
+
+	c.JSON(http.StatusOK, models.NewSuccessResponse(
+		results,
+		"Company synchronization processed",
+	))
+}
+
+// AdminSyncCompanyByID syncs a specific company by ID
+func (h *CompanyHandler) AdminSyncCompanyByID(c *gin.Context) {
+	// Check if user is admin
+	userRole := c.GetString(models.GtipUserRoleKey)
+	userRoles := c.GetStringSlice(models.GtipUserRoleKey)
+
+	// Log the actual role for debugging
+	log.Printf("DEBUG - AdminSyncCompanyByID - User role: '%s'", userRole)
+	log.Printf("DEBUG - AdminSyncCompanyByID - User roles array: %v", userRoles)
+
+	// Check if the user has admin role in either the single role or roles array
+	isAdmin := (userRole == "CEK2_ADMI" || userRole == "CEK2_SUPE")
+
+	// Also check in the roles slice if needed
+	if !isAdmin {
+		for _, role := range userRoles {
+			if role == "CEK2_ADMI" || role == "CEK2_SUPE" {
+				isAdmin = true
+				break
+			}
+		}
+	}
+
+	if !isAdmin {
+		c.JSON(http.StatusForbidden, models.NewErrorResponse(
+			http.StatusForbidden,
+			"Only admin can perform company sync",
+			"Admin role required",
+		))
+		return
+	}
+
+	// Get company ID from URL
+	companyID, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
+			http.StatusBadRequest,
+			"Invalid company ID",
+			err.Error(),
+		))
+		return
+	}
+
+	// Call service to sync company
+	company, err := h.CompanyService.AdminSyncCompanyByID(uint(companyID))
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
+			http.StatusInternalServerError,
+			"Failed to sync company",
+			err.Error(),
+		))
+		return
+	}
+
+	c.JSON(http.StatusOK, models.NewSuccessResponse(
+		company,
+		"Company synchronized successfully",
+	))
+}
+
+// AdminSyncCompanyByUserGTIPID syncs all companies belonging to a specific user (by GTIP ID)
+func (h *CompanyHandler) AdminSyncCompanyByUserGTIPID(c *gin.Context) {
+	// Check if user is admin
+	userRole := c.GetString(models.GtipUserRoleKey)
+	userRoles := c.GetStringSlice(models.GtipUserRoleKey)
+
+	// Log the actual role for debugging
+	log.Printf("DEBUG - AdminSyncCompanyByUserGTIPID - User role: '%s'", userRole)
+	log.Printf("DEBUG - AdminSyncCompanyByUserGTIPID - User roles array: %v", userRoles)
+
+	// Check if the user has admin role in either the single role or roles array
+	isAdmin := (userRole == "CEK2_ADMI" || userRole == "CEK2_SUPE")
+
+	// Also check in the roles slice if needed
+	if !isAdmin {
+		for _, role := range userRoles {
+			if role == "CEK2_ADMI" || role == "CEK2_SUPE" {
+				isAdmin = true
+				break
+			}
+		}
+	}
+
+	if !isAdmin {
+		c.JSON(http.StatusForbidden, models.NewErrorResponse(
+			http.StatusForbidden,
+			"Only admin can perform company sync by user",
+			"Admin role required",
+		))
+		return
+	}
+
+	// Get the GTIP ID from the URL parameters
+	gtipID := c.Param("gtipID")
+	if gtipID == "" {
+		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
+			http.StatusBadRequest,
+			"User GTIP ID is required",
+			"Missing gtipID parameter",
+		))
+		return
+	}
+
+	// Call the service to sync all companies belonging to the user
+	results, err := h.CompanyService.AdminSyncCompanyByUserGTIPID(gtipID)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
+			http.StatusInternalServerError,
+			"Failed to sync companies",
+			err.Error(),
+		))
+		return
+	}
+
+	c.JSON(http.StatusOK, models.NewSuccessResponse(
+		results,
+		"Company synchronization by user GTIP ID completed",
+	))
+}
+
+// AdminGetAllCompanies gets all companies with pagination
+func (h *CompanyHandler) AdminGetAllCompanies(c *gin.Context) {
+	// Check if user is admin
+	userRole := c.GetString(models.GtipUserRoleKey)
+	userRoles := c.GetStringSlice(models.GtipUserRoleKey)
+
+	// Check if the user has admin role in either the single role or roles array
+	isAdmin := (userRole == "CEK2_ADMI" || userRole == "CEK2_SUPE")
+
+	// Also check in the roles slice if needed
+	if !isAdmin {
+		for _, role := range userRoles {
+			if role == "CEK2_ADMI" || role == "CEK2_SUPE" {
+				isAdmin = true
+				break
+			}
+		}
+	}
+
+	if !isAdmin {
+		c.JSON(http.StatusForbidden, models.NewErrorResponse(
+			http.StatusForbidden,
+			"Only admin can view all companies",
+			"Admin role required",
+		))
+		return
+	}
+
+	// Get pagination parameters
+	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
+	pageSize, _ := strconv.Atoi(c.DefaultQuery("pageSize", "20"))
+	if page < 1 {
+		page = 1
+	}
+	if pageSize < 1 || pageSize > 100 {
+		pageSize = 20
+	}
+	offset := (page - 1) * pageSize
+
+	// Call service to get companies
+	companies, total, err := h.CompanyService.AdminGetAllCompanies(pageSize, offset)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
+			http.StatusInternalServerError,
+			"Failed to get companies",
+			err.Error(),
+		))
+		return
+	}
+
+	// Calculate pagination info
+	totalPages := int(total) / pageSize
+	if int(total)%pageSize > 0 {
+		totalPages++
+	}
+
+	c.JSON(http.StatusOK, models.NewSuccessResponse(
+		gin.H{
+			"companies":   companies,
+			"total":       total,
+			"page":        page,
+			"pageSize":    pageSize,
+			"totalPages":  totalPages,
+			"hasNextPage": page < totalPages,
+			"hasPrevPage": page > 1,
+		},
+		"Companies retrieved successfully",
+	))
+}
+
+// AdminGetUnsyncedCompanies gets all companies that haven't been synced with ERPNext
+func (h *CompanyHandler) AdminGetUnsyncedCompanies(c *gin.Context) {
+	// Check if user is admin
+	userRole := c.GetString(models.GtipUserRoleKey)
+	userRoles := c.GetStringSlice(models.GtipUserRoleKey)
+
+	// Check if the user has admin role in either the single role or roles array
+	isAdmin := (userRole == "CEK2_ADMI" || userRole == "CEK2_SUPE")
+
+	// Also check in the roles slice if needed
+	if !isAdmin {
+		for _, role := range userRoles {
+			if role == "CEK2_ADMI" || role == "CEK2_SUPE" {
+				isAdmin = true
+				break
+			}
+		}
+	}
+
+	if !isAdmin {
+		c.JSON(http.StatusForbidden, models.NewErrorResponse(
+			http.StatusForbidden,
+			"Only admin can view unsynced companies",
+			"Admin role required",
+		))
+		return
+	}
+
+	// Get pagination parameters
+	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
+	pageSize, _ := strconv.Atoi(c.DefaultQuery("pageSize", "20"))
+	if page < 1 {
+		page = 1
+	}
+	if pageSize < 1 || pageSize > 100 {
+		pageSize = 20
+	}
+	offset := (page - 1) * pageSize
+
+	// Call service to get unsynced companies
+	companies, total, err := h.CompanyService.AdminGetUnsyncedCompanies(pageSize, offset)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
+			http.StatusInternalServerError,
+			"Failed to get unsynced companies",
+			err.Error(),
+		))
+		return
+	}
+
+	// Calculate pagination info
+	totalPages := int(total) / pageSize
+	if int(total)%pageSize > 0 {
+		totalPages++
+	}
+
+	c.JSON(http.StatusOK, models.NewSuccessResponse(
+		gin.H{
+			"companies":   companies,
+			"total":       total,
+			"page":        page,
+			"pageSize":    pageSize,
+			"totalPages":  totalPages,
+			"hasNextPage": page < totalPages,
+			"hasPrevPage": page > 1,
+		},
+		"Unsynced companies retrieved successfully",
+	))
 }

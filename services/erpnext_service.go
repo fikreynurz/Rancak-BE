@@ -34,24 +34,24 @@ type ERPNextService struct {
 
 // NewERPNextService creates a new ERPNext service with optimized HTTP client
 func NewERPNextService(cfg *config.Config) *ERPNextService {
-	// Create HTTP transport with aggressive timeouts for ERPNext calls
+	// Create HTTP transport with reasonable timeouts for ERPNext calls
 	tr := &http.Transport{
 		DialContext: (&net.Dialer{
-			Timeout:   200 * time.Millisecond, // Very quick connection timeout
+			Timeout:   5 * time.Second, // Connection timeout - increased from 200ms
 			KeepAlive: 30 * time.Second,
 		}).DialContext,
-		TLSHandshakeTimeout:   300 * time.Millisecond,
-		ResponseHeaderTimeout: 400 * time.Millisecond,
-		ExpectContinueTimeout: 100 * time.Millisecond,
+		TLSHandshakeTimeout:   5 * time.Second,  // Increased from 300ms
+		ResponseHeaderTimeout: 30 * time.Second, // Increased from 400ms
+		ExpectContinueTimeout: 5 * time.Second,  // Increased from 100ms
 		MaxIdleConns:          10,
 		IdleConnTimeout:       90 * time.Second,
 		DisableCompression:    true, // Reduce CPU overhead
 	}
 
-	// Create HTTP client with tight timeout
+	// Create HTTP client with sufficient timeout for complex operations
 	client := &http.Client{
 		Transport: tr,
-		Timeout:   500 * time.Millisecond, // Total request timeout
+		Timeout:   60 * time.Second, // Total request timeout - increased from 500ms
 	}
 
 	// Initialize circuit breaker (3 failures, 500ms timeout, 1 minute reset)
@@ -904,20 +904,47 @@ func (s *ERPNextService) createDocument(docType string, data map[string]interfac
 		return "", err
 	}
 
-	req, err := http.NewRequest("POST", endpoint, bytes.NewBuffer(jsonData))
-	if err != nil {
-		log.Printf("Error creating HTTP request: %v", err)
-		return "", err
+	// Implement retry mechanism
+	maxRetries := 3
+	var lastErr error
+	var resp *http.Response
+
+	for attempt := 1; attempt <= maxRetries; attempt++ {
+		req, err := http.NewRequest("POST", endpoint, bytes.NewBuffer(jsonData))
+		if err != nil {
+			log.Printf("Error creating HTTP request: %v", err)
+			return "", err
+		}
+
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", fmt.Sprintf("token %s:%s", s.APIKey, s.Secret))
+
+		log.Printf("Attempt %d of %d to create document in ERPNext", attempt, maxRetries)
+		resp, err = s.Client.Do(req)
+
+		// If successful, break out of retry loop
+		if err == nil {
+			break
+		}
+
+		lastErr = err
+		log.Printf("Error on attempt %d: %v", attempt, err)
+
+		// If not the last attempt, wait before retrying
+		if attempt < maxRetries {
+			// Exponential backoff: 2s, 4s, 8s, etc.
+			waitTime := time.Duration(1<<uint(attempt)) * time.Second
+			log.Printf("Waiting %v before retry...", waitTime)
+			time.Sleep(waitTime)
+		}
 	}
 
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", fmt.Sprintf("token %s:%s", s.APIKey, s.Secret))
-
-	resp, err := s.Client.Do(req)
-	if err != nil {
-		log.Printf("Error sending HTTP request: %v", err)
-		return "", err
+	// If all attempts failed, return the last error
+	if resp == nil {
+		log.Printf("All %d attempts to create document failed: %v", maxRetries, lastErr)
+		return "", fmt.Errorf("failed after %d attempts: %w", maxRetries, lastErr)
 	}
+
 	defer resp.Body.Close()
 
 	// Read the response body for logging
@@ -1998,7 +2025,7 @@ func (s *ERPNextService) SubmitDocumentUsingWorkflow(docType, docName string) er
 	req.Header.Set("Authorization", fmt.Sprintf("token %s:%s", s.APIKey, s.Secret))
 
 	// Send request
-	client := &http.Client{Timeout: 30 * time.Second}
+	client := &http.Client{Timeout: 60 * time.Second}
 	log.Printf("Sending submit_doc request to ERPNext...")
 	resp, err := client.Do(req)
 	if err != nil {

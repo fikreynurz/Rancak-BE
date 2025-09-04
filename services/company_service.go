@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strconv"
 	"strings"
 
 	"finance-manager/models"
@@ -340,4 +341,163 @@ func (s *CompanyService) generateAbbr(name string) string {
 		return strings.ToUpper(name[:3])
 	}
 	return strings.ToUpper(name)
+}
+
+// AdminSyncAllCompanies syncs all companies that haven't been synced with ERPNext
+func (s *CompanyService) AdminSyncAllCompanies() (map[string]interface{}, error) {
+	// Get all unsynced companies (limited to 50 to avoid too many API calls)
+	var companies []models.Company
+	if err := s.DB.Preload("User").Where("erp_next_synced = ? OR erp_next_sync_error != ''", false).Limit(50).Find(&companies).Error; err != nil {
+		return nil, err
+	}
+
+	results := map[string]interface{}{
+		"total_companies":     len(companies),
+		"successful_syncs":    0,
+		"failed_syncs":        0,
+		"success_details":     []map[string]interface{}{},
+		"error_details":       []map[string]interface{}{},
+		"companies_processed": len(companies),
+	}
+
+	successDetails := []map[string]interface{}{}
+	errorDetails := []map[string]interface{}{}
+	successCount := 0
+	failedCount := 0
+
+	// Process each company
+	for _, company := range companies {
+		// Skip companies that have too many failed attempts
+		if company.ERPNextSyncAttempts >= 5 {
+			errorDetails = append(errorDetails, map[string]interface{}{
+				"company_id":   company.ID,
+				"company_name": company.Name,
+				"user_id":      company.UserID,
+				"gtip_id":      company.GTIPID,
+				"error":        "Too many sync attempts (5+), skipping",
+				"attempts":     company.ERPNextSyncAttempts,
+			})
+			failedCount++
+			continue
+		}
+
+		// Try to sync
+		syncedCompany, err := s.SyncCompanyWithERPNext(company.GTIPID, company.ID)
+		if err != nil {
+			errorDetails = append(errorDetails, map[string]interface{}{
+				"company_id":   company.ID,
+				"company_name": company.Name,
+				"user_id":      company.UserID,
+				"gtip_id":      company.GTIPID,
+				"error":        err.Error(),
+				"attempts":     company.ERPNextSyncAttempts,
+			})
+			failedCount++
+		} else {
+			successDetails = append(successDetails, map[string]interface{}{
+				"company_id":   syncedCompany.ID,
+				"company_name": syncedCompany.Name,
+				"user_id":      syncedCompany.UserID,
+				"gtip_id":      syncedCompany.GTIPID,
+				"attempts":     syncedCompany.ERPNextSyncAttempts,
+			})
+			successCount++
+		}
+	}
+
+	results["successful_syncs"] = successCount
+	results["failed_syncs"] = failedCount
+	results["success_details"] = successDetails
+	results["error_details"] = errorDetails
+
+	return results, nil
+}
+
+// AdminSyncCompanyByID allows admin to sync a specific company by ID
+func (s *CompanyService) AdminSyncCompanyByID(companyID uint) (*models.Company, error) {
+	// Get company by ID (admin doesn't need to be the owner)
+	var company models.Company
+	if err := s.DB.Preload("User").Where("id = ?", companyID).First(&company).Error; err != nil {
+		return nil, err
+	}
+
+	// Try to sync with ERPNext
+	return s.SyncCompanyWithERPNext(company.GTIPID, company.ID)
+}
+
+// AdminGetAllCompanies gets all companies with sync status information
+func (s *CompanyService) AdminGetAllCompanies(limit, offset int) ([]models.Company, int64, error) {
+	var companies []models.Company
+	var total int64
+
+	// Get total count
+	if err := s.DB.Model(&models.Company{}).Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+
+	// Get companies with pagination
+	if err := s.DB.Preload("User").Limit(limit).Offset(offset).Find(&companies).Error; err != nil {
+		return nil, 0, err
+	}
+
+	return companies, total, nil
+}
+
+// AdminGetUnsyncedCompanies gets all companies that haven't been synced with ERPNext
+func (s *CompanyService) AdminGetUnsyncedCompanies(limit, offset int) ([]models.Company, int64, error) {
+	var companies []models.Company
+	var total int64
+
+	// Get total count of unsynced companies
+	if err := s.DB.Model(&models.Company{}).Where("erp_next_synced = ? OR erp_next_sync_error != ''", false).Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+
+	// Get unsynced companies with pagination
+	if err := s.DB.Preload("User").Where("erp_next_synced = ? OR erp_next_sync_error != ''", false).Limit(limit).Offset(offset).Find(&companies).Error; err != nil {
+		return nil, 0, err
+	}
+
+	return companies, total, nil
+}
+
+// AdminSyncCompanyByUserGTIPID syncs all companies owned by a specific user (by GTIP ID)
+func (s *CompanyService) AdminSyncCompanyByUserGTIPID(gtipID string) (map[string]interface{}, error) {
+	// Find all companies belonging to the user with the specified GTIP ID
+	var companies []models.Company
+	if err := s.DB.Where("user_gtip_id = ?", gtipID).Find(&companies).Error; err != nil {
+		return nil, err
+	}
+
+	if len(companies) == 0 {
+		return map[string]interface{}{
+			"success": false,
+			"message": "No companies found for the specified user",
+		}, nil
+	}
+
+	// Stats for syncing results
+	stats := map[string]interface{}{
+		"total":      len(companies),
+		"successful": 0,
+		"failed":     0,
+		"errors":     make([]string, 0),
+	}
+
+	// Sync each company with ERPNext
+	for _, company := range companies {
+		_, err := s.SyncCompanyWithERPNext(company.GTIPID, company.ID)
+		if err != nil {
+			stats["failed"] = stats["failed"].(int) + 1
+			stats["errors"] = append(stats["errors"].([]string), "Company ID "+strconv.Itoa(int(company.ID))+": "+err.Error())
+		} else {
+			stats["successful"] = stats["successful"].(int) + 1
+			// Update company data in stats if needed
+		}
+
+		// Update is handled by SyncCompanyWithERPNext, no need to update again
+		// The function already updates the sync status in the database
+	}
+
+	return stats, nil
 }

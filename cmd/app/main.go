@@ -195,7 +195,14 @@ func main() {
 			companyRoutes.POST("/:id/sync-erp", middleware.APIAccessLogger("POST /api/companies/:id/sync-erp"), companyHandler.SyncCompanyWithERPNext)
 		}
 
-		// Transaction routes
+		// Admin routes for company sync (outside of client routes)
+		adminCompanyRoutes := protected.Group("/companies/admin")
+		adminCompanyRoutes.Use(authCtrl.GtipRolesGuard(middleware.RoleAdmin))
+		{
+			adminCompanyRoutes.POST("/sync-all", middleware.APIAccessLogger("POST /api/companies/admin/sync-all"), companyHandler.AdminSyncAllCompanies)
+			adminCompanyRoutes.POST("/sync/:id", middleware.APIAccessLogger("POST /api/companies/admin/sync/:id"), companyHandler.AdminSyncCompanyByID)
+			adminCompanyRoutes.POST("/sync-by-user/:gtipID", middleware.APIAccessLogger("POST /api/companies/admin/sync-by-user/:gtipID"), companyHandler.AdminSyncCompanyByUserGTIPID)
+		} // Transaction routes
 		txRoutes := protected.Group("/transactions")
 		{
 			// Common transaction routes accessible by all authenticated users
