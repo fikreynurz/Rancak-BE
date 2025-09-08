@@ -3,36 +3,25 @@ package utils
 import (
 	"encoding/base64"
 	"fmt"
-	"math/rand"
+	"strings"
 	"time"
 )
 
 // GenerateOrderID membuat ID pesanan yang unik berdasarkan format yang ditentukan.
-// Format: {tahun-2000}{bulan}{hari}{5 random}{0}{serial per tanggal}
-// Contoh: 250821XVS1W01
+// Format: ORD-YYYYMMDD-XXX
+// Contoh: ORD-20250908-001
 func GenerateOrderID(lastSerialToday int) string {
 	now := time.Now()
 
-	// {tahun-2000}{bulan}{hari}
-	year := now.Year() - 2000
-	month := int(now.Month())
-	day := now.Day()
-	datePart := fmt.Sprintf("%02d%02d%02d", year, month, day)
+	// Format tanggal lengkap YYYYMMDD
+	datePart := now.Format("20060102") // YYYYMMDD
 
-	// {5 random} - menggunakan huruf besar dan angka
-	const charset = "ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890"
-	randomPart := make([]byte, 5)
-	for i := range randomPart {
-		randomPart[i] = charset[rand.Intn(len(charset))]
-	}
-
-	// {serial per tanggal} - Diformat menjadi 2 digit
+	// Serial 3 digit dengan padding nol
 	newSerial := lastSerialToday + 1
-	serialPart := fmt.Sprintf("%02d", newSerial)
+	serialPart := fmt.Sprintf("%03d", newSerial)
 
-	// Gabungkan semua bagian
-	// Format: {datePart}{randomPart}{0}{serialPart}
-	orderID := fmt.Sprintf("%s%s0%s", datePart, string(randomPart), serialPart)
+	// Gabungkan dengan format ORD-YYYYMMDD-XXX
+	orderID := fmt.Sprintf("ORD-%s-%s", datePart, serialPart)
 
 	return orderID
 }
@@ -47,16 +36,28 @@ func GeneratePaymentSkey(transactionId, accessToken string) string {
 
 // IsValidOrderIDFormat memeriksa apakah format orderID sesuai
 func IsValidOrderIDFormat(orderID string) bool {
-	// Format: YYMMDDXXXXX0XX (13 karakter)
-	// 6 digit tanggal + 5 random + 1 zero + 2 serial
-	if len(orderID) != 13 {
+	// Format: ORD-YYYYMMDD-XXX (16 karakter total)
+	if len(orderID) != 16 {
 		return false
 	}
 
-	// Karakter ke-12 harus '0'
-	if orderID[11] != '0' {
+	// Harus dimulai dengan "ORD-"
+	if !strings.HasPrefix(orderID, "ORD-") {
 		return false
 	}
 
-	return true
+	// Karakter ke-13 harus '-'
+	if orderID[12] != '-' {
+		return false
+	}
+
+	// Bagian tanggal harus 8 digit (YYYYMMDD)
+	datePart := orderID[4:12]
+	if len(datePart) != 8 {
+		return false
+	}
+
+	// Bagian serial harus 3 digit
+	serialPart := orderID[13:]
+	return len(serialPart) == 3
 }

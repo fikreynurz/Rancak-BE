@@ -2,8 +2,9 @@ package models
 
 // CreatePaymentTransactionRequest represents the request to create a payment transaction
 type CreatePaymentTransactionRequest struct {
-	TenantPk int64                         `json:"tenantPk" binding:"required"`
-	Duration int64                         `json:"duration,omitempty"` // Duration in seconds, defaults to 43200 (12 hours)
+	UserPk   int64                         `json:"userPk" binding:"required"`   // User making the payment
+	TenantPk int64                         `json:"tenantPk" binding:"required"` // Tenant context
+	Duration int64                         `json:"duration,omitempty"`          // Duration in seconds, defaults to 43200 (12 hours)
 	Invoices []CreatePaymentInvoiceRequest `json:"invoices" binding:"required,min=1"`
 }
 
@@ -34,10 +35,8 @@ type PaymentTransactionFeeDto struct {
 // CreatePaymentTransactionResponse represents the response after creating a payment transaction
 type CreatePaymentTransactionResponse struct {
 	TransactionId string  `json:"transactionId"`
-	OrderId       string  `json:"orderId"`               // Generated unique OrderID
-	PaymentUrl    string  `json:"paymentUrl"`            // Actual payment URL with skey
-	Skey          string  `json:"skey"`                  // Payment skey for reference
-	RedirectUrl   string  `json:"redirectUrl,omitempty"` // optional: ready-to-use URL
+	OrderId       string  `json:"orderId"`    // Generated unique OrderID
+	PaymentUrl    string  `json:"paymentUrl"` // Payment URL using transaction ID
 	ExpiresAt     string  `json:"expiresAt"`
 	Amount        float64 `json:"amount"`
 	Status        string  `json:"status"`
@@ -67,6 +66,7 @@ type PaymentTransactionListResponse struct {
 // UpdatePaymentStatusRequest represents request to update payment status (for webhook/callback)
 type UpdatePaymentStatusRequest struct {
 	TransactionId string `json:"transactionId" binding:"required"`
+	OrderId       string `json:"orderId"` // Order ID for quota allocation
 	Status        string `json:"status" binding:"required"`
 	PaidAt        string `json:"paidAt,omitempty"`
 	ErrorMessage  string `json:"errorMessage,omitempty"`

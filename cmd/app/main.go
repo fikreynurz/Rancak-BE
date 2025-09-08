@@ -89,8 +89,8 @@ func main() {
 	healthHandler := handlers.NewHealthHandler(erpNextService) // Health check handler with ERPNext service
 	clientItemHandler := handlers.NewClientItemHandler(services.NewClientItemService(db))
 	companyHandler := handlers.NewCompanyHandler(db, companyService, transactionService)
-	cleanupHandler := handlers.NewCleanupHandler(db)                  // Cleanup handler for data management
-	paymentHandler := handlers.NewPaymentHandler(paymentService, cfg) // Payment handler
+	cleanupHandler := handlers.NewCleanupHandler(db)                                // Cleanup handler for data management
+	paymentHandler := handlers.NewPaymentHandler(paymentService, quotaService, cfg) // Payment handler with quota service
 
 	// Initialize transaction note service and handler
 	transactionNoteService := services.NewTransactionNoteService(db)
@@ -276,10 +276,17 @@ func main() {
 			// Client routes - available to all authenticated users
 			quotaRoutes.GET("/me", quotaHandler.GetUserOwnQuota)
 			quotaRoutes.GET("/packages/available", quotaHandler.GetAvailablePackages)
+			quotaRoutes.GET("/packages/history", quotaHandler.GetUserPurchaseHistory)
+
+			// NEW: Payment-integrated quota purchase endpoints
+			quotaRoutes.POST("/packages/buy", middleware.APIAccessLogger("POST /api/quota/packages/buy"), paymentHandler.CreateQuotaPayment)
+			quotaRoutes.POST("/packages/buy-custom", middleware.APIAccessLogger("POST /api/quota/packages/buy-custom"), paymentHandler.CreateCustomQuotaPayment)
+			quotaRoutes.GET("/purchases/:orderId/status", middleware.APIAccessLogger("GET /api/quota/purchases/:orderId/status"), paymentHandler.GetQuotaPurchaseStatus)
+
+			// OLD: Direct quota purchase endpoints (deprecated but kept for backward compatibility)
 			quotaRoutes.POST("/packages/purchase", quotaHandler.PurchasePackage)
 			quotaRoutes.POST("/packages/purchase-custom", quotaHandler.PurchaseCustomizablePackage)
 			quotaRoutes.POST("/custom/purchase", quotaHandler.PurchaseCustomQuota)
-			quotaRoutes.GET("/packages/history", quotaHandler.GetUserPurchaseHistory)
 
 			// Admin routes
 			adminQuota := quotaRoutes.Group("/admin")

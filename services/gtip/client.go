@@ -68,7 +68,8 @@ type ApiResponse[T any] struct {
 // CreateTransactionResponse represents the response from creating a transaction
 type CreateTransactionResponse struct {
 	TransactionId string `json:"transactionId"`
-	PaymentUrl    string `json:"paymentUrl"` // template: http://...:8102/?skey={skey}
+	PaymentUrl    string `json:"paymentUrl"`   // template: http://...:8102/?skey={skey}
+	PaymentV2Url  string `json:"paymentV2Url"` // New format: http://...:8102/transaction/{transactionId}
 }
 
 // GetTransactionStatusResponse represents the detailed transaction status response from GTIP
@@ -83,6 +84,7 @@ type GetTransactionStatusResponse struct {
 	PaymentMethod string            `json:"paymentMethod,omitempty"`
 	PaidAt        *time.Time        `json:"paidAt,omitempty"`
 	PaymentUrl    string            `json:"paymentUrl"`
+	PaymentV2Url  string            `json:"paymentV2Url"` // New format: http://...:8102/transaction/{transactionId}
 	Invoices      []InvoiceDetails  `json:"invoices"`
 	Statement     *StatementDetails `json:"statement,omitempty"`
 }

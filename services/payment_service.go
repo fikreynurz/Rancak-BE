@@ -73,7 +73,7 @@ func (s *PaymentService) CreatePaymentTransaction(ctx context.Context, userPk in
 		var itemsTotal float64
 		for _, item := range invoice.Items {
 			gtipItems = append(gtipItems, gtip.InvoiceItemDto{Name: item.Name, Quantity: item.Quantity, Price: item.Price})
-			
+
 			// Jika item adalah paket kuota, anggap harga adalah total, bukan per unit.
 			if item.Name == "Kuota Rancak" {
 				itemsTotal += item.Price
@@ -146,7 +146,12 @@ func (s *PaymentService) CreatePaymentTransaction(ctx context.Context, userPk in
 		return nil, fmt.Errorf("failed to generate secure skey: %v", err)
 	}
 
-	actualPaymentUrl := strings.Replace(gtipResp.PaymentUrl, "{skey}", skey, -1)
+	// Use payment V2 URL from GTIP response (orderId format)
+	paymentUrl := gtipResp.PaymentV2Url
+	if paymentUrl == "" {
+		// Fallback to manual format if V2 URL not available
+		paymentUrl = fmt.Sprintf("http://192.168.102.10:8102/transaction/%s", generatedOrderID)
+	}
 
 	paymentTx := models.PaymentTransaction{
 		TransactionId: gtipResp.TransactionId,
@@ -155,7 +160,7 @@ func (s *PaymentService) CreatePaymentTransaction(ctx context.Context, userPk in
 		TenantPk:      req.TenantPk,
 		Amount:        totalAmount,
 		Status:        models.PaymentStatusPending,
-		PaymentUrl:    actualPaymentUrl,
+		PaymentUrl:    paymentUrl,
 		Skey:          skey,
 		ExpiresAt:     expiresAt,
 	}
@@ -212,8 +217,7 @@ func (s *PaymentService) CreatePaymentTransaction(ctx context.Context, userPk in
 	return &models.CreatePaymentTransactionResponse{
 		TransactionId: gtipResp.TransactionId,
 		OrderId:       generatedOrderID,
-		PaymentUrl:    actualPaymentUrl,
-		Skey:          skey,
+		PaymentUrl:    paymentUrl, // Use order ID format instead of skey
 		ExpiresAt:     expiresAt.Format(time.RFC3339),
 		Amount:        totalAmount,
 		Status:        string(models.PaymentStatusPending),
@@ -222,6 +226,16 @@ func (s *PaymentService) CreatePaymentTransaction(ctx context.Context, userPk in
 
 // GetPaymentTransaction retrieves a payment transaction by ID
 func (s *PaymentService) GetPaymentTransaction(ctx context.Context, userPk int64, tenantPk int64, transactionId string) (*models.GetPaymentTransactionResponse, error) {
+	// First get the order ID from transaction ID to perform reconcile
+	var paymentTxForOrderId models.PaymentTransaction
+	if err := s.db.Select("order_id").Where("transaction_id = ? AND user_pk = ? AND tenant_pk = ?", transactionId, userPk, tenantPk).First(&paymentTxForOrderId).Error; err == nil {
+		// Reconcile status with GTIP to ensure we have the latest status
+		if err := s.ReconcileStatusByOrderID(ctx, paymentTxForOrderId.OrderId); err != nil {
+			// Log error but don't fail the request - we'll return cached data
+			log.Printf("Warning: Failed to reconcile payment status for transaction %s (order %s): %v", transactionId, paymentTxForOrderId.OrderId, err)
+		}
+	}
+
 	var paymentTx models.PaymentTransaction
 	query := s.db.Where("transaction_id = ? AND user_pk = ? AND tenant_pk = ?", transactionId, userPk, tenantPk)
 
@@ -250,7 +264,7 @@ func (s *PaymentService) GetPaymentTransaction(ctx context.Context, userPk int64
 		OrderId:       paymentTx.OrderId,
 		Amount:        paymentTx.Amount,
 		Status:        string(paymentTx.Status),
-		PaymentUrl:    paymentTx.PaymentUrl,
+		PaymentUrl:    fmt.Sprintf("http://192.168.102.10:8102/transaction/%s", paymentTx.OrderId), // Always use order ID format
 		ExpiresAt:     paymentTx.ExpiresAt.Format(time.RFC3339),
 		CreatedAt:     paymentTx.CreatedAt.Format(time.RFC3339),
 		Items:         paymentTx.Items,
@@ -273,9 +287,92 @@ func (s *PaymentService) GetPaymentTransactionByOrderId(ctx context.Context, use
 
 	if err := query.Preload("Items").Preload("Fees").Preload("Deductions").First(&paymentTx).Error; err != nil {
 		if err == gorm.ErrRecordNotFound {
+			// Transaction not found in local DB, try to get from GTIP
+			gtipResp, gtipErr := s.gtipClient.GetTransactionStatus(ctx, orderId)
+			if gtipErr != nil {
+				return nil, fmt.Errorf("payment transaction not found")
+			}
+
+			// Check if this transaction belongs to the user
+			if len(gtipResp.Invoices) > 0 && gtipResp.Invoices[0].UserPk == userPk && gtipResp.Invoices[0].TenantPk == tenantPk {
+				// Return data from GTIP directly
+				var items []models.PaymentTransactionItem
+				var fees []models.PaymentTransactionFeeDto
+				var deductions []models.PaymentTransactionFeeDto
+
+				// Convert GTIP invoice items to our format
+				if len(gtipResp.Invoices) > 0 {
+					invoice := gtipResp.Invoices[0]
+					for _, item := range invoice.InvoiceItems {
+						items = append(items, models.PaymentTransactionItem{
+							Name:     item.Name,
+							Quantity: item.Quantity,
+							Price:    item.Price,
+						})
+					}
+					for _, fee := range invoice.InvoiceFees {
+						fees = append(fees, models.PaymentTransactionFeeDto{
+							Name:  fee.Name,
+							Value: fee.Value,
+						})
+					}
+					for _, deduction := range invoice.InvoiceDeductions {
+						deductions = append(deductions, models.PaymentTransactionFeeDto{
+							Name:  deduction.Name,
+							Value: deduction.Value,
+						})
+					}
+				}
+
+				// Map GTIP status to our status
+				var status string
+				switch strings.ToLower(gtipResp.Status) {
+				case "paid", "success", "settlement":
+					status = "paid"
+				case "failed", "failure":
+					status = "failed"
+				case "expired", "timeout":
+					status = "expired"
+				case "canceled", "cancelled":
+					status = "canceled"
+				default:
+					status = "pending"
+				}
+
+				resp := &models.GetPaymentTransactionResponse{
+					TransactionId: gtipResp.TransactionId,
+					OrderId:       orderId,
+					Amount:        gtipResp.Amount,
+					Status:        status,
+					PaymentUrl:    fmt.Sprintf("http://192.168.102.10:8102/transaction/%s", orderId),
+					ExpiresAt:     gtipResp.ExpiredAt.Format(time.RFC3339),
+					CreatedAt:     gtipResp.CreatedAt.Format(time.RFC3339),
+					Items:         items,
+					Fees:          fees,
+					Deductions:    deductions,
+				}
+
+				if gtipResp.PaidAt != nil {
+					paidAtStr := gtipResp.PaidAt.Format(time.RFC3339)
+					resp.PaidAt = &paidAtStr
+				}
+
+				return resp, nil
+			}
 			return nil, fmt.Errorf("payment transaction not found")
 		}
 		return nil, fmt.Errorf("failed to get payment transaction: %v", err)
+	}
+
+	// Transaction found in local DB, reconcile status with GTIP
+	if err := s.ReconcileStatusByOrderID(ctx, orderId); err != nil {
+		// Log error but don't fail the request - we'll return cached data
+		log.Printf("Warning: Failed to reconcile payment status for order %s: %v", orderId, err)
+	}
+
+	// Reload the transaction after reconcile to get updated status
+	if err := query.Preload("Items").Preload("Fees").Preload("Deductions").First(&paymentTx).Error; err != nil {
+		return nil, fmt.Errorf("failed to reload payment transaction: %v", err)
 	}
 
 	var fees []models.PaymentTransactionFeeDto
@@ -296,7 +393,7 @@ func (s *PaymentService) GetPaymentTransactionByOrderId(ctx context.Context, use
 		OrderId:       paymentTx.OrderId,
 		Amount:        paymentTx.Amount,
 		Status:        string(paymentTx.Status),
-		PaymentUrl:    paymentTx.PaymentUrl,
+		PaymentUrl:    fmt.Sprintf("http://192.168.102.10:8102/transaction/%s", paymentTx.OrderId), // Always use order ID format
 		ExpiresAt:     paymentTx.ExpiresAt.Format(time.RFC3339),
 		CreatedAt:     paymentTx.CreatedAt.Format(time.RFC3339),
 		Items:         paymentTx.Items,
@@ -359,7 +456,7 @@ func (s *PaymentService) ListPaymentTransactions(ctx context.Context, userPk int
 			OrderId:       paymentTx.OrderId,
 			Amount:        paymentTx.Amount,
 			Status:        string(paymentTx.Status),
-			PaymentUrl:    paymentTx.PaymentUrl,
+			PaymentUrl:    fmt.Sprintf("http://192.168.102.10:8102/transaction/%s", paymentTx.OrderId), // Always use order ID format
 			ExpiresAt:     paymentTx.ExpiresAt.Format(time.RFC3339),
 			CreatedAt:     paymentTx.CreatedAt.Format(time.RFC3339),
 			Items:         paymentTx.Items,
