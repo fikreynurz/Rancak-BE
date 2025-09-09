@@ -264,7 +264,7 @@ func (s *PaymentService) GetPaymentTransaction(ctx context.Context, userPk int64
 		OrderId:       paymentTx.OrderId,
 		Amount:        paymentTx.Amount,
 		Status:        string(paymentTx.Status),
-		PaymentUrl:    fmt.Sprintf("http://192.168.102.10:8102/transaction/%s", paymentTx.OrderId), // Always use order ID format
+		PaymentUrl:    fmt.Sprintf("http://192.168.102.10:8102/transaction/%s", paymentTx.TransactionId), // Always use order ID format
 		ExpiresAt:     paymentTx.ExpiresAt.Format(time.RFC3339),
 		CreatedAt:     paymentTx.CreatedAt.Format(time.RFC3339),
 		Items:         paymentTx.Items,

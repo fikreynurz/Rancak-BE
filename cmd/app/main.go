@@ -88,6 +88,7 @@ func main() {
 	fileHandler := handlers.NewFileHandler(fileService, transactionService)
 	healthHandler := handlers.NewHealthHandler(erpNextService) // Health check handler with ERPNext service
 	clientItemHandler := handlers.NewClientItemHandler(services.NewClientItemService(db))
+	bomHandler := handlers.NewBOMHandler(erpNextService) // BOM handler for manufacturing companies
 	companyHandler := handlers.NewCompanyHandler(db, companyService, transactionService)
 	cleanupHandler := handlers.NewCleanupHandler(db)                                // Cleanup handler for data management
 	paymentHandler := handlers.NewPaymentHandler(paymentService, quotaService, cfg) // Payment handler with quota service
@@ -345,6 +346,23 @@ func main() {
 
 		// Payment webhook routes (public - no authentication required)
 		api.POST("/payments/webhook/status", middleware.APIAccessLogger("POST /api/payments/webhook/status"), paymentHandler.UpdatePaymentStatus)
+
+		// BOM (Bill of Materials) routes for manufacturing companies
+		bomRoutes := protected.Group("/bom")
+		{
+			// Available to all authenticated users (with permission checks in handlers)
+			bomRoutes.GET("/company/:companyName", middleware.APIAccessLogger("GET /api/bom/company/:companyName"), bomHandler.GetBOMsByCompany)
+			bomRoutes.GET("/item/:itemCode", middleware.APIAccessLogger("GET /api/bom/item/:itemCode"), bomHandler.GetBOMsByItem)
+			bomRoutes.GET("/:bomName", middleware.APIAccessLogger("GET /api/bom/:bomName"), bomHandler.GetBOMByName)
+
+			// BOM management routes - restricted to clients and above
+			bomManagement := bomRoutes.Group("")
+			bomManagement.Use(authCtrl.GtipRolesGuard(middleware.RoleClient))
+			{
+				bomManagement.POST("", middleware.APIAccessLogger("POST /api/bom"), bomHandler.CreateBOM)
+				bomManagement.PUT("/:bomName/cost", middleware.APIAccessLogger("PUT /api/bom/:bomName/cost"), bomHandler.UpdateBOMCost)
+			}
+		}
 	}
 	// Debug routes for development
 	if os.Getenv("ENVIRONMENT") == "development" {

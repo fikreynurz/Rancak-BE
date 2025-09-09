@@ -2027,3 +2027,40 @@ func (s *TransactionService) ensureAssetCategoryExists(categoryName, companyName
 	log.Printf("✅ Successfully created Asset Category '%s'", categoryName)
 	return nil
 }
+
+// UpdateManufacturingFields updates manufacturing-specific fields for a transaction
+func (s *TransactionService) UpdateManufacturingFields(
+	txID uint,
+	bomRef, finishedGoodItem string,
+	productionQty float64,
+	sourceWarehouse, targetWarehouse, wipWarehouse string) error {
+
+	updates := map[string]interface{}{}
+
+	if bomRef != "" {
+		updates["bom_ref"] = bomRef
+	}
+	if finishedGoodItem != "" {
+		updates["finished_good_item"] = finishedGoodItem
+	}
+	if productionQty > 0 {
+		updates["production_qty"] = productionQty
+	}
+	if sourceWarehouse != "" {
+		updates["source_warehouse"] = sourceWarehouse
+	}
+	if targetWarehouse != "" {
+		updates["target_warehouse"] = targetWarehouse
+	}
+	if wipWarehouse != "" {
+		updates["wip_warehouse"] = wipWarehouse
+	}
+
+	if len(updates) == 0 {
+		return nil // Nothing to update
+	}
+
+	return s.db.Model(&models.Transaction{}).
+		Where("id = ?", txID).
+		Updates(updates).Error
+}

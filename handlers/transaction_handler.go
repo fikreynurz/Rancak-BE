@@ -534,6 +534,14 @@ func (h *TransactionHandler) RecordTransaction(c *gin.Context) {
 			ItemCode    string     `json:"itemCode"`
 			RequiredBy  *time.Time `json:"required_by"` // Tanggal required_by
 		} `json:"items" binding:"required"`
+
+		// Manufacturing-specific fields (optional, only for manufacturing transactions)
+		BOMRef           string  `json:"bomRef,omitempty"`           // BOM reference for manufacturing
+		FinishedGoodItem string  `json:"finishedGoodItem,omitempty"` // Target finished good
+		ProductionQty    float64 `json:"productionQty,omitempty"`    // Quantity to produce
+		SourceWarehouse  string  `json:"sourceWarehouse,omitempty"`  // Raw material warehouse
+		TargetWarehouse  string  `json:"targetWarehouse,omitempty"`  // Finished goods warehouse
+		WIPWarehouse     string  `json:"wipWarehouse,omitempty"`     // Work in progress warehouse
 	}
 
 	if err := c.ShouldBindJSON(&input); err != nil {
@@ -614,6 +622,22 @@ func (h *TransactionHandler) RecordTransaction(c *gin.Context) {
 			err.Error(),
 		))
 		return
+	}
+
+	// Update manufacturing-specific fields if provided (for manufacturing transactions)
+	if input.BOMRef != "" || input.FinishedGoodItem != "" || input.ProductionQty > 0 {
+		log.Printf("🏭 Recording manufacturing data for transaction %d: BOM=%s, Item=%s, Qty=%.2f",
+			id, input.BOMRef, input.FinishedGoodItem, input.ProductionQty)
+
+		if err := h.transactionService.UpdateManufacturingFields(uint(id),
+			input.BOMRef, input.FinishedGoodItem, input.ProductionQty,
+			input.SourceWarehouse, input.TargetWarehouse, input.WIPWarehouse); err != nil {
+
+			log.Printf("⚠️ Warning: Failed to update manufacturing fields: %v", err)
+			// Don't return error - manufacturing fields are supplementary
+		} else {
+			log.Printf("✅ Manufacturing fields updated successfully for transaction %d", id)
+		}
 	}
 
 	c.JSON(http.StatusOK, models.NewSuccessResponse(
