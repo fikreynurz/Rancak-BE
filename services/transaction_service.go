@@ -12,16 +12,34 @@ import (
 )
 
 // TransactionService handles transaction operations
-// CATATAN PENTING TENTANG EXPENSE ACCOUNT DAN COGS:
-// Sistem ini fokus pada akuntansi (accounting) tanpa mengupdate stok fisik.
-// Untuk Purchase Invoice, ERPNext secara otomatis mengubah expense_account
-// menjadi "Stock Received But Not Billed" jika tidak ada Purchase Receipt.
-// Kita mengatasi ini dengan beberapa cara:
-// 1. Mengatur update_stock=0 untuk tidak mengupdate stok
-// 2. Mengupdate expense_account ke COGS sebelum dan sesudah submit
-// 3. Membuat Journal Entry jika perlu untuk penyesuaian akuntansi
+// CATATAN PENTING TENTANG EXPENSE ACCOUNT DAN STOCK MANAGEMENT:
+// Sistem ini menangani stock management berdasarkan business type company:
+// - Service companies: Fokus pada akuntansi saja tanpa update stock (update_stock=0)
+//   - Menggunakan "Cost of Goods Sold" sebagai expense account
+//   - Manual COGS adjustment via Journal Entry jika diperlukan
 //
-// Tujuannya adalah memastikan semua expense masuk ke COGS di P&L Statement ERPNext.
+// - Trading companies: Update stock secara otomatis (update_stock=1)
+//   - Menggunakan "Stock In Hand" sebagai expense account
+//   - ERPNext mengelola stock ledger dan COGS secara otomatis
+//
+// - Manufacturing companies: Update stock dan manufacturing features (update_stock=1)
+//   - Menggunakan "Stock In Hand" sebagai expense account
+//   - ERPNext mengelola stock ledger dan COGS secara otomatis
+//
+// AUTOMATIC PAYMENT PROCESSING:
+// - Sistem otomatis membuat Payment Entry setelah invoice berhasil disubmit
+// - Purchase Invoice: Creates "Pay" type Payment Entry (Cash -> Creditors)
+// - Sales Invoice: Creates "Receive" type Payment Entry (Debtors -> Cash)
+// - Payment Entry langsung di-submit agar invoice status berubah menjadi "Paid"
+//
+// Untuk Purchase Invoice dengan stock management:
+// - ERPNext secara otomatis membuat stock ledger entries
+// - Account "Stock In Hand" digunakan untuk inventory valuation
+// - COGS dihitung otomatis saat item dijual
+//
+// Tujuannya adalah memastikan proper stock management untuk trading/manufacturing
+// sambil mempertahankan accounting focus untuk service companies dan semua invoice
+// otomatis berstatus "paid" untuk mempermudah cash flow tracking.
 type TransactionService struct {
 	db                  *gorm.DB
 	erpNextService      *ERPNextService
@@ -1112,7 +1130,7 @@ func (s *TransactionService) submitToERPNext(tx *models.Transaction) (string, st
 	}
 	log.Printf("📦 Using warehouse: %s", defaultWarehouse)
 
-	items := s.prepareERPNextItems(tx.Items, abbr, defaultWarehouse)
+	items := s.prepareERPNextItems(tx.Items, abbr, defaultWarehouse, tx.Company.BusinessType)
 
 	totalAmount := calculateTotal(tx.Items)
 	erpData := s.prepareERPNextDoc(tx, docType, items, companyName, abbr, totalAmount)
@@ -1137,11 +1155,18 @@ func (s *TransactionService) submitToERPNext(tx *models.Transaction) (string, st
 
 	log.Printf("✅ Successfully created %s in ERPNext: %s", docType, docName)
 
-	log.Printf("Updating expense account to COGS before submitting document")
-	if err := s.erpNextService.UpdateItemsExpenseAccountToCOGS(docType, docName, companyName); err != nil {
-		log.Printf("⚠️ Warning: Failed to update expense account to COGS: %v", err)
-		// Lanjutkan meskipun gagal update
+	// Only update expense account to COGS for service companies
+	// Trading and manufacturing companies use proper stock management
+	if tx.Company.BusinessType == "service" {
+		log.Printf("Updating expense account to COGS before submitting document (Service Company)")
+		if err := s.erpNextService.UpdateItemsExpenseAccountToCOGS(docType, docName, companyName); err != nil {
+			log.Printf("⚠️ Warning: Failed to update expense account to COGS: %v", err)
+			// Lanjutkan meskipun gagal update
+		}
+	} else {
+		log.Printf("📦 %s company - using ERPNext stock management, skipping manual COGS update", strings.Title(tx.Company.BusinessType))
 	}
+
 	err = s.erpNextService.SubmitDocument(docType, docName)
 	if err != nil && strings.Contains(err.Error(), "NegativeStockError") {
 		log.Printf("⚠️ Submission failed due to negative stock. Attempting auto stock entry...")
@@ -1155,24 +1180,41 @@ func (s *TransactionService) submitToERPNext(tx *models.Transaction) (string, st
 		return docType, docName, fmt.Errorf("submit retry failed: %w", err)
 	}
 
-	log.Printf("Updating expense account to COGS after document submission")
-	if err := s.erpNextService.UpdateItemsExpenseAccountToCOGS(docType, docName, companyName); err != nil {
-		log.Printf("⚠️ Warning: Failed to update expense account to COGS after submission: %v", err)
+	// Only create COGS adjustment for service companies
+	// Trading and manufacturing companies use ERPNext's built-in stock management
+	if tx.Company.BusinessType == "service" {
+		log.Printf("Updating expense account to COGS after document submission (Service Company)")
+		if err := s.erpNextService.UpdateItemsExpenseAccountToCOGS(docType, docName, companyName); err != nil {
+			log.Printf("⚠️ Warning: Failed to update expense account to COGS after submission: %v", err)
 
-		// Jika gagal update setelah submit, coba buat Journal Entry untuk penyesuaian
-		if docType == "Purchase Invoice" {
-			log.Printf("Attempting to create COGS adjustment Journal Entry")
+			// Jika gagal update setelah submit, coba buat Journal Entry untuk penyesuaian
+			if docType == "Purchase Invoice" {
+				log.Printf("Attempting to create COGS adjustment Journal Entry")
 
-			jeAmount := totalAmount
+				jeAmount := totalAmount
 
-			jeDocName, jeErr := s.erpNextService.CreateCOGSAdjustmentJournalEntry(
-				docType, docName, companyName, jeAmount)
+				jeDocName, jeErr := s.erpNextService.CreateCOGSAdjustmentJournalEntry(
+					docType, docName, companyName, jeAmount)
 
-			if jeErr != nil {
-				log.Printf("⚠️ Warning: Failed to create COGS adjustment Journal Entry: %v", jeErr)
-			} else {
-				log.Printf("✅ COGS adjustment Journal Entry created: %s", jeDocName)
+				if jeErr != nil {
+					log.Printf("⚠️ Warning: Failed to create COGS adjustment Journal Entry: %v", jeErr)
+				} else {
+					log.Printf("✅ COGS adjustment Journal Entry created: %s", jeDocName)
+				}
 			}
+		}
+	} else {
+		log.Printf("📦 %s company - ERPNext handles stock ledger and COGS automatically", strings.Title(tx.Company.BusinessType))
+	}
+
+	// Create automatic payment entry for invoices to mark them as paid
+	if docType == "Purchase Invoice" || docType == "Sales Invoice" {
+		log.Printf("Creating automatic Payment Entry for %s: %s", docType, docName)
+		paymentEntryName, paymentErr := s.createAutomaticPaymentEntry(docType, docName, companyName, abbr, totalAmount)
+		if paymentErr != nil {
+			log.Printf("⚠️ Warning: Failed to create automatic Payment Entry: %v", paymentErr)
+		} else {
+			log.Printf("✅ Automatic Payment Entry created and submitted: %s", paymentEntryName)
 		}
 	}
 
@@ -1306,7 +1348,7 @@ func (s *TransactionService) generateAbbrFromCompanyName(companyName string) str
 	return result
 }
 
-func (s *TransactionService) prepareERPNextItems(srcItems []models.TransactionItem, abbr, defaultWarehouse string) []map[string]interface{} {
+func (s *TransactionService) prepareERPNextItems(srcItems []models.TransactionItem, abbr, defaultWarehouse string, companyBusinessType string) []map[string]interface{} {
 	items := s.convertItemsToERPNextFormat(srcItems)
 	for _, item := range items {
 		if _, ok := item["warehouse"]; !ok {
@@ -1317,10 +1359,19 @@ func (s *TransactionService) prepareERPNextItems(srcItems []models.TransactionIt
 		if isAsset, ok := item["IsAsset"].(bool); ok && isAsset {
 			item["is_fixed_asset"] = 1
 		}
-		// Set account fields dinamis sesuai abbr
+
+		// Set account fields dinamis berdasarkan business type
 		item["income_account"] = fmt.Sprintf("Sales - %s", abbr)
-		// Selalu gunakan COGS untuk expense_account agar masuk ke P&L Statement
-		item["expense_account"] = fmt.Sprintf("Cost of Goods Sold - %s", abbr)
+
+		// Untuk stock companies (trading/manufacturing), gunakan Stock In Hand sebagai expense account
+		// Untuk service companies, gunakan COGS
+		if companyBusinessType == "service" {
+			item["expense_account"] = fmt.Sprintf("Cost of Goods Sold - %s", abbr)
+		} else {
+			// Trading dan manufacturing companies menggunakan Stock In Hand untuk stock management
+			item["expense_account"] = fmt.Sprintf("Stock In Hand - %s", abbr)
+		}
+
 		item["stock_received_but_not_billed"] = fmt.Sprintf("Stock Received But Not Billed - %s", abbr)
 	}
 	return items
@@ -1349,14 +1400,28 @@ func (s *TransactionService) prepareERPNextDoc(tx *models.Transaction, docType s
 		doc["due_date"] = time.Now().AddDate(0, 0, 30).Format("2006-01-02")
 		doc["debit_to"] = fmt.Sprintf("Debtors - %s", abbr)
 		doc["is_pos"] = 0
-		doc["update_stock"] = 0 // Tidak update stok fisik
+		// Set update_stock based on business type
+		if tx.Company.BusinessType == "service" {
+			doc["update_stock"] = 0 // Service companies don't manage stock
+			log.Printf("📋 Service company - skipping stock updates for Sales Invoice")
+		} else {
+			doc["update_stock"] = 1 // Trading/manufacturing companies update stock
+			log.Printf("📦 %s company - enabling stock updates for Sales Invoice", strings.Title(tx.Company.BusinessType))
+		}
 		doc["total"] = total
 
 	case models.TransactionTypePurchase:
 		doc["supplier"] = "PT Rancak Supplier"
 		doc["due_date"] = time.Now().AddDate(0, 0, 30).Format("2006-01-02")
 		doc["credit_to"] = fmt.Sprintf("Creditors - %s", abbr)
-		doc["update_stock"] = 0 // Tidak update stok fisik
+		// Set update_stock based on business type
+		if tx.Company.BusinessType == "service" {
+			doc["update_stock"] = 0 // Service companies don't manage stock
+			log.Printf("📋 Service company - skipping stock updates for Purchase Invoice")
+		} else {
+			doc["update_stock"] = 1 // Trading/manufacturing companies update stock
+			log.Printf("📦 %s company - enabling stock updates for Purchase Invoice", strings.Title(tx.Company.BusinessType))
+		}
 		doc["total"] = total
 
 		// Manufacturing companies might need additional fields
@@ -1469,10 +1534,203 @@ func (s *TransactionService) ensureCustomerExists(customerName, companyName stri
 	return nil
 }
 
-func (s *TransactionService) autoAddStock(docType, docName, defaultWarehouse, company string) error {
-	// Tidak melakukan penambahan stok fisik karena hanya fokus pada akuntansi
-	log.Printf("ℹ️ Skipping stock updates as we're focusing only on accounting")
+// ensureCashAccountExists ensures that Cash account exists for automatic payments
+func (s *TransactionService) ensureCashAccountExists(companyName, abbr string) error {
+	cashAccountName := fmt.Sprintf("Cash - %s", abbr)
+
+	// Check if Cash account exists
+	_, err := s.erpNextService.GetDocument("Account", cashAccountName)
+	if err == nil {
+		log.Printf("✅ Cash account '%s' already exists", cashAccountName)
+		return nil
+	}
+
+	// Cash account doesn't exist, create it
+	log.Printf("🔄 Creating cash account '%s' in ERPNext...", cashAccountName)
+
+	cashAccountData := map[string]interface{}{
+		"doctype":          "Account",
+		"account_name":     "Cash",
+		"parent_account":   fmt.Sprintf("Cash and Bank Accounts - %s", abbr),
+		"company":          companyName,
+		"is_group":         0,
+		"account_type":     "Cash",
+		"root_type":        "Asset",
+		"account_currency": "IDR",
+	}
+
+	_, err = s.erpNextService.CreateDocument("Account", cashAccountData)
+	if err != nil {
+		// If creation fails, it might be because parent account doesn't exist
+		// Try creating under Assets instead
+		log.Printf("⚠️ Failed to create under Cash and Bank Accounts, trying under Assets")
+		cashAccountData["parent_account"] = fmt.Sprintf("Assets - %s", abbr)
+
+		_, err = s.erpNextService.CreateDocument("Account", cashAccountData)
+		if err != nil {
+			return fmt.Errorf("failed to create cash account '%s': %w", cashAccountName, err)
+		}
+	}
+
+	log.Printf("✅ Successfully created cash account '%s'", cashAccountName)
 	return nil
+}
+
+func (s *TransactionService) autoAddStock(docType, docName, defaultWarehouse, company string) error {
+	// Get company information to check business type
+	var companyModel models.Company
+	if err := s.db.Where("name = ?", company).First(&companyModel).Error; err != nil {
+		log.Printf("❌ Failed to get company info for %s: %v", company, err)
+		return fmt.Errorf("failed to get company info: %v", err)
+	}
+
+	// Only skip stock updates for service companies
+	if companyModel.BusinessType == "service" {
+		log.Printf("📋 Service company - skipping stock updates as we're focusing only on accounting")
+		return nil
+	}
+
+	// For trading and manufacturing companies, attempt to add stock
+	log.Printf("📦 %s company - attempting to add stock for negative stock situation", strings.Title(companyModel.BusinessType))
+
+	// Get the document to extract item information
+	docData, err := s.erpNextService.GetDocument(docType, docName)
+	if err != nil {
+		log.Printf("❌ Failed to get document %s %s: %v", docType, docName, err)
+		return fmt.Errorf("failed to get document: %v", err)
+	}
+
+	// Extract items from the document
+	var stockItems []map[string]interface{}
+	if items, ok := docData["items"].([]interface{}); ok {
+		for _, item := range items {
+			if itemMap, ok := item.(map[string]interface{}); ok {
+				if itemCode, exists := itemMap["item_code"]; exists {
+					// Add stock for each item with a reasonable default quantity
+					stockItems = append(stockItems, map[string]interface{}{
+						"item_code":   itemCode,
+						"qty":         100, // Default quantity to add
+						"rate":        1,   // Default rate
+						"t_warehouse": defaultWarehouse,
+					})
+				}
+			}
+		}
+	}
+
+	// If no items found, create a default item
+	if len(stockItems) == 0 {
+		log.Printf("⚠️ No items found in document, creating default stock entry")
+		stockItems = []map[string]interface{}{
+			{
+				"item_code":   "Default Item",
+				"qty":         100,
+				"rate":        1,
+				"t_warehouse": defaultWarehouse,
+			},
+		}
+	}
+
+	// Create a Stock Entry to add initial stock
+	stockEntry := map[string]interface{}{
+		"doctype":          "Stock Entry",
+		"stock_entry_type": "Material Receipt",
+		"company":          company,
+		"posting_date":     time.Now().Format("2006-01-02"),
+		"to_warehouse":     defaultWarehouse,
+		"items":            stockItems,
+	}
+
+	// Create and submit the stock entry
+	stockEntryName, err := s.erpNextService.CreateDocument("Stock Entry", stockEntry)
+	if err != nil {
+		log.Printf("❌ Failed to create Stock Entry: %v", err)
+		return fmt.Errorf("failed to create stock entry: %v", err)
+	}
+
+	err = s.erpNextService.SubmitDocument("Stock Entry", stockEntryName)
+	if err != nil {
+		log.Printf("❌ Failed to submit Stock Entry: %v", err)
+		return fmt.Errorf("failed to submit stock entry: %v", err)
+	}
+
+	log.Printf("✅ Successfully created and submitted Stock Entry: %s for %d items", stockEntryName, len(stockItems))
+	return nil
+}
+
+// createAutomaticPaymentEntry creates and submits a Payment Entry to mark invoice as paid
+func (s *TransactionService) createAutomaticPaymentEntry(docType, docName, company, abbr string, amount float64) (string, error) {
+	log.Printf("🏦 Creating Payment Entry for %s: %s (Amount: %.2f)", docType, docName, amount)
+
+	var paymentType, partyType, party, paidFromAccount, paidToAccount string
+
+	if docType == "Purchase Invoice" {
+		// Payment for Purchase Invoice (paying to supplier)
+		paymentType = "Pay"
+		partyType = "Supplier"
+		party = "PT Rancak Supplier"
+		paidFromAccount = fmt.Sprintf("Cash - %s", abbr)    // Paying from cash
+		paidToAccount = fmt.Sprintf("Creditors - %s", abbr) // Paying to creditors
+	} else if docType == "Sales Invoice" {
+		// Payment for Sales Invoice (receiving from customer)
+		paymentType = "Receive"
+		partyType = "Customer"
+		party = "PT Rancak Customer"
+		paidFromAccount = fmt.Sprintf("Debtors - %s", abbr) // Receiving from debtors
+		paidToAccount = fmt.Sprintf("Cash - %s", abbr)      // Receiving to cash
+	} else {
+		return "", fmt.Errorf("unsupported document type for payment: %s", docType)
+	}
+
+	// Ensure cash account exists for automatic payments
+	if err := s.ensureCashAccountExists(company, abbr); err != nil {
+		log.Printf("⚠️ Warning: Failed to ensure cash account exists: %v", err)
+		// Continue anyway, ERPNext might have the account already
+	}
+
+	// Prepare Payment Entry data
+	paymentData := map[string]interface{}{
+		"doctype":         "Payment Entry",
+		"payment_type":    paymentType,
+		"company":         company,
+		"posting_date":    time.Now().Format("2006-01-02"),
+		"party_type":      partyType,
+		"party":           party,
+		"paid_amount":     amount,
+		"received_amount": amount,
+		"paid_from":       paidFromAccount,
+		"paid_to":         paidToAccount,
+		"reference_no":    fmt.Sprintf("AUTO-PAY-%s", docName),
+		"reference_date":  time.Now().Format("2006-01-02"),
+		"references": []map[string]interface{}{
+			{
+				"reference_doctype":  docType,
+				"reference_name":     docName,
+				"total_amount":       amount,
+				"outstanding_amount": amount,
+				"allocated_amount":   amount,
+			},
+		},
+	}
+
+	// Create Payment Entry
+	paymentEntryName, err := s.erpNextService.CreateDocument("Payment Entry", paymentData)
+	if err != nil {
+		log.Printf("❌ Failed to create Payment Entry: %v", err)
+		return "", fmt.Errorf("failed to create payment entry: %w", err)
+	}
+
+	log.Printf("✅ Payment Entry created: %s", paymentEntryName)
+
+	// Submit Payment Entry to make it effective
+	err = s.erpNextService.SubmitDocument("Payment Entry", paymentEntryName)
+	if err != nil {
+		log.Printf("❌ Failed to submit Payment Entry: %v", err)
+		return paymentEntryName, fmt.Errorf("failed to submit payment entry: %w", err)
+	}
+
+	log.Printf("✅ Payment Entry submitted successfully: %s", paymentEntryName)
+	return paymentEntryName, nil
 }
 
 // getERPNextDocType menentukan jenis dokumen ERPNext berdasarkan tipe transaksi
