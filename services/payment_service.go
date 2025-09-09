@@ -344,7 +344,7 @@ func (s *PaymentService) GetPaymentTransactionByOrderId(ctx context.Context, use
 					OrderId:       orderId,
 					Amount:        gtipResp.Amount,
 					Status:        status,
-					PaymentUrl:    fmt.Sprintf("http://192.168.102.10:8102/transaction/%s", orderId),
+					PaymentUrl:    fmt.Sprintf("http://192.168.102.10:8102/transaction/%s", gtipResp.TransactionId), // Always use order ID format
 					ExpiresAt:     gtipResp.ExpiredAt.Format(time.RFC3339),
 					CreatedAt:     gtipResp.CreatedAt.Format(time.RFC3339),
 					Items:         items,
@@ -393,7 +393,7 @@ func (s *PaymentService) GetPaymentTransactionByOrderId(ctx context.Context, use
 		OrderId:       paymentTx.OrderId,
 		Amount:        paymentTx.Amount,
 		Status:        string(paymentTx.Status),
-		PaymentUrl:    fmt.Sprintf("http://192.168.102.10:8102/transaction/%s", paymentTx.OrderId), // Always use order ID format
+		PaymentUrl:    fmt.Sprintf("http://192.168.102.10:8102/transaction/%s", paymentTx.TransactionId), // Always use transaction ID format
 		ExpiresAt:     paymentTx.ExpiresAt.Format(time.RFC3339),
 		CreatedAt:     paymentTx.CreatedAt.Format(time.RFC3339),
 		Items:         paymentTx.Items,
