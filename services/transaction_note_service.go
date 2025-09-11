@@ -69,3 +69,18 @@ func (s *TransactionNoteService) GetLatestNoteByUser(transactionID uint, userGTI
 	}
 	return &note, nil
 }
+
+// CreateNoteWithUserInfo creates a new transaction note and automatically fills user name
+func (s *TransactionNoteService) CreateNoteWithUserInfo(note *models.TransactionNote) error {
+	// Get user name from GTIP ID
+	var user models.User
+	if err := s.db.Where("gt_ip_id = ?", note.UserGTIPID).First(&user).Error; err != nil {
+		return fmt.Errorf("failed to get user info: %w", err)
+	}
+
+	// Set user name
+	note.UserName = user.FullName
+
+	// Create the note
+	return s.db.Create(note).Error
+}

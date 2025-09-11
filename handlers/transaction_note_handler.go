@@ -90,8 +90,9 @@ func (h *TransactionNoteHandler) CreateNote(c *gin.Context) {
 	}
 
 	// Set default note type if not provided
-	if input.NoteType == "" {
-		input.NoteType = "feedback"
+	noteType := models.NoteTypeFeedback // Default to feedback
+	if input.NoteType != "" {
+		noteType = models.NoteType(input.NoteType)
 	}
 
 	// Create the note
@@ -100,7 +101,7 @@ func (h *TransactionNoteHandler) CreateNote(c *gin.Context) {
 		UserGTIPID:    userGTIPID,
 		UserName:      user.FullName,
 		Note:          input.Note,
-		NoteType:      input.NoteType,
+		NoteType:      noteType,
 	}
 
 	if err := h.noteService.CreateNote(&note); err != nil {

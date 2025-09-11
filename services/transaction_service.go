@@ -165,6 +165,9 @@ func (s *TransactionService) GetTransactionByID(id uint) (*models.Transaction, e
 		Preload("Company", func(db *gorm.DB) *gorm.DB {
 			return db.Select("id, name, address, phone_number, erp_next_id, abbreviation, business_type, maintain_stock, enable_manufacturing")
 		}).
+		Preload("Notes", func(db *gorm.DB) *gorm.DB {
+			return db.Order("created_at DESC") // Urutkan catatan dari yang terbaru
+		}).
 		First(&tx, id).Error
 
 	return &tx, err
@@ -626,8 +629,34 @@ func (s *TransactionService) ReviewTransactionWithGTIPID(txID uint, reviewerGTIP
 		"reviewer_gt_ip_id": reviewerGTIPID,
 		"reviewed_at":       now,
 		"status":            status,
-		"review_notes":      notes,
 	}
+
+	// === LOGIKA BARU UNTUK MEMISAHKAN NOTES ===
+	if status == models.TransactionStatusRevision {
+		// Jika statusnya REVISION, simpan di kolom review_notes
+		updates["review_notes"] = notes
+	} else if status == models.TransactionStatusNeedCorrection {
+		// Jika statusnya NEED_CORRECTION, buat entri baru di transaction_notes
+		if notes != "" {
+			// Panggil service untuk membuat note baru
+			transactionNoteService := NewTransactionNoteService(s.db)
+			correctionNote := &models.TransactionNote{
+				TransactionID: txID,
+				UserGTIPID:    reviewerGTIPID, // Catatan dibuat oleh reviewer
+				Note:          notes,
+				NoteType:      models.NoteTypeCorrection, // Gunakan tipe yang baru
+			}
+			if err := transactionNoteService.CreateNoteWithUserInfo(correctionNote); err != nil {
+				log.Printf("❌ ReviewTransaction: Failed to create correction note for tx %d: %v", txID, err)
+				return fmt.Errorf("failed to create correction note: %w", err)
+			}
+			log.Printf("✅ Correction note created for transaction %d", txID)
+		}
+	} else {
+		// Untuk status lain, tetap gunakan review_notes seperti biasa
+		updates["review_notes"] = notes
+	}
+	// ==========================================
 
 	// BARU: Kurangi quota jika approved
 	if status == models.TransactionStatusApproved {
@@ -987,13 +1016,14 @@ func (s *TransactionService) GetRecorderAssignmentsByGTIPID(
 
 	query := s.db.Model(&models.Transaction{}).Where("recorder_gt_ip_id = ?", recorderGTIPID)
 
-	// Only show assigned and revision status transactions
+	// Only show assigned, revision, and need_correction status transactions
 	if status != "" {
 		query = query.Where("status = ?", status)
 	} else {
 		query = query.Where("status IN ?", []models.TransactionStatus{
 			models.TransactionStatusAssigned,
 			models.TransactionStatusRevision,
+			models.TransactionStatusNeedCorrection,
 		})
 	}
 
@@ -1063,17 +1093,18 @@ func (s *TransactionService) GetReviewerAssignmentsByGTIPID(reviewerGTIPID strin
 	offset := (page - 1) * pageSize
 	query := s.db.Model(&models.Transaction{}).Where("reviewer_gt_ip_id = ?", reviewerGTIPID)
 
-	// Only show assigned and revision status transactions
+	// Only show recorded, revision, approved, submitted, and need_correction status transactions
 	if status != "" {
 		// If status filter is provided, use it (but verify it's valid)
 		query = query.Where("status = ?", status)
 	} else {
-		// Otherwise show only assigned and revision
+		// Otherwise show all reviewer-relevant statuses
 		query = query.Where("status IN ?", []models.TransactionStatus{
 			models.TransactionStatusRecorded,
 			models.TransactionStatusRevision,
 			models.TransactionStatusApproved,
 			models.TransactionStatusSubmitted,
+			models.TransactionStatusNeedCorrection,
 		})
 	}
 

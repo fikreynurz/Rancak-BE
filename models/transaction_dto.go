@@ -34,6 +34,7 @@ type TransactionDTO struct {
 	SubmittedAt         *time.Time              `json:"submittedAt"`
 	ReviewNotes         string                  `json:"reviewNotes"`
 	ClarificationNotes  string                  `json:"clarificationNotes"`
+	TransactionNotes    []TransactionNote       `json:"transactionNotes,omitempty"` // Notes from transaction_notes table
 	ERPNextDocType      string                  `json:"erpNextDocType"`
 	ERPNextDocName      string                  `json:"erpNextDocName"`
 	QuotaUsed           int                     `json:"quotaUsed"`
@@ -100,6 +101,7 @@ func TransactionDTOFromTransaction(tx Transaction, userNames map[string]string) 
 		SubmittedAt:         tx.SubmittedAt,
 		ReviewNotes:         tx.ReviewNotes,
 		ClarificationNotes:  tx.ClarificationNotes,
+		TransactionNotes:    tx.Notes, // Copy notes from transaction
 		ERPNextDocType:      tx.ERPNextDocType,
 		ERPNextDocName:      tx.ERPNextDocName,
 		QuotaUsed:           tx.QuotaUsed,
