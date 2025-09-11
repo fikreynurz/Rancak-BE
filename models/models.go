@@ -135,6 +135,15 @@ const (
 	TransactionTypeQualityInspection TransactionType = "quality_inspection"
 )
 
+// NoteType represents the type of note
+type NoteType string
+
+const (
+	NoteTypeFeedback      NoteType = "feedback"
+	NoteTypeClarification NoteType = "clarification"
+	NoteTypeCorrection    NoteType = "correction"
+)
+
 // ServiceLevel represents the service level of the client
 type ServiceLevel string
 
@@ -261,11 +270,11 @@ type Report struct {
 // TransactionNote represents a feedback note on a transaction
 type TransactionNote struct {
 	Base
-	TransactionID uint   `gorm:"column:transaction_id;not null;index" json:"transactionId"`
-	UserGTIPID    string `gorm:"column:user_gt_ip_id;not null;index" json:"userGtipId"`
-	UserName      string `gorm:"column:user_name;not null" json:"userName"`
-	Note          string `gorm:"type:text;not null" json:"note"`
-	NoteType      string `gorm:"column:note_type;default:'feedback'" json:"noteType"` // 'feedback', 'correction', 'clarification'
+	TransactionID uint     `gorm:"column:transaction_id;not null;index" json:"transactionId"`
+	UserGTIPID    string   `gorm:"column:user_gt_ip_id;not null;index" json:"userGtipId"`
+	UserName      string   `gorm:"column:user_name;not null" json:"userName"`
+	Note          string   `gorm:"type:text;not null" json:"note"`
+	NoteType      NoteType `gorm:"column:note_type;default:'feedback'" json:"noteType"` // 'feedback', 'correction', 'clarification'
 }
 
 // BeforeSave hook for Company to ensure Name and ERPNextID are the same
