@@ -270,6 +270,7 @@ func main() {
 		{
 			reportRoutes.GET("/financial", reportHandler.GetFinancialReport)
 			reportRoutes.GET("/status", reportHandler.GetStatusReport)
+			reportRoutes.GET("/stock-ledger", middleware.APIAccessLogger("GET /api/reports/stock-ledger"), reportHandler.GetStockLedger)
 		}
 		// Quota routes
 		quotaRoutes := protected.Group("/quota")
@@ -355,11 +356,15 @@ func main() {
 			bomRoutes.GET("/item/:itemCode", middleware.APIAccessLogger("GET /api/bom/item/:itemCode"), bomHandler.GetBOMsByItem)
 			bomRoutes.GET("/:bomName", middleware.APIAccessLogger("GET /api/bom/:bomName"), bomHandler.GetBOMByName)
 
-			// BOM management routes - restricted to clients and above
+			// NEW: BOM calculation helper for manufacturing recording
+			bomRoutes.GET("/:bomName/calculate", middleware.APIAccessLogger("GET /api/bom/:bomName/calculate"), bomHandler.CalculateBOMRequirements)
+
+			// BOM management routes - restricted to recorders and above (supports Option 2 workflow)
 			bomManagement := bomRoutes.Group("")
-			bomManagement.Use(authCtrl.GtipRolesGuard(middleware.RoleClient))
+			bomManagement.Use(authCtrl.GtipRolesGuard(middleware.RoleRecorder))
 			{
 				bomManagement.POST("", middleware.APIAccessLogger("POST /api/bom"), bomHandler.CreateBOM)
+				bomManagement.POST("/quick-create", middleware.APIAccessLogger("POST /api/bom/quick-create"), bomHandler.QuickCreateBOM)
 				bomManagement.PUT("/:bomName/cost", middleware.APIAccessLogger("PUT /api/bom/:bomName/cost"), bomHandler.UpdateBOMCost)
 			}
 		}

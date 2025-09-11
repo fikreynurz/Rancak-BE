@@ -868,6 +868,40 @@ func (s *TransactionService) GetTransactionDTOByID(id uint) (*models.Transaction
 	return &dto, nil
 }
 
+// GetTransactionDTOByIDWithRoles retrieves a transaction by ID and converts it to a DTO with conditional BOM data based on user roles
+func (s *TransactionService) GetTransactionDTOByIDWithRoles(id uint, userRoles []string) (*models.TransactionDTO, error) {
+	transaction, err := s.GetTransactionByID(id)
+	if err != nil {
+		return nil, err
+	}
+
+	// Get user names for all parties involved in the transaction
+	gtipIDs := []string{transaction.GTIPID}
+	if transaction.RecorderGTIPID != "" {
+		gtipIDs = append(gtipIDs, transaction.RecorderGTIPID)
+	}
+	if transaction.ReviewerGTIPID != "" {
+		gtipIDs = append(gtipIDs, transaction.ReviewerGTIPID)
+	}
+
+	// Get user names
+	userNames, err := s.userInfoService.GetUserNamesMap(gtipIDs)
+	if err != nil {
+		// Log the error but continue with empty names
+		log.Printf("Error getting user names: %v", err)
+		userNames = make(map[string]string)
+	}
+
+	dto := models.TransactionDTOFromTransactionWithRoles(*transaction, userNames, userRoles)
+
+	// Get and set company abbreviation
+	if transaction.CompanyID != nil && transaction.Company.Name != "" {
+		dto.CompanyAbbr = s.getCompanyAbbrWithFallback(transaction.Company.Name)
+	}
+
+	return &dto, nil
+}
+
 // GetTransactionsDTOByUserGTIPID retrieves transactions for a user by GTIP ID with filtering and converts to DTOs
 func (s *TransactionService) GetTransactionsDTOByUserGTIPID(gtipID string, page, pageSize int, status string, startDate, endDate *time.Time) ([]models.TransactionDTO, int64, error) {
 	var transactions []models.Transaction
@@ -1130,7 +1164,7 @@ func (s *TransactionService) submitToERPNext(tx *models.Transaction) (string, st
 	}
 	log.Printf("📦 Using warehouse: %s", defaultWarehouse)
 
-	items := s.prepareERPNextItems(tx.Items, abbr, defaultWarehouse, tx.Company.BusinessType)
+	items := s.prepareERPNextItems(tx.Items, abbr, defaultWarehouse, tx.Company.BusinessType, docType)
 
 	totalAmount := calculateTotal(tx.Items)
 	erpData := s.prepareERPNextDoc(tx, docType, items, companyName, abbr, totalAmount)
@@ -1348,7 +1382,7 @@ func (s *TransactionService) generateAbbrFromCompanyName(companyName string) str
 	return result
 }
 
-func (s *TransactionService) prepareERPNextItems(srcItems []models.TransactionItem, abbr, defaultWarehouse string, companyBusinessType string) []map[string]interface{} {
+func (s *TransactionService) prepareERPNextItems(srcItems []models.TransactionItem, abbr, defaultWarehouse string, companyBusinessType string, docType string) []map[string]interface{} {
 	items := s.convertItemsToERPNextFormat(srcItems)
 	for _, item := range items {
 		if _, ok := item["warehouse"]; !ok {
@@ -1360,16 +1394,28 @@ func (s *TransactionService) prepareERPNextItems(srcItems []models.TransactionIt
 			item["is_fixed_asset"] = 1
 		}
 
-		// Set account fields dinamis berdasarkan business type
+		// Set account fields dinamis berdasarkan business type dan document type
 		item["income_account"] = fmt.Sprintf("Sales - %s", abbr)
 
-		// Untuk stock companies (trading/manufacturing), gunakan Stock In Hand sebagai expense account
-		// Untuk service companies, gunakan COGS
-		if companyBusinessType == "service" {
+		// PERBAIKAN UTAMA: Bedakan expense account berdasarkan document type
+		if docType == "Sales Invoice" {
+			// Sales Invoice SELALU gunakan COGS untuk expense account (P&L account)
 			item["expense_account"] = fmt.Sprintf("Cost of Goods Sold - %s", abbr)
+		} else if docType == "Purchase Invoice" {
+			// Purchase Invoice: gunakan account berdasarkan business type
+			if companyBusinessType == "service" {
+				item["expense_account"] = fmt.Sprintf("Cost of Goods Sold - %s", abbr)
+			} else {
+				// Trading dan manufacturing companies menggunakan Stock In Hand untuk purchase
+				item["expense_account"] = fmt.Sprintf("Stock In Hand - %s", abbr)
+			}
 		} else {
-			// Trading dan manufacturing companies menggunakan Stock In Hand untuk stock management
-			item["expense_account"] = fmt.Sprintf("Stock In Hand - %s", abbr)
+			// Default fallback untuk document types lain
+			if companyBusinessType == "service" {
+				item["expense_account"] = fmt.Sprintf("Cost of Goods Sold - %s", abbr)
+			} else {
+				item["expense_account"] = fmt.Sprintf("Stock In Hand - %s", abbr)
+			}
 		}
 
 		item["stock_received_but_not_billed"] = fmt.Sprintf("Stock Received But Not Billed - %s", abbr)
@@ -2050,6 +2096,7 @@ func (s *TransactionService) UpdateManufacturingFields(
 		updates["source_warehouse"] = sourceWarehouse
 	}
 	if targetWarehouse != "" {
+
 		updates["target_warehouse"] = targetWarehouse
 	}
 	if wipWarehouse != "" {

@@ -383,3 +383,92 @@ func (h *ReportHandler) GetStatusReport(c *gin.Context) {
 		"Status report generated successfully",
 	))
 }
+
+// GetStockLedger handles stock ledger report requests
+func (h *ReportHandler) GetStockLedger(c *gin.Context) {
+	// Get user GTIP ID from authentication token
+	gtipID, exists := c.Get(models.GtipUserIDKey)
+	if !exists {
+		c.JSON(http.StatusUnauthorized, models.NewErrorResponse(
+			http.StatusUnauthorized,
+			"User not authenticated",
+			"Authentication token is missing or invalid",
+		))
+		return
+	}
+	userGTIPID := gtipID.(string)
+
+	// Get user's company from database
+	company, err := h.transactionService.GetCompanyByUserID(userGTIPID)
+	if err != nil {
+		c.JSON(http.StatusNotFound, models.NewErrorResponse(
+			http.StatusNotFound,
+			"Company not found",
+			"Company not found for user: "+err.Error(),
+		))
+		return
+	}
+
+	// Get query parameters
+	fromDate := c.Query("from_date")
+	toDate := c.Query("to_date")
+	itemCode := c.Query("item_code")  // Optional
+	warehouse := c.Query("warehouse") // Optional
+
+	// Override company if provided in query (for admin/multi-company access)
+	companyName := c.Query("company")
+	if companyName == "" {
+		companyName = company.Name
+	}
+
+	// Validate required parameters
+	if fromDate == "" || toDate == "" {
+		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
+			http.StatusBadRequest,
+			"Missing required parameters",
+			"from_date and to_date are required parameters",
+		))
+		return
+	}
+
+	log.Printf("🔍 Stock Ledger request: Company=%s, From=%s, To=%s, Item=%s, Warehouse=%s",
+		companyName, fromDate, toDate, itemCode, warehouse)
+
+	// Get stock ledger data from ERPNext
+	stockLedgerData, err := h.erpNextService.GetStockLedger(companyName, fromDate, toDate, itemCode, warehouse)
+	if err != nil {
+		log.Printf("❌ Stock Ledger error: %v", err)
+		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
+			http.StatusInternalServerError,
+			"Failed to retrieve stock ledger",
+			err.Error(),
+		))
+		return
+	}
+
+	log.Printf("✅ Stock Ledger retrieved successfully. Records: %d", len(stockLedgerData.Result))
+
+	// Build response with metadata
+	response := map[string]interface{}{
+		"company":        companyName,
+		"from_date":      fromDate,
+		"to_date":        toDate,
+		"item_code":      itemCode,
+		"warehouse":      warehouse,
+		"total_records":  len(stockLedgerData.Result),
+		"execution_time": stockLedgerData.ExecutionTime,
+		"data": map[string]interface{}{
+			"result":         stockLedgerData.Result,
+			"columns":        stockLedgerData.Columns,
+			"chart":          stockLedgerData.Chart,
+			"report_summary": stockLedgerData.ReportSummary,
+			"message":        stockLedgerData.Message,
+			"status":         stockLedgerData.Status,
+		},
+	}
+
+	c.JSON(http.StatusOK, models.NewSuccessResponse(
+		response,
+		"Stock ledger retrieved successfully",
+	))
+}

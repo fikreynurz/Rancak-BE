@@ -218,8 +218,9 @@ func (h *TransactionHandler) GetTransactionWithNames(c *gin.Context) {
 		return
 	}
 
-	// Get transaction with full names
-	transaction, err := h.transactionService.GetTransactionDTOByID(uint(id))
+	// Get transaction with full names and conditional BOM data
+	userRoles := c.GetStringSlice(models.GtipUserRoleKey)
+	transaction, err := h.transactionService.GetTransactionDTOByIDWithRoles(uint(id), userRoles)
 	if err != nil {
 		c.JSON(http.StatusNotFound, models.NewErrorResponse(
 			http.StatusNotFound,
@@ -230,7 +231,6 @@ func (h *TransactionHandler) GetTransactionWithNames(c *gin.Context) {
 	}
 
 	// Check if user has access to this transaction
-	userRoles := c.GetStringSlice(models.GtipUserRoleKey)
 	gtipID := c.GetString(models.GtipUserIDKey)
 
 	// Check if user is owner, admin, recorder, or reviewer of this transaction
@@ -535,13 +535,22 @@ func (h *TransactionHandler) RecordTransaction(c *gin.Context) {
 			RequiredBy  *time.Time `json:"required_by"` // Tanggal required_by
 		} `json:"items" binding:"required"`
 
-		// Manufacturing-specific fields (optional, only for manufacturing transactions)
-		BOMRef           string  `json:"bomRef,omitempty"`           // BOM reference for manufacturing
-		FinishedGoodItem string  `json:"finishedGoodItem,omitempty"` // Target finished good
-		ProductionQty    float64 `json:"productionQty,omitempty"`    // Quantity to produce
-		SourceWarehouse  string  `json:"sourceWarehouse,omitempty"`  // Raw material warehouse
-		TargetWarehouse  string  `json:"targetWarehouse,omitempty"`  // Finished goods warehouse
-		WIPWarehouse     string  `json:"wipWarehouse,omitempty"`     // Work in progress warehouse
+		// ENHANCED Manufacturing-specific fields for Option 1 workflow
+		BOMRef             string  `json:"bomRef,omitempty"`             // Selected BOM reference
+		FinishedGoodItem   string  `json:"finishedGoodItem,omitempty"`   // Target finished good from BOM
+		ProductionQty      float64 `json:"productionQty,omitempty"`      // Production quantity
+		UseCalculatedItems bool    `json:"useCalculatedItems,omitempty"` // NEW: Use BOM calculation
+		SourceWarehouse    string  `json:"sourceWarehouse,omitempty"`    // Source warehouse
+		TargetWarehouse    string  `json:"targetWarehouse,omitempty"`    // Target warehouse
+		WIPWarehouse       string  `json:"wipWarehouse,omitempty"`       // Work in progress warehouse
+
+		// NEW: Item overrides for BOM-calculated items
+		ItemOverrides []struct {
+			ItemCode      string  `json:"itemCode"`
+			CalculatedQty float64 `json:"calculatedQty"` // From BOM calculation
+			ActualQty     float64 `json:"actualQty"`     // Manual override
+			Reason        string  `json:"reason"`        // Override reason
+		} `json:"itemOverrides,omitempty"`
 	}
 
 	if err := c.ShouldBindJSON(&input); err != nil {
@@ -624,10 +633,15 @@ func (h *TransactionHandler) RecordTransaction(c *gin.Context) {
 		return
 	}
 
-	// Update manufacturing-specific fields if provided (for manufacturing transactions)
+	// Update manufacturing-specific fields if provided (Enhanced Option 1 workflow)
 	if input.BOMRef != "" || input.FinishedGoodItem != "" || input.ProductionQty > 0 {
 		log.Printf("🏭 Recording manufacturing data for transaction %d: BOM=%s, Item=%s, Qty=%.2f",
 			id, input.BOMRef, input.FinishedGoodItem, input.ProductionQty)
+
+		// Enhanced logging for Option 1 features
+		if input.UseCalculatedItems {
+			log.Printf("📊 Using BOM-calculated items with %d overrides", len(input.ItemOverrides))
+		}
 
 		if err := h.transactionService.UpdateManufacturingFields(uint(id),
 			input.BOMRef, input.FinishedGoodItem, input.ProductionQty,
@@ -640,11 +654,29 @@ func (h *TransactionHandler) RecordTransaction(c *gin.Context) {
 		}
 	}
 
+	// Enhanced response for manufacturing workflows
+	responseData := map[string]interface{}{
+		"transactionId": id,
+		"itemCount":     len(input.Items),
+	}
+
+	// Add manufacturing context to response if applicable
+	if input.BOMRef != "" {
+		responseData["manufacturingFields"] = map[string]interface{}{
+			"bomRef":             input.BOMRef,
+			"finishedGoodItem":   input.FinishedGoodItem,
+			"productionQty":      input.ProductionQty,
+			"useCalculatedItems": input.UseCalculatedItems,
+			"overrideCount":      len(input.ItemOverrides),
+		}
+
+		if len(input.ItemOverrides) > 0 {
+			responseData["itemOverrides"] = input.ItemOverrides
+		}
+	}
+
 	c.JSON(http.StatusOK, models.NewSuccessResponse(
-		map[string]interface{}{
-			"transactionId": id,
-			"itemCount":     len(input.Items),
-		},
+		responseData,
 		"Transaction recorded successfully",
 	))
 }
