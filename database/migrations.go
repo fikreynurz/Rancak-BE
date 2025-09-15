@@ -122,6 +122,11 @@ func RunAllMigrations(db *gorm.DB) error {
 		return err
 	}
 
+	// Add item_name column to transaction_items and client_transaction_items tables
+	if err := AddItemNameColumn(db); err != nil {
+		return err
+	}
+
 	return nil
 }
 

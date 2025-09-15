@@ -212,6 +212,7 @@ type TransactionItem struct {
 	Base
 	TransactionID uint       `gorm:"column:transaction_id" json:"transactionId"`
 	Name          string     `json:"name"`                                  // Nama barang/jasa
+	ItemName      string     `gorm:"column:item_name" json:"itemName"`      // Nama lengkap item dari ERPNext
 	Quantity      float64    `json:"quantity"`                              // Jumlah barang
 	Unit          string     `json:"unit"`                                  // Satuan (pcs, kg, dll)
 	Price         float64    `json:"price"`                                 // Harga per unit
@@ -236,6 +237,7 @@ type ClientTransactionItem struct {
 	Base
 	TransactionID uint       `gorm:"column:transaction_id" json:"transactionId"`
 	Name          string     `json:"name"`
+	ItemName      string     `gorm:"column:item_name" json:"itemName"` // Nama lengkap item dari ERPNext
 	Quantity      float64    `json:"quantity"`
 	Unit          string     `json:"unit"`
 	Price         float64    `json:"price"`

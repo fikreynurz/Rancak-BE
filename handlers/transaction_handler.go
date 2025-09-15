@@ -524,6 +524,7 @@ func (h *TransactionHandler) RecordTransaction(c *gin.Context) {
 		ERPNextDocName string `json:"erpNextDocName" binding:"required"`
 		Items          []struct {
 			Name        string     `json:"name"`
+			ItemName    string     `json:"itemName"` // Nama lengkap item dari ERPNext
 			Quantity    float64    `json:"quantity"`
 			Unit        string     `json:"unit"`
 			Price       float64    `json:"price"`
@@ -605,6 +606,7 @@ func (h *TransactionHandler) RecordTransaction(c *gin.Context) {
 		}
 		items = append(items, models.TransactionItem{
 			Name:        item.Name,
+			ItemName:    item.ItemName, // Tambahkan field ItemName
 			Quantity:    item.Quantity,
 			Unit:        item.Unit,
 			Price:       item.Price,
