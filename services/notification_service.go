@@ -91,42 +91,42 @@ func (s *NotificationService) generateNotificationContent(tx *models.Transaction
 	switch tx.Status {
 	case models.TransactionStatusPending:
 		return "Transaksi Menunggu Diproses",
-			fmt.Sprintf("Transaksi \"%s\" telah dibuat dan menunggu diproses oleh admin.", tx.Description),
+			fmt.Sprintf("Transaksi %d telah dibuat dan menunggu diproses oleh admin.", tx.ID),
 			models.NotificationTypeWarning
 
 	case models.TransactionStatusAssigned:
 		if oldStatus == models.TransactionStatusClarificationNeeded {
 			return "Klarifikasi Selesai",
-				fmt.Sprintf("Transaksi \"%s\" - klarifikasi telah diselesaikan dan sedang diproses kembali.", tx.Description),
+				fmt.Sprintf("Transaksi %d - klarifikasi telah diselesaikan dan sedang diproses kembali.", tx.ID),
 				models.NotificationTypeInfo
 		}
 		return "Transaksi Sedang Diproses",
-			fmt.Sprintf("Transaksi \"%s\" telah ditugaskan ke tim dan sedang dalam proses pencatatan.", tx.Description),
+			fmt.Sprintf("Transaksi %d telah ditugaskan ke tim dan sedang dalam proses pencatatan.", tx.ID),
 			models.NotificationTypeInfo
 
 	case models.TransactionStatusRecorded:
 		return "Transaksi Telah Dicatat",
-			fmt.Sprintf("Transaksi \"%s\" telah dicatat dan sedang menunggu review dari reviewer.", tx.Description),
+			fmt.Sprintf("Transaksi %d telah dicatat dan sedang menunggu review dari reviewer.", tx.ID),
 			models.NotificationTypeInfo
 
 	case models.TransactionStatusApproved:
 		return "Transaksi Disetujui",
-			fmt.Sprintf("Selamat! Transaksi \"%s\" telah disetujui dan akan segera diproses ke ERPNext.", tx.Description),
+			fmt.Sprintf("Selamat! Transaksi %d telah disetujui dan akan segera diproses ke sistem.", tx.ID),
 			models.NotificationTypeSuccess
 
 	case models.TransactionStatusSubmitted:
 		return "Transaksi Selesai",
-			fmt.Sprintf("Transaksi \"%s\" telah selesai diproses dan berhasil dikirim ke sistem ERPNext.", tx.Description),
+			fmt.Sprintf("Transaksi %d telah selesai diproses dan berhasil dikirim ke sistem.", tx.ID),
 			models.NotificationTypeSuccess
 
 	case models.TransactionStatusRejected:
 		return "Transaksi Ditolak",
-			fmt.Sprintf("Maaf, transaksi \"%s\" ditolak. Silakan periksa kembali data dan dokumen Anda.", tx.Description),
+			fmt.Sprintf("Maaf, transaksi %d ditolak. Silakan periksa kembali data dan dokumen Anda.", tx.ID),
 			models.NotificationTypeError
 
 	case models.TransactionStatusRevision:
 		return "Transaksi Butuh Perbaikan",
-			fmt.Sprintf("Transaksi \"%s\" memerlukan perbaikan. Tim perlu melakukan pemeriksaan ulang pada transaksi.", tx.Description),
+			fmt.Sprintf("Transaksi %d memerlukan perbaikan. Tim perlu melakukan pemeriksaan ulang pada transaksi.", tx.ID),
 			models.NotificationTypeWarning
 
 	case models.TransactionStatusClarificationNeeded:
@@ -135,12 +135,12 @@ func (s *NotificationService) generateNotificationContent(tx *models.Transaction
 			clarificationText = fmt.Sprintf("\n\nCatatan: %s", tx.ClarificationNotes)
 		}
 		return "Butuh Klarifikasi Data",
-			fmt.Sprintf("Transaksi \"%s\" memerlukan klarifikasi tambahan dari Anda. Mohon lengkapi data atau dokumen yang diperlukan.%s", tx.Description, clarificationText),
+			fmt.Sprintf("Transaksi %d memerlukan klarifikasi tambahan dari Anda. Mohon lengkapi data atau dokumen yang diperlukan.%s", tx.ID, clarificationText),
 			models.NotificationTypeWarning
 
 	default:
 		return fmt.Sprintf("Update Transaksi: %s", tx.Status),
-			fmt.Sprintf("Status terbaru transaksi \"%s\": %s", tx.Description, tx.Status),
+			fmt.Sprintf("Status terbaru transaksi %d: %s", tx.ID, tx.Status),
 			models.NotificationTypeInfo
 	}
 }

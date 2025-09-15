@@ -469,13 +469,6 @@ func (s *TransactionService) GetTransactionsByUserGTIPID(gtipID string, page, pa
 
 // AssignTransactionWithGTIPIDs assigns a transaction to a recorder and reviewer using GTIP IDs
 func (s *TransactionService) AssignTransactionWithGTIPIDs(txID uint, recorderGTIPID, reviewerGTIPID string) error {
-	// Get transaction with old status for notification
-	var oldTx models.Transaction
-	if err := s.db.First(&oldTx, txID).Error; err != nil {
-		return fmt.Errorf("failed to get transaction: %w", err)
-	}
-	oldStatus := oldTx.Status
-
 	now := time.Now()
 	err := s.db.Model(&models.Transaction{}).
 		Where("id = ?", txID).
@@ -491,20 +484,9 @@ func (s *TransactionService) AssignTransactionWithGTIPIDs(txID uint, recorderGTI
 
 	_ = s.CopyItemsToRevisions(txID)
 
-	// Create notification after successful update (send to the user who created the transaction)
-	log.Printf("🔄 AssignTransaction: Attempting to create notification for transaction %d", txID)
-	var updatedTx models.Transaction
-	if err := s.db.First(&updatedTx, txID).Error; err == nil && s.notificationService != nil {
-		log.Printf("📧 AssignTransaction: Calling CreateTransactionNotification for tx %d (%s → %s)", txID, oldStatus, updatedTx.Status)
-		if err := s.notificationService.CreateTransactionNotification(&updatedTx, oldStatus); err != nil {
-			log.Printf("❌ AssignTransaction: Failed to create notification for transaction %d: %v", txID, err)
-			// Don't fail the whole operation just because notification failed
-		}
-	} else if err != nil {
-		log.Printf("⚠️ AssignTransaction: Failed to get updated transaction %d: %v", txID, err)
-	} else if s.notificationService == nil {
-		log.Printf("⚠️ AssignTransaction: NotificationService is nil for transaction %d", txID)
-	}
+	// NOTE: Notifikasi "Transaksi Sedang Diproses" dihapus sesuai permintaan
+	// Notifikasi akan dikirim hanya saat status recorded, approved, submitted, dll.
+	log.Printf("✅ AssignTransaction: Transaction %d assigned successfully (no notification sent)", txID)
 
 	return nil
 }
