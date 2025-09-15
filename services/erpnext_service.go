@@ -459,6 +459,225 @@ func (s *ERPNextService) GetProfitAndLossStatement(
 	return &wrapper.Message, nil
 }
 
+// StockLedgerData represents Stock Ledger report data from ERPNext
+type StockLedgerData struct {
+	Result        []map[string]interface{} `json:"result"`
+	Columns       []map[string]interface{} `json:"columns"`
+	Chart         map[string]interface{}   `json:"chart"`
+	ReportSummary []map[string]interface{} `json:"report_summary"`
+	ExecutionTime float64                  `json:"execution_time"`
+	Message       interface{}              `json:"message"`
+	Status        interface{}              `json:"status"`
+}
+
+// GetStockLedger fetches Stock Ledger report from ERPNext
+// - company: company name in ERPNext
+// - fromDate, toDate: date range in format "YYYY-MM-DD"
+// - itemCode: optional item code filter
+// - warehouse: optional warehouse filter
+func (s *ERPNextService) GetStockLedger(company, fromDate, toDate string, itemCode, warehouse string) (*StockLedgerData, error) {
+	log.Printf("🔍 Fetching Stock Ledger for company: %s, period: %s to %s", company, fromDate, toDate)
+
+	// Validate inputs
+	if company == "" {
+		return nil, fmt.Errorf("company name cannot be empty")
+	}
+	if fromDate == "" || toDate == "" {
+		return nil, fmt.Errorf("from_date and to_date cannot be empty")
+	}
+
+	// Build filters
+	filters := map[string]interface{}{
+		"company":   company,
+		"from_date": fromDate,
+		"to_date":   toDate,
+	}
+
+	// Add optional filters
+	if itemCode != "" {
+		filters["item_code"] = itemCode
+	}
+	if warehouse != "" {
+		filters["warehouse"] = warehouse
+	}
+
+	// Build query parameters
+	params := url.Values{}
+	params.Set("report_name", "Stock Ledger")
+
+	// Convert filters to JSON string
+	filtersJSON, err := json.Marshal(filters)
+	if err != nil {
+		return nil, fmt.Errorf("marshal filters: %w", err)
+	}
+	params.Set("filters", string(filtersJSON))
+
+	// Build URL
+	fullURL := fmt.Sprintf("%s/method/frappe.desk.query_report.run?%s",
+		s.BaseURL, params.Encode())
+
+	log.Printf("📡 Stock Ledger GET Request URL: %s", fullURL)
+
+	// Create GET request
+	req, err := http.NewRequest("GET", fullURL, nil)
+	if err != nil {
+		return nil, fmt.Errorf("create Stock Ledger request: %w", err)
+	}
+
+	req.Header.Set("Authorization", fmt.Sprintf("token %s:%s", s.APIKey, s.Secret))
+	req.Header.Set("Accept", "application/json")
+
+	// Execute request
+	resp, err := s.Client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("execute Stock Ledger request: %w", err)
+	}
+	defer resp.Body.Close()
+
+	log.Printf("📡 Stock Ledger Response status: %d", resp.StatusCode)
+
+	// Read response body
+	respBody, err := ioutil.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("read Stock Ledger response body: %w", err)
+	}
+
+	// Check for error status codes
+	if resp.StatusCode >= 400 {
+		log.Printf("❌ ERPNext Stock Ledger API error (status %d): %s", resp.StatusCode, string(respBody))
+		return nil, fmt.Errorf("ERPNext Stock Ledger API error (status %d): %s", resp.StatusCode, string(respBody))
+	}
+
+	log.Printf("✅ Stock Ledger Request successful!")
+
+	// Log raw response (truncated for debugging)
+	log.Printf("📥 Stock Ledger Raw response (first 500 chars): %s", func() string {
+		if len(respBody) > 500 {
+			return string(respBody[:500]) + "..."
+		}
+		return string(respBody)
+	}())
+
+	// Decode response
+	var wrapper struct {
+		Message StockLedgerData `json:"message"`
+	}
+
+	// First, try to see the raw structure
+	var rawResponse map[string]interface{}
+	if err := json.Unmarshal(respBody, &rawResponse); err == nil {
+		log.Printf("📊 Stock Ledger Response structure keys: %v", func() []string {
+			keys := make([]string, 0, len(rawResponse))
+			for k := range rawResponse {
+				keys = append(keys, k)
+			}
+			return keys
+		}())
+
+		// Check if message exists and its structure
+		if message, ok := rawResponse["message"]; ok {
+			if msgMap, isMap := message.(map[string]interface{}); isMap {
+				log.Printf("📊 Message structure keys: %v", func() []string {
+					keys := make([]string, 0, len(msgMap))
+					for k := range msgMap {
+						keys = append(keys, k)
+					}
+					return keys
+				}())
+			}
+		}
+	}
+
+	if err := json.Unmarshal(respBody, &wrapper); err != nil {
+		log.Printf("❌ Failed to unmarshal as wrapper, trying direct format: %v", err)
+
+		// Try direct format
+		var direct StockLedgerData
+		if err2 := json.Unmarshal(respBody, &direct); err2 != nil {
+			log.Printf("❌ Failed to unmarshal as direct format: %v", err2)
+
+			// Try to extract data manually from the raw response
+			if rawResponse != nil {
+				if message, ok := rawResponse["message"]; ok {
+					if msgMap, isMap := message.(map[string]interface{}); isMap {
+						// Create a StockLedgerData from the message content
+						slData := &StockLedgerData{}
+
+						if result, hasResult := msgMap["result"]; hasResult {
+							if resultSlice, ok := result.([]interface{}); ok {
+								slData.Result = make([]map[string]interface{}, len(resultSlice))
+								for i, item := range resultSlice {
+									if itemMap, ok := item.(map[string]interface{}); ok {
+										slData.Result[i] = itemMap
+									}
+								}
+							}
+						}
+
+						if columns, hasColumns := msgMap["columns"]; hasColumns {
+							if columnsSlice, ok := columns.([]interface{}); ok {
+								slData.Columns = make([]map[string]interface{}, len(columnsSlice))
+								for i, col := range columnsSlice {
+									if colMap, ok := col.(map[string]interface{}); ok {
+										slData.Columns[i] = colMap
+									}
+								}
+							}
+						}
+
+						if chart, hasChart := msgMap["chart"]; hasChart {
+							if chartMap, ok := chart.(map[string]interface{}); ok {
+								slData.Chart = chartMap
+							}
+						}
+
+						if summary, hasSummary := msgMap["report_summary"]; hasSummary {
+							if summarySlice, ok := summary.([]interface{}); ok {
+								slData.ReportSummary = make([]map[string]interface{}, len(summarySlice))
+								for i, sum := range summarySlice {
+									if sumMap, ok := sum.(map[string]interface{}); ok {
+										slData.ReportSummary[i] = sumMap
+									}
+								}
+							}
+						}
+
+						// Copy other fields
+						if executionTime, hasTime := msgMap["execution_time"]; hasTime {
+							if timeFloat, ok := executionTime.(float64); ok {
+								slData.ExecutionTime = timeFloat
+							}
+						}
+
+						if msg, hasMsg := msgMap["message"]; hasMsg {
+							slData.Message = msg
+						}
+
+						if status, hasStatus := msgMap["status"]; hasStatus {
+							slData.Status = status
+						}
+
+						log.Printf("✅ Stock Ledger manually parsed. Result count: %d, Columns count: %d",
+							len(slData.Result), len(slData.Columns))
+						return slData, nil
+					}
+				}
+			}
+
+			return nil, fmt.Errorf("decode Stock Ledger response failed: %w", err)
+		}
+
+		log.Printf("✅ Stock Ledger retrieved using direct format. Result count: %d, Columns count: %d",
+			len(direct.Result), len(direct.Columns))
+		return &direct, nil
+	}
+
+	log.Printf("✅ Stock Ledger retrieved successfully. Result count: %d, Columns count: %d",
+		len(wrapper.Message.Result), len(wrapper.Message.Columns))
+
+	return &wrapper.Message, nil
+}
+
 type BalanceSheetData struct {
 	Result        []map[string]interface{} `json:"result"`
 	Columns       []map[string]interface{} `json:"columns"`
