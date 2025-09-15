@@ -48,6 +48,18 @@ type TransactionService struct {
 }
 
 // CopyItemsToRevisions copies all items from transaction_items into transaction_revisions
+
+// preloadItems is a helper function to consistently preload transaction items with all required fields including item_name
+func preloadItems(db *gorm.DB) *gorm.DB {
+	return db.Select("id, transaction_id, name, description, quantity, unit, price, discount, tax, total, " +
+		"item_code, required_by, is_asset, asset_name, asset_category, useful_life_months, depreciation_method, item_name")
+}
+
+// preloadClientItems is a helper function to consistently preload client transaction items with all required fields including item_name
+func preloadClientItems(db *gorm.DB) *gorm.DB {
+	return db.Select("id, transaction_id, name, description, quantity, unit, price, discount, tax, total, " +
+		"item_code, required_by, is_asset, asset_name, asset_category, useful_life_months, depreciation_method, item_name")
+}
 func (s *TransactionService) CopyItemsToRevisions(transactionID uint) error {
 	revisionService := NewTransactionRevisionService(s.db)
 	return revisionService.CopyItemsFromTransaction(transactionID)
@@ -154,14 +166,8 @@ func (s *TransactionService) GetTransactionByID(id uint) (*models.Transaction, e
 		Preload("DocumentFiles", func(db *gorm.DB) *gorm.DB {
 			return db.Select("id, transaction_id, file_path, file_name, file_type, file_size, created_at, uploaded_by_gt_ip_id")
 		}).
-		Preload("Items", func(db *gorm.DB) *gorm.DB {
-			return db.Select("id, transaction_id, name, description, quantity, unit, price, discount, tax, total, " +
-				"item_code, required_by, is_asset, asset_name, asset_category, useful_life_months, depreciation_method")
-		}).
-		Preload("ClientItems", func(db *gorm.DB) *gorm.DB {
-			return db.Select("id, transaction_id, name, description, quantity, unit, price, discount, tax, total, " +
-				"item_code, required_by, is_asset, asset_name, asset_category, useful_life_months, depreciation_method")
-		}).
+		Preload("Items", preloadItems).
+		Preload("ClientItems", preloadClientItems).
 		Preload("Company", func(db *gorm.DB) *gorm.DB {
 			return db.Select("id, name, address, phone_number, erp_next_id, abbreviation, business_type, maintain_stock, enable_manufacturing")
 		}).
@@ -194,7 +200,7 @@ func (s *TransactionService) GetTransactionsByUserID(userID uint, page, pageSize
 	// Get paginated transactions
 	err := s.db.Where("user_id = ?", userID).
 		Preload("DocumentFiles").
-		Preload("Items").
+		Preload("Items", preloadItems).
 		Order("created_at desc").
 		Offset(offset).
 		Limit(pageSize).
@@ -459,7 +465,7 @@ func (s *TransactionService) GetTransactionsByUserGTIPID(gtipID string, page, pa
 		Offset(offset).
 		Limit(pageSize).
 		Preload("DocumentFiles").
-		Preload("Items").
+		Preload("Items", preloadItems).
 		Find(&transactions).Error; err != nil {
 		return nil, 0, err
 	}
@@ -644,7 +650,7 @@ func (s *TransactionService) ReviewTransactionWithGTIPID(txID uint, reviewerGTIP
 	if status == models.TransactionStatusApproved {
 		// Get full transaction dengan preload Company dan Items
 		var fullTx models.Transaction
-		if err := s.db.Preload("Items").Preload("Company").First(&fullTx, txID).Error; err != nil {
+		if err := s.db.Preload("Items", preloadItems).Preload("Company").First(&fullTx, txID).Error; err != nil {
 			return fmt.Errorf("failed to get transaction: %w", err)
 		}
 
@@ -729,7 +735,7 @@ func (s *TransactionService) ReviewTransactionWithGTIPID(txID uint, reviewerGTIP
 
 func (s *TransactionService) RefundQuotaForRejectedTransaction(txID uint) error {
 	var transaction models.Transaction
-	if err := s.db.Preload("Items").First(&transaction, txID).Error; err != nil {
+	if err := s.db.Preload("Items", preloadItems).First(&transaction, txID).Error; err != nil {
 		return err
 	}
 
@@ -942,7 +948,7 @@ func (s *TransactionService) GetTransactionsDTOByUserGTIPID(gtipID string, page,
 	// Get paginated transactions
 	err := query.
 		Preload("DocumentFiles").
-		Preload("Items").
+		Preload("Items", preloadItems).
 		Preload("Company").
 		Order("created_at desc").
 		Offset(offset).
@@ -1025,8 +1031,8 @@ func (s *TransactionService) GetRecorderAssignmentsByGTIPID(
 	// Preload related data including client items
 	err := query.
 		Preload("DocumentFiles").
-		Preload("Items").
-		Preload("ClientItems"). // ✅ Tambahan penting
+		Preload("Items", preloadItems).
+		Preload("ClientItems", preloadClientItems). // ✅ Tambahan penting
 		Preload("Company").
 		Order("created_at desc").
 		Offset(offset).
@@ -1107,8 +1113,8 @@ func (s *TransactionService) GetReviewerAssignmentsByGTIPID(reviewerGTIPID strin
 	// Get paginated transactions
 	err := query.
 		Preload("DocumentFiles").
-		Preload("Items").
-		Preload("ClientItems"). // ✅ Tambahan penting
+		Preload("Items", preloadItems).
+		Preload("ClientItems", preloadClientItems). // ✅ Tambahan penting
 		Preload("Company").
 		Order("created_at desc").
 		Offset(offset).

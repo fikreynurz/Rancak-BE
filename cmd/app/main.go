@@ -90,8 +90,9 @@ func main() {
 	clientItemHandler := handlers.NewClientItemHandler(services.NewClientItemService(db))
 	bomHandler := handlers.NewBOMHandler(erpNextService) // BOM handler for manufacturing companies
 	companyHandler := handlers.NewCompanyHandler(db, companyService, transactionService)
-	cleanupHandler := handlers.NewCleanupHandler(db)                                // Cleanup handler for data management
-	paymentHandler := handlers.NewPaymentHandler(paymentService, quotaService, cfg) // Payment handler with quota service
+	cleanupHandler := handlers.NewCleanupHandler(db)                                  // Cleanup handler for data management
+	paymentHandler := handlers.NewPaymentHandler(paymentService, quotaService, cfg)   // Payment handler with quota service
+	itemMigrationHandler := handlers.NewItemMigrationHandler(db, erpNextProxyService) // Item migration handler for populating empty item names
 
 	// Initialize transaction note service and handler
 	transactionNoteService := services.NewTransactionNoteService(db)
@@ -394,6 +395,14 @@ func main() {
 		{
 			cleanup.GET("/status", cleanupHandler.GetCleanupStatus)
 			cleanup.POST("/execute", cleanupHandler.CleanupData)
+		}
+
+		// Data migration routes (ADMIN ONLY)
+		migration := debug.Group("/migration")
+		migration.Use(authCtrl.GtipProtectedHandler)
+		migration.Use(authCtrl.GtipRolesGuard(middleware.RoleAdmin)) // Admin only
+		{
+			migration.POST("/populate-item-names", middleware.APIAccessLogger("POST /api/debug/migration/populate-item-names"), itemMigrationHandler.PopulateItemNames)
 		}
 	}
 
