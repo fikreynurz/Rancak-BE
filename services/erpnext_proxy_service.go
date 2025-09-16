@@ -190,3 +190,61 @@ func (s *ERPNextProxyService) GetCompanies(query string) ([]byte, error) {
 
 	return data, nil
 }
+
+// CreateUOM creates a new Unit of Measure in ERPNext
+func (s *ERPNextProxyService) CreateUOM(uomName string) ([]byte, error) {
+	log.Printf("[DEBUG] CreateUOM: Creating UOM with name: %s", uomName)
+
+	uomData := map[string]interface{}{
+		"uom_name":             uomName,
+		"must_be_whole_number": 0,
+		"is_default":           0,
+	}
+
+	url := fmt.Sprintf("%s/resource/UOM", s.BaseURL)
+
+	// Serialize body to JSON
+	jsonBody, err := json.Marshal(uomData)
+	if err != nil {
+		log.Printf("[ERROR] CreateUOM: JSON marshal failed: %v", err)
+		return nil, err
+	}
+
+	req, err := http.NewRequest("POST", url, bytes.NewBuffer(jsonBody))
+	if err != nil {
+		log.Printf("[ERROR] CreateUOM: Failed to create request: %v", err)
+		return nil, err
+	}
+
+	req.Header.Set("Authorization", s.AuthToken)
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := s.HTTPClient.Do(req)
+	if err != nil {
+		log.Printf("[ERROR] CreateUOM: HTTP request failed: %v", err)
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	bodyBytes, err := io.ReadAll(resp.Body)
+	if err != nil {
+		log.Printf("[ERROR] CreateUOM: Failed to read response body: %v", err)
+		return nil, err
+	}
+
+	log.Printf("[DEBUG] CreateUOM: ERPNext response status: %d, body: %s", resp.StatusCode, string(bodyBytes))
+
+	// Handle different response status codes
+	switch resp.StatusCode {
+	case http.StatusOK:
+		log.Printf("[DEBUG] CreateUOM: Successfully created UOM: %s", uomName)
+		return bodyBytes, nil
+	case http.StatusConflict:
+		log.Printf("[WARN] CreateUOM: UOM already exists: %s", uomName)
+		// Return the error response for the handler to process
+		return bodyBytes, fmt.Errorf("UOM_DUPLICATE:%s", string(bodyBytes))
+	default:
+		log.Printf("[ERROR] CreateUOM: Unexpected status %d: %s", resp.StatusCode, string(bodyBytes))
+		return nil, fmt.Errorf("ERPNext API returned status %d: %s", resp.StatusCode, string(bodyBytes))
+	}
+}

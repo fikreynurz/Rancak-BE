@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"encoding/json"
 	"finance-manager/services"
 	"fmt"
 	"log"
@@ -319,4 +320,81 @@ func (h *ERPNextProxyHandler) setStandardAssetCategory(requestBody map[string]in
 	log.Printf("✅ Auto-set asset category: %s for company: %s", standardAssetCategory, companyName)
 
 	return nil
+}
+
+// CreateUOM creates a new Unit of Measure in ERPNext
+func (h *ERPNextProxyHandler) CreateUOM(c *gin.Context) {
+	var request struct {
+		UOMName string `json:"uom_name" binding:"required"`
+	}
+
+	if err := c.ShouldBindJSON(&request); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"error":   "Invalid request format",
+			"details": err.Error(),
+		})
+		return
+	}
+
+	// Validate UOM name
+	if request.UOMName == "" {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"error": "UOM name cannot be empty",
+		})
+		return
+	}
+
+	// Create UOM through proxy service
+	data, err := h.ProxyService.CreateUOM(request.UOMName)
+	if err != nil {
+		// Check if this is a duplicate entry error
+		if len(err.Error()) > 13 && err.Error()[:13] == "UOM_DUPLICATE" {
+			// Extract the ERPNext error response
+			erpNextResponse := err.Error()[14:] // Remove "UOM_DUPLICATE:" prefix
+			log.Printf("[WARN] CreateUOM handler: UOM '%s' already exists", request.UOMName)
+
+			// Parse the ERPNext error response to extract user-friendly message
+			var erpNextError map[string]interface{}
+			if jsonErr := json.Unmarshal([]byte(erpNextResponse), &erpNextError); jsonErr == nil {
+				// Try to get the user-friendly message from _server_messages
+				if serverMessages, exists := erpNextError["_server_messages"]; exists {
+					if serverMsgStr, ok := serverMessages.(string); ok {
+						var messages []map[string]interface{}
+						if jsonErr := json.Unmarshal([]byte(serverMsgStr), &messages); jsonErr == nil && len(messages) > 0 {
+							if message, exists := messages[0]["message"]; exists {
+								c.JSON(http.StatusConflict, gin.H{
+									"error":    "UOM already exists",
+									"message":  message,
+									"uom_name": request.UOMName,
+									"details":  erpNextResponse,
+								})
+								return
+							}
+						}
+					}
+				}
+			}
+
+			// Fallback response if parsing fails
+			c.JSON(http.StatusConflict, gin.H{
+				"error":    "UOM already exists",
+				"message":  fmt.Sprintf("UOM '%s' already exists in ERPNext", request.UOMName),
+				"uom_name": request.UOMName,
+				"details":  erpNextResponse,
+			})
+			return
+		}
+
+		// Handle other types of errors
+		log.Printf("[ERROR] CreateUOM handler: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"error":   "Failed to create UOM in ERPNext",
+			"details": err.Error(),
+		})
+		return
+	}
+
+	// Success case - return the ERPNext response with appropriate status
+	log.Printf("[SUCCESS] CreateUOM handler: Successfully created UOM '%s'", request.UOMName)
+	c.Data(http.StatusCreated, "application/json", data)
 }

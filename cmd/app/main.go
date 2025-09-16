@@ -90,9 +90,9 @@ func main() {
 	clientItemHandler := handlers.NewClientItemHandler(services.NewClientItemService(db))
 	bomHandler := handlers.NewBOMHandler(erpNextService) // BOM handler for manufacturing companies
 	companyHandler := handlers.NewCompanyHandler(db, companyService, transactionService)
-	cleanupHandler := handlers.NewCleanupHandler(db)                                  // Cleanup handler for data management
-	paymentHandler := handlers.NewPaymentHandler(paymentService, quotaService, cfg)   // Payment handler with quota service
-	itemMigrationHandler := handlers.NewItemMigrationHandler(db, erpNextProxyService) // Item migration handler for populating empty item names
+	cleanupHandler := handlers.NewCleanupHandler(db)                                // Cleanup handler for data management
+	paymentHandler := handlers.NewPaymentHandler(paymentService, quotaService, cfg) // Payment handler with quota service
+	// itemMigrationHandler := handlers.NewItemMigrationHandler(db, erpNextProxyService) // Item migration handler for populating empty item names
 
 	// Initialize transaction note service and handler
 	transactionNoteService := services.NewTransactionNoteService(db)
@@ -135,6 +135,7 @@ func main() {
 
 		// ERPNext proxy routes
 		api.GET("/erpnext/uom", erpNextProxyHandler.GetUOM)
+		api.POST("/erpnext/uom", middleware.APIAccessLogger("POST /api/erpnext/uom"), erpNextProxyHandler.CreateUOM)
 		api.GET("/erpnext/items", middleware.APIAccessLogger("GET /api/erpnext/items"), erpNextProxyHandler.GetItems)
 		api.GET("/erpnext/item-groups", erpNextProxyHandler.GetItemGroups)
 		api.GET("/erpnext/companies", middleware.APIAccessLogger("GET /api/erpnext/companies"), erpNextProxyHandler.GetCompanies)
@@ -402,7 +403,7 @@ func main() {
 		migration.Use(authCtrl.GtipProtectedHandler)
 		migration.Use(authCtrl.GtipRolesGuard(middleware.RoleAdmin)) // Admin only
 		{
-			migration.POST("/populate-item-names", middleware.APIAccessLogger("POST /api/debug/migration/populate-item-names"), itemMigrationHandler.PopulateItemNames)
+			// migration.POST("/populate-item-names", middleware.APIAccessLogger("POST /api/debug/migration/populate-item-names"), itemMigrationHandler.PopulateItemNames)
 		}
 	}
 

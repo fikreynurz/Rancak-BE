@@ -1336,6 +1336,24 @@ func (s *ERPNextService) CreateItem(item map[string]interface{}) error {
 	return nil
 }
 
+// CreateUOM creates a new Unit of Measure in ERPNext
+func (s *ERPNextService) CreateUOM(uomName string) (string, error) {
+	uomData := map[string]interface{}{
+		"doctype":              "UOM",
+		"uom_name":             uomName,
+		"must_be_whole_number": 0,
+		"is_default":           0,
+	}
+
+	uomDocName, err := s.CreateDocument("UOM", uomData)
+	if err != nil {
+		return "", fmt.Errorf("failed to create UOM %s: %w", uomName, err)
+	}
+
+	log.Printf("✅ Created UOM: %s", uomName)
+	return uomDocName, nil
+}
+
 // createStockEntryForItems creates a Material Receipt for missing stock
 func (s *ERPNextService) createStockEntryForItems(items []map[string]interface{}, warehouse string) error {
 	entry := map[string]interface{}{
