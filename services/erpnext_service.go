@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"finance-manager/config"
+	"finance-manager/utils"
 	"fmt"
 	"io"
 	"io/ioutil"
@@ -1301,9 +1302,34 @@ func (s *ERPNextService) ItemExists(itemCode string) (bool, error) {
 }
 
 func (s *ERPNextService) CreateItem(item map[string]interface{}) error {
+	// Auto-generate item_code if not provided
+	itemCode, _ := item["item_code"].(string)
+	if itemCode == "" {
+		itemName, _ := item["item_name"].(string)
+
+		// Extract company abbreviation from warehouse if available
+		companyAbbr := "DEF" // Default abbreviation
+		if wh, ok := item["warehouse"].(string); ok && wh != "" {
+			// Extract from warehouse format: "Stores - ABR"
+			parts := strings.Split(wh, " - ")
+			if len(parts) == 2 {
+				companyAbbr = parts[1]
+			}
+		}
+
+		if itemName != "" {
+			// Generate item code based on item name and company
+			itemCode = utils.GenerateItemCodeFromName(itemName, companyAbbr)
+		} else {
+			// Generate generic item code
+			itemCode = utils.GenerateItemCode("auto")
+		}
+		log.Printf("🔄 Auto-generated item_code: %s", itemCode)
+	}
+
 	itemData := map[string]interface{}{
 		"doctype":            "Item",
-		"item_code":          item["item_code"],
+		"item_code":          itemCode,
 		"item_name":          item["item_name"],
 		"stock_uom":          item["uom"],
 		"uom":                item["uom"],

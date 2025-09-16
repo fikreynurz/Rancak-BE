@@ -35,6 +35,11 @@ type Config struct {
 	GtipSecurityKey string
 	GtipTenantMap   map[string]int64 // Tenant ID → Tenant PK mapping (NO DEFAULT)
 
+	// External Logger
+	LoggerEndpoint    string
+	LoggerServiceName string
+	EnableLogging     bool
+
 	// App
 	AppName      string
 	AppVersion   string
@@ -72,6 +77,11 @@ func LoadConfig() *Config {
 		GtipBaseURL:     getEnv("GTIP_BASE_URL", "http://192.168.102.10:3105/api"),
 		GtipSecurityKey: getEnv("GTIP_SECURITY_KEY", ""),
 		GtipTenantMap:   loadTenantMap(),
+
+		// External Logger
+		LoggerEndpoint:    getEnv("LOGGER_ENDPOINT", "http://192.168.102.10:3121/logger/api/v2/logger"),
+		LoggerServiceName: getEnv("LOGGER_SERVICE_NAME", "finance-manager"),
+		EnableLogging:     getEnv("ENABLE_LOGGING", "true") == "true",
 
 		// App
 		AppName:      getEnv("APP_NAME", "Financial Record Manager"),

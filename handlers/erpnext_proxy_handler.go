@@ -3,10 +3,12 @@ package handlers
 import (
 	"encoding/json"
 	"finance-manager/services"
+	"finance-manager/utils"
 	"fmt"
 	"log"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -74,6 +76,33 @@ func (h *ERPNextProxyHandler) CreateItem(c *gin.Context) {
 	}
 
 	log.Printf("🔍 CreateItem: Original request body: %+v", requestBody)
+
+	// Auto-generate item_code if not provided
+	if itemCode, exists := requestBody["item_code"]; !exists || itemCode == "" {
+		var generatedCode string
+		if itemName, hasName := requestBody["item_name"].(string); hasName && itemName != "" {
+			// Extract company abbreviation from various sources
+			companyAbbr := "DEF" // Default abbreviation
+
+			// Try to get company abbreviation from warehouse field
+			if warehouse, ok := requestBody["default_warehouse"].(string); ok && warehouse != "" {
+				// Extract from warehouse format: "Stores - ABR"
+				parts := strings.Split(warehouse, " - ")
+				if len(parts) == 2 {
+					companyAbbr = parts[1]
+				}
+			}
+
+			// Generate item code based on item name and company
+			generatedCode = utils.GenerateItemCodeFromName(itemName, companyAbbr)
+			log.Printf("🔄 Generated item_code from name '%s' with company '%s': %s", itemName, companyAbbr, generatedCode)
+		} else {
+			// Generate generic item code
+			generatedCode = utils.GenerateItemCode("auto")
+			log.Printf("🔄 Generated generic item_code: %s", generatedCode)
+		}
+		requestBody["item_code"] = generatedCode
+	}
 
 	// Auto-set asset category untuk item yang merupakan asset
 	if err := h.setStandardAssetCategory(requestBody); err != nil {

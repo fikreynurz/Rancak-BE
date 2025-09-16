@@ -3,6 +3,7 @@ package services
 import (
 	"errors"
 	"finance-manager/models"
+	"finance-manager/utils"
 	"fmt"
 	"log"
 	"strings"
@@ -1190,7 +1191,7 @@ func (s *TransactionService) submitToERPNext(tx *models.Transaction) (string, st
 
 	log.Printf("Sending document to ERPNext (type: %s): %+v", docType, erpData)
 
-	if err := s.ensureERPItemsExist(items); err != nil {
+	if err := s.ensureERPItemsExist(items, abbr); err != nil {
 		return "", "", err
 	}
 
@@ -1510,9 +1511,23 @@ func (s *TransactionService) prepareERPNextDoc(tx *models.Transaction, docType s
 	return doc
 }
 
-func (s *TransactionService) ensureERPItemsExist(items []map[string]interface{}) error {
+func (s *TransactionService) ensureERPItemsExist(items []map[string]interface{}, companyAbbr string) error {
 	for _, item := range items {
-		itemCode := item["item_code"].(string)
+		// Auto-generate item_code if not provided
+		itemCode, hasItemCode := item["item_code"].(string)
+		if !hasItemCode || itemCode == "" {
+			// Generate item code based on item name if available
+			if itemName, hasName := item["item_name"].(string); hasName && itemName != "" {
+				itemCode = utils.GenerateItemCodeFromName(itemName, companyAbbr)
+			} else if name, hasName := item["name"].(string); hasName && name != "" {
+				itemCode = utils.GenerateItemCodeFromName(name, companyAbbr)
+			} else {
+				itemCode = utils.GenerateItemCode("auto")
+			}
+			item["item_code"] = itemCode
+			log.Printf("🔄 Auto-generated item_code: %s", itemCode)
+		}
+
 		exists, err := s.erpNextService.ItemExists(itemCode)
 		if err != nil {
 			log.Printf("⚠️ Error checking item %s: %v", itemCode, err)

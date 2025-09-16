@@ -7,6 +7,7 @@ import (
 	"finance-manager/middleware"
 	"finance-manager/services"
 	"finance-manager/services/gtip"
+	"fmt"
 	"log"
 	"os"
 
@@ -21,13 +22,43 @@ func main() {
 	}
 
 	// Initialize configuration
-	cfg := config.LoadConfig() // Setup database connection
+	cfg := config.LoadConfig()
+
+	// Initialize logger service
+	var loggerService *services.LoggerService
+	var appLogger *services.ApplicationLogger
+	if cfg.EnableLogging {
+		loggerService = services.NewLoggerService(cfg.LoggerEndpoint, cfg.LoggerServiceName)
+		appLogger = services.NewApplicationLogger(loggerService)
+		log.Printf("✅ External logging enabled - endpoint: %s", cfg.LoggerEndpoint)
+
+		// Log application startup
+		appLogger.LogSystemEvent("startup", "Finance Manager application starting up")
+	} else {
+		log.Println("⚠️  External logging is DISABLED")
+	}
+
+	// Setup database connection
 	db, err := database.SetupDatabase(cfg)
 	if err != nil {
+		if appLogger != nil {
+			appLogger.LogCriticalError("database.connection_failed", "Failed to connect to database", err)
+		}
 		log.Fatalf("Failed to connect to database: %v", err)
-	} // Run all migrations
+	}
+	if appLogger != nil {
+		appLogger.LogDatabaseEvent("connection_established", "Successfully connected to database", nil)
+	}
+
+	// Run all migrations
 	if err := database.RunAllMigrations(db); err != nil {
+		if appLogger != nil {
+			appLogger.LogCriticalError("database.migration_failed", "Failed to migrate database", err)
+		}
 		log.Fatalf("Failed to migrate database: %v", err)
+	}
+	if appLogger != nil {
+		appLogger.LogDatabaseEvent("migration_completed", "Database migrations completed successfully", nil)
 	} // Initialize services
 	erpNextService := services.NewERPNextService(cfg)
 	erpNextProxyService := services.NewERPNextProxyService()
@@ -105,6 +136,12 @@ func main() {
 	router.Use(middleware.CORSMiddleware())       // Add CORS support
 	router.Use(middleware.GTIPClientMiddleware()) // Add GTIP-Client-Id middleware
 	router.Use(middleware.RequestLogger())        // Tambahkan global request logger
+
+	// Add HTTP logger middleware if external logging is enabled
+	if loggerService != nil {
+		router.Use(middleware.HTTPLoggerMiddleware(loggerService))
+		log.Println("✅ HTTP logging middleware enabled")
+	}
 
 	// Health check endpoint (public)
 	router.GET("/health", middleware.APIAccessLogger("GET /health"), healthHandler.TestConnection)
@@ -410,10 +447,19 @@ func main() {
 	// Check ERPNext connection on startup
 	if connected, err := erpNextService.TestConnection(); err != nil {
 		log.Printf("Warning: ERPNext connection failed on startup: %v", err)
+		if appLogger != nil {
+			appLogger.LogERPNextEvent("connection_test_failed", fmt.Sprintf("ERPNext connection failed: %v", err), nil, false)
+		}
 	} else if connected {
 		log.Println("Successfully connected to ERPNext on startup.")
+		if appLogger != nil {
+			appLogger.LogERPNextEvent("connection_test_success", "Successfully connected to ERPNext on startup", nil, true)
+		}
 	} else {
 		log.Println("Warning: ERPNext connection check returned false on startup.")
+		if appLogger != nil {
+			appLogger.LogERPNextEvent("connection_test_false", "ERPNext connection check returned false", nil, false)
+		}
 	}
 
 	// Start server
@@ -423,7 +469,14 @@ func main() {
 	}
 
 	log.Printf("Server starting on port %s", port)
+	if appLogger != nil {
+		appLogger.LogSystemEvent("server_starting", fmt.Sprintf("Server starting on port %s", port))
+	}
+
 	if err := router.Run(":" + port); err != nil {
+		if appLogger != nil {
+			appLogger.LogCriticalError("server.start_failed", "Failed to start server", err)
+		}
 		log.Fatalf("Failed to start server: %v", err)
 	}
 }
