@@ -72,24 +72,38 @@ func generateRandomAlphanumeric(length int) string {
 }
 
 // GenerateItemCodeFromName generates item code with format ITEM-$abbrCompany-XXXX
+// The companyAbbr parameter is required and must be obtained from the ERPNext Company data
+// via the API endpoint: GET {{ERPNextUrl}}/api/resource/Company/:companyName
 func GenerateItemCodeFromName(itemName string, companyAbbr string) string {
 	if companyAbbr == "" {
-		companyAbbr = "DEF" // Default company abbreviation
+		panic("Company abbreviation is required for item code generation")
 	}
 
 	// Generate 4-digit random number
 	randomNum, _ := rand.Int(rand.Reader, big.NewInt(9999))
 	serialPart := fmt.Sprintf("%04d", randomNum.Int64()+1)
 
-	return fmt.Sprintf("ITEM-%s-%s", strings.ToUpper(companyAbbr), serialPart)
+	// Log for debugging
+	fmt.Printf("DEBUG: GenerateItemCodeFromName called with itemName=%s, companyAbbr=%s\n", itemName, companyAbbr)
+
+	result := fmt.Sprintf("ITEM-%s-%s", strings.ToUpper(companyAbbr), serialPart)
+	fmt.Printf("DEBUG: Generated item code: %s\n", result)
+	return result
 }
 
 // GenerateItemCodeWithCompany generates item code with company abbreviation using format ITEM-$abbrCompany-XXXX
+// The companyAbbr parameter is required and must be obtained from the ERPNext Company data
+// via the API endpoint: GET {{ERPNextUrl}}/api/resource/Company/:companyName
 func GenerateItemCodeWithCompany(companyAbbr string) string {
-	return GenerateItemCodeFromName("", companyAbbr)
-}
+	if companyAbbr == "" {
+		panic("Company abbreviation is required for item code generation")
+	}
 
-// GenerateItemCodeFromNameLegacy generates item code based on item name (legacy format)
+	fmt.Printf("DEBUG: GenerateItemCodeWithCompany called with companyAbbr=%s\n", companyAbbr)
+	result := GenerateItemCodeFromName("", companyAbbr)
+	fmt.Printf("DEBUG: Generated item code: %s\n", result)
+	return result
+} // GenerateItemCodeFromNameLegacy generates item code based on item name (legacy format)
 func GenerateItemCodeFromNameLegacy(itemName string) string {
 	if itemName == "" {
 		return GenerateItemCode("auto")

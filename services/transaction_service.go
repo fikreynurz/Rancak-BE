@@ -46,6 +46,7 @@ type TransactionService struct {
 	erpNextService      *ERPNextService
 	userInfoService     *UserInfoService     // Added for user name resolution
 	notificationService *NotificationService // Added for notification system
+	externalLogger      LoggerInterface      // Added for external logging
 }
 
 // CopyItemsToRevisions copies all items from transaction_items into transaction_revisions
@@ -67,12 +68,13 @@ func (s *TransactionService) CopyItemsToRevisions(transactionID uint) error {
 }
 
 // NewTransactionService creates a new transaction service
-func NewTransactionService(db *gorm.DB, erpNextService *ERPNextService, userInfoService *UserInfoService, notificationService *NotificationService) *TransactionService {
+func NewTransactionService(db *gorm.DB, erpNextService *ERPNextService, userInfoService *UserInfoService, notificationService *NotificationService, externalLogger LoggerInterface) *TransactionService {
 	return &TransactionService{
 		db:                  db,
 		erpNextService:      erpNextService,
 		userInfoService:     userInfoService,
 		notificationService: notificationService,
+		externalLogger:      externalLogger,
 	}
 }
 

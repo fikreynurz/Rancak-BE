@@ -77,7 +77,7 @@ func main() {
 	paymentService := services.NewPaymentService(db, gtipClient, cfg)
 
 	notificationService := services.NewNotificationService(db, userInfoService, fcmService)
-	transactionService := services.NewTransactionService(db, erpNextService, userInfoService, notificationService)
+	transactionService := services.NewTransactionService(db, erpNextService, userInfoService, notificationService, nil)
 
 	// Initialize ERPNext proxy handler with transaction service dependency
 	erpNextProxyHandler := handlers.NewERPNextProxyHandler(erpNextProxyService, transactionService)

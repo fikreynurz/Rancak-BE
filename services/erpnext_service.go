@@ -1302,13 +1302,22 @@ func (s *ERPNextService) ItemExists(itemCode string) (bool, error) {
 }
 
 func (s *ERPNextService) CreateItem(item map[string]interface{}) error {
+	// Check if the incoming item code already has "DEF" in it - this might indicate a problem
+	if existingCode, ok := item["item_code"].(string); ok && existingCode != "" {
+		if strings.Contains(existingCode, "-DEF-") {
+			log.Printf("⚠️ WARNING: Incoming item code '%s' contains default placeholder. Will regenerate.", existingCode)
+			// Force regeneration by setting to empty
+			item["item_code"] = ""
+		}
+	}
+
 	// Auto-generate item_code if not provided
 	itemCode, _ := item["item_code"].(string)
 	if itemCode == "" {
 		itemName, _ := item["item_name"].(string)
 
 		// Extract company abbreviation from warehouse if available
-		companyAbbr := "DEF" // Default abbreviation
+		companyAbbr := ""
 		if wh, ok := item["warehouse"].(string); ok && wh != "" {
 			// Extract from warehouse format: "Stores - ABR"
 			parts := strings.Split(wh, " - ")
@@ -1317,14 +1326,34 @@ func (s *ERPNextService) CreateItem(item map[string]interface{}) error {
 			}
 		}
 
+		// If company is provided directly, get its abbreviation
+		if companyName, ok := item["company"].(string); ok && companyName != "" && companyAbbr == "" {
+			var err error
+			companyAbbr, err = s.GetCompanyAbbr(companyName)
+			if err != nil {
+				log.Printf("❌ Failed to get abbreviation for company '%s': %v", companyName, err)
+				return fmt.Errorf("company abbreviation is required but could not be obtained: %w", err)
+			}
+		}
+
+		// Company abbreviation is required
+		if companyAbbr == "" {
+			return fmt.Errorf("company abbreviation is required for item code generation")
+		}
+
 		if itemName != "" {
 			// Generate item code based on item name and company
 			itemCode = utils.GenerateItemCodeFromName(itemName, companyAbbr)
 		} else {
-			// Generate generic item code
-			itemCode = utils.GenerateItemCode("auto")
+			// Generate generic item code with company abbreviation
+			itemCode = utils.GenerateItemCodeWithCompany(companyAbbr)
 		}
-		log.Printf("🔄 Auto-generated item_code: %s", itemCode)
+		log.Printf("🔄 Auto-generated item_code: %s with company abbreviation: %s", itemCode, companyAbbr)
+
+		// Set the item_code in the original item map for logging purposes
+		item["item_code"] = itemCode
+		// Also ensure company_abbr is set for debugging
+		item["company_abbr"] = companyAbbr
 	}
 
 	itemData := map[string]interface{}{
@@ -1341,18 +1370,30 @@ func (s *ERPNextService) CreateItem(item map[string]interface{}) error {
 		"asset_category":     item["asset_category"],
 		"asset_name":         item["asset_name"],
 		"useful_life_months": item["useful_life_months"],
+		"company":            item["company"], // Ensure company is passed to the item
 	}
 
 	// Tambahkan expense_account jika warehouse dan company abbr tersedia
 	if wh, ok := item["warehouse"].(string); ok && wh != "" {
 		// Coba tebak nama company dari warehouse, format: "Stores - ABR"
 		parts := strings.Split(wh, " - ")
-		abbr := "GTI"
+		abbr := ""
 		if len(parts) == 2 {
 			abbr = parts[1]
 		}
-		itemData["expense_account"] = fmt.Sprintf("Cost of Goods Sold - %s", abbr)
+
+		// Use the explicitly determined company abbreviation if available
+		if companyAbbr, ok := item["company_abbr"].(string); ok && companyAbbr != "" {
+			abbr = companyAbbr
+		}
+
+		if abbr != "" {
+			itemData["expense_account"] = fmt.Sprintf("Cost of Goods Sold - %s", abbr)
+		}
 	}
+
+	log.Printf("📋 Creating item with final data: item_code=%s, company=%v, company_abbr=%v",
+		itemData["item_code"], itemData["company"], item["company_abbr"])
 
 	_, err := s.CreateDocument("Item", itemData)
 	if err != nil {

@@ -77,6 +77,15 @@ func (h *ERPNextProxyHandler) CreateItem(c *gin.Context) {
 
 	log.Printf("🔍 CreateItem: Original request body: %+v", requestBody)
 
+	// Check if the incoming item code has "DEF" in it - this might indicate a problem
+	if itemCode, exists := requestBody["item_code"]; exists && itemCode != "" {
+		if itemCodeStr, ok := itemCode.(string); ok && strings.Contains(itemCodeStr, "-DEF-") {
+			log.Printf("⚠️ WARNING: Incoming item code '%s' contains default placeholder. Will regenerate.", itemCodeStr)
+			// Force regeneration by setting to empty
+			requestBody["item_code"] = ""
+		}
+	}
+
 	// Auto-generate item_code if not provided
 	if itemCode, exists := requestBody["item_code"]; !exists || itemCode == "" {
 		var generatedCode string
@@ -90,6 +99,21 @@ func (h *ERPNextProxyHandler) CreateItem(c *gin.Context) {
 				parts := strings.Split(warehouse, " - ")
 				if len(parts) == 2 {
 					companyAbbr = parts[1]
+				}
+			}
+
+			// Try to get company abbreviation if company is provided
+			if company, ok := requestBody["company"].(string); ok && company != "" && companyAbbr == "DEF" {
+				// Use TransactionService to get the company abbreviation
+				companyAbbr = h.TransactionService.GetCompanyAbbrWithFallback(company)
+				log.Printf("🔍 Using company '%s' abbreviation: %s", company, companyAbbr)
+			}
+
+			// If we still have DEF and custom_company exists, try that too
+			if companyAbbr == "DEF" {
+				if customCompany, ok := requestBody["custom_company"].(string); ok && customCompany != "" {
+					companyAbbr = h.TransactionService.GetCompanyAbbrWithFallback(customCompany)
+					log.Printf("🔍 Using custom_company '%s' abbreviation: %s", customCompany, companyAbbr)
 				}
 			}
 

@@ -1,0 +1,150 @@
+package services
+
+import (
+	"finance-manager/models"
+	"fmt"
+	"log"
+	"strings"
+	"time"
+)
+
+// RequestClarification changes status to 'clarification_needed' and creates a clarification note
+func (s *TransactionService) RequestClarification(txID uint, reviewerGTIPID string, notes string) error {
+	var tx models.Transaction
+	if err := s.db.First(&tx, txID).Error; err != nil {
+		return fmt.Errorf("transaction not found: %w", err)
+	}
+
+	// Store the old status for notification
+	oldStatus := tx.Status
+
+	// Start a transaction to ensure all updates succeed or fail together
+	dbTx := s.db.Begin()
+	if dbTx.Error != nil {
+		return dbTx.Error
+	}
+
+	// Update transaction status
+	now := time.Now()
+	updates := map[string]interface{}{
+		"status":     models.TransactionStatusClarificationNeeded,
+		"updated_at": now,
+	}
+
+	if err := dbTx.Model(&models.Transaction{}).Where("id = ?", txID).Updates(updates).Error; err != nil {
+		dbTx.Rollback()
+		return fmt.Errorf("failed to update transaction status: %w", err)
+	}
+
+	// Create a clarification note
+	note := models.TransactionNote{
+		TransactionID: txID,
+		GTIPID:        reviewerGTIPID,
+		Type:          models.NoteTypeClarification,
+		Note:          notes,
+		CreatedAt:     now,
+	}
+
+	if err := dbTx.Create(&note).Error; err != nil {
+		dbTx.Rollback()
+		return fmt.Errorf("failed to create clarification note: %w", err)
+	}
+
+	// Commit the transaction
+	if err := dbTx.Commit().Error; err != nil {
+		return fmt.Errorf("failed to commit transaction: %w", err)
+	}
+
+	// Create notification for the transaction creator
+	var updatedTx models.Transaction
+	if err := s.db.Preload("Company").First(&updatedTx, txID).Error; err == nil {
+		// Notify user that their transaction needs clarification
+		notification := models.Notification{
+			GTIPID:        tx.GTIPID,
+			Title:         "Clarification Needed",
+			Message:       fmt.Sprintf("Transaction #%d needs clarification: %s", txID, notes),
+			TransactionID: &txID,
+			Status:        "unread",
+			CreatedAt:     now,
+		}
+
+		if err := s.notificationService.CreateNotification(&notification); err != nil {
+			log.Printf("⚠️ Failed to create notification for clarification request on transaction %d: %v", txID, err)
+		}
+
+		// Log status change
+		if s.externalLogger != nil {
+			s.externalLogger.Log(map[string]interface{}{
+				"event":          "transaction_status_change",
+				"transaction_id": txID,
+				"old_status":     oldStatus,
+				"new_status":     models.TransactionStatusClarificationNeeded,
+				"changed_by":     reviewerGTIPID,
+				"timestamp":      now,
+			})
+		}
+	}
+
+	return nil
+}
+
+// ResolveClarification changes status back to 'pending' after user provides clarification
+func (s *TransactionService) ResolveClarification(txID uint) error {
+	var tx models.Transaction
+	if err := s.db.First(&tx, txID).Error; err != nil {
+		return fmt.Errorf("transaction not found: %w", err)
+	}
+
+	// Only allow transitions from clarification_needed status
+	if tx.Status != models.TransactionStatusClarificationNeeded {
+		return fmt.Errorf("transaction is not in clarification_needed status")
+	}
+
+	// Store the old status for notification
+	oldStatus := tx.Status
+
+	// Update transaction status back to pending
+	now := time.Now()
+	updates := map[string]interface{}{
+		"status":     models.TransactionStatusPending,
+		"updated_at": now,
+	}
+
+	if err := s.db.Model(&models.Transaction{}).Where("id = ?", txID).Updates(updates).Error; err != nil {
+		return fmt.Errorf("failed to update transaction status: %w", err)
+	}
+
+	// Create notification for reviewers
+	var updatedTx models.Transaction
+	if err := s.db.Preload("Company").First(&updatedTx, txID).Error; err == nil {
+		// If there's a reviewer assigned, notify them
+		if updatedTx.ReviewerGTIPID != "" {
+			notification := models.Notification{
+				GTIPID:        updatedTx.ReviewerGTIPID,
+				Title:         "Clarification Resolved",
+				Message:       fmt.Sprintf("Transaction #%d has been updated with clarification", txID),
+				TransactionID: &txID,
+				Status:        "unread",
+				CreatedAt:     now,
+			}
+
+			if err := s.notificationService.CreateNotification(&notification); err != nil {
+				log.Printf("⚠️ Failed to create notification for clarification resolution on transaction %d: %v", txID, err)
+			}
+		}
+
+		// Log status change
+		if s.externalLogger != nil {
+			s.externalLogger.Log(map[string]interface{}{
+				"event":          "transaction_status_change",
+				"transaction_id": txID,
+				"old_status":     oldStatus,
+				"new_status":     models.TransactionStatusPending,
+				"changed_by":     tx.GTIPID, // The transaction creator is the one resolving
+				"timestamp":      now,
+			})
+		}
+	}
+
+	return nil
+}

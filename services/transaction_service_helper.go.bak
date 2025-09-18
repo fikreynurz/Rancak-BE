@@ -1,0 +1,381 @@
+package services
+
+import (
+	"finance-manager/models"
+	"fmt"
+	"log"
+	"strings"
+	"time"
+)
+
+// calculateTotal calculates the total amount of a transaction based on its items
+func calculateTotal(items []models.TransactionItem) float64 {
+	var total float64
+	for _, item := range items {
+		total += item.Price * float64(item.Quantity)
+	}
+	return total
+}
+
+// validateTransactionTypeForCompany validates if the transaction type is valid for the company type
+func (s *TransactionService) validateTransactionTypeForCompany(txType models.TransactionType, company models.Company) error {
+	if company.BusinessType == "retailer" && txType == models.TransactionTypePurchase {
+		return nil // Retailers can buy
+	} else if company.BusinessType == "supplier" && txType == models.TransactionTypeSales {
+		return nil // Suppliers can sell
+	} else if company.BusinessType == "both" {
+		return nil // Both types can buy and sell
+	} else if company.BusinessType == "trading" {
+		return nil // Trading companies can buy and sell
+	} else if company.BusinessType == "manufacturing" {
+		return nil // Manufacturing companies can buy and sell
+	} else if company.BusinessType == "service" {
+		return nil // Service companies can buy and sell too
+	} else if company.BusinessType == "mixed" {
+		return nil // Mixed type can buy and sell
+	}
+	return fmt.Errorf("invalid transaction type %s for company type %s", txType, company.BusinessType)
+}
+
+// getCompanyAbbrWithFallback gets company abbreviation with fallback to name
+func (s *TransactionService) getCompanyAbbrWithFallback(companyName string) string {
+	// Try to get from cache first
+	var companyCache struct {
+		CompanyName  string
+		Abbreviation string
+	}
+
+	if err := s.db.Table("company_abbreviations").Where("company_name = ?", companyName).First(&companyCache).Error; err == nil {
+		return companyCache.Abbreviation
+	}
+
+	// Fallback: Create abbreviation from company name
+	words := strings.Fields(companyName)
+	if len(words) == 0 {
+		return "CO" // Default
+	}
+
+	if len(words) == 1 {
+		if len(words[0]) <= 3 {
+			return strings.ToUpper(words[0])
+		}
+		return strings.ToUpper(words[0][:3])
+	}
+
+	// Take first letter of each word
+	abbr := ""
+	for _, word := range words {
+		if len(word) > 0 {
+			abbr += string(word[0])
+		}
+	}
+
+	if len(abbr) == 0 {
+		return "CO" // Default
+	}
+
+	return strings.ToUpper(abbr)
+}
+
+// GetCompanyAbbrWithFallback is an exported version of getCompanyAbbrWithFallback
+func (s *TransactionService) GetCompanyAbbrWithFallback(companyName string) string {
+	return s.getCompanyAbbrWithFallback(companyName)
+}
+
+// prepareERPNextItems prepares items for ERP submission
+func (s *TransactionService) prepareERPNextItems(items []models.TransactionItem, abbr, warehouse, businessType, docType string) []map[string]interface{} {
+	var result []map[string]interface{}
+
+	for _, item := range items {
+		itemMap := map[string]interface{}{
+			"item_code":         item.Name,
+			"item_name":         item.Description,
+			"qty":               item.Quantity,
+			"rate":              item.Price,
+			"warehouse":         warehouse,
+			"uom":               item.Unit,
+			"conversion_factor": 1.0,
+		}
+
+		// Add specific fields based on document type
+		if strings.Contains(docType, "Invoice") {
+			itemMap["income_account"] = fmt.Sprintf("Sales - %s", abbr)
+			itemMap["expense_account"] = fmt.Sprintf("Cost of Goods Sold - %s", abbr)
+
+			if strings.Contains(docType, "Purchase") {
+				// For Purchase Invoice, expense is the main account
+				itemMap["expense_account"] = fmt.Sprintf("Cost of Goods Sold - %s", abbr)
+			}
+		}
+
+		// For asset items
+		if item.IsAsset {
+			itemMap["is_fixed_asset"] = 1
+			itemMap["asset_category"] = "Equipment"
+		}
+
+		result = append(result, itemMap)
+	}
+
+	return result
+}
+
+// prepareERPNextDoc prepares the ERP document data
+func (s *TransactionService) prepareERPNextDoc(tx *models.Transaction, docType string, items []map[string]interface{},
+	companyName, abbr string, totalAmount float64) map[string]interface{} {
+
+	// Common fields for all document types
+	erpData := map[string]interface{}{
+		"company":          companyName,
+		"items":            items,
+		"transaction_date": tx.DocumentDate.Format("2006-01-02"),
+		"posting_date":     time.Now().Format("2006-01-02"),
+		"owner":            "Administrator",
+		"docstatus":        1, // Submit immediately
+	}
+
+	// Add type-specific fields
+	if strings.Contains(docType, "Purchase") {
+		erpData["supplier"] = "Finance Manager Auto-Supplier"
+		erpData["supplier_name"] = "Finance Manager Auto-Supplier"
+	} else if strings.Contains(docType, "Sales") {
+		erpData["customer"] = "Finance Manager Auto-Customer"
+		erpData["customer_name"] = "Finance Manager Auto-Customer"
+	}
+
+	// Add specific fields for each document type
+	switch docType {
+	case "Purchase Order", "Sales Order":
+		erpData["order_type"] = "Shopping Cart"
+	case "Purchase Invoice", "Sales Invoice":
+		erpData["posting_time"] = time.Now().Format("15:04:05")
+		erpData["update_stock"] = 1
+		erpData["is_pos"] = 0
+	case "Payment Entry":
+		erpData["payment_type"] = "Pay"
+		erpData["mode_of_payment"] = "Cash"
+		erpData["paid_amount"] = totalAmount
+		erpData["received_amount"] = totalAmount
+	}
+
+	return erpData
+}
+
+// ensureERPItemsExist ensures that all items exist in ERPNext before transaction
+func (s *TransactionService) ensureERPItemsExist(items []map[string]interface{}, abbr string) error {
+	log.Printf("Ensuring %d items exist in ERPNext...", len(items))
+
+	for _, item := range items {
+		itemCode, ok := item["item_code"].(string)
+		if !ok || itemCode == "" {
+			continue
+		}
+
+		itemName, _ := item["item_name"].(string)
+		if itemName == "" {
+			itemName = itemCode
+		}
+
+		// Check if item exists
+		exists, err := s.erpNextService.ItemExists(itemCode)
+		if err != nil {
+			log.Printf("Error checking if item %s exists: %v", itemCode, err)
+			continue
+		}
+
+		if !exists {
+			log.Printf("Item %s doesn't exist in ERPNext, creating...", itemCode)
+
+			// Create item in ERPNext
+			itemData := map[string]interface{}{
+				"item_code":         itemCode,
+				"item_name":         itemName,
+				"item_group":        "All Item Groups",
+				"stock_uom":         "Nos",
+				"default_warehouse": fmt.Sprintf("Stores - %s", abbr),
+				"is_stock_item":     1,
+				"is_purchase_item":  1,
+				"is_sales_item":     1,
+			}
+
+			// For asset items
+			isAsset, _ := item["is_fixed_asset"].(int)
+			if isAsset == 1 {
+				itemData["is_fixed_asset"] = 1
+				itemData["asset_category"] = "Equipment"
+			}
+
+			if err := s.erpNextService.CreateItem(itemData); err != nil {
+				log.Printf("Failed to create item %s: %v", itemCode, err)
+			} else {
+				log.Printf("Item %s created successfully", itemCode)
+			}
+		} else {
+			log.Printf("Item %s already exists in ERPNext", itemCode)
+		}
+	}
+
+	return nil
+}
+
+// ensureSupplierCustomerExists ensures supplier/customer exists in ERPNext
+func (s *TransactionService) ensureSupplierCustomerExists(txType models.TransactionType, companyName string) error {
+	if txType == models.TransactionTypePurchase {
+		// Create the supplier, we don't have a specific check function
+		log.Printf("Creating auto supplier in ERPNext if it doesn't exist...")
+		supplierData := map[string]interface{}{
+			"supplier_name":  "Finance Manager Auto-Supplier",
+			"supplier_group": "All Supplier Groups",
+			"supplier_type":  "Company",
+		}
+
+		supplierName, err := s.erpNextService.CreateDocument("Supplier", supplierData)
+		if err != nil && !strings.Contains(err.Error(), "already exists") {
+			log.Printf("Failed to create supplier: %v", err)
+			return err
+		}
+		log.Printf("Supplier result: %s", supplierName)
+	} else if txType == models.TransactionTypeSales {
+		// Create the customer, we don't have a specific check function
+		log.Printf("Creating auto customer in ERPNext if it doesn't exist...")
+		customerData := map[string]interface{}{
+			"customer_name":  "Finance Manager Auto-Customer",
+			"customer_group": "All Customer Groups",
+			"territory":      "All Territories",
+			"customer_type":  "Company",
+		}
+
+		customerName, err := s.erpNextService.CreateDocument("Customer", customerData)
+		if err != nil && !strings.Contains(err.Error(), "already exists") {
+			log.Printf("Failed to create customer: %v", err)
+			return err
+		}
+		log.Printf("Customer result: %s", customerName)
+	}
+
+	return nil
+}
+
+// autoAddStock automatically adds stock entries for items
+func (s *TransactionService) autoAddStock(docType, docName, warehouse, company string) error {
+	log.Printf("Auto-adding stock for %s: %s", docType, docName)
+
+	// We need to get the items from the document first
+	doc, err := s.erpNextService.GetDocument(docType, docName)
+	if err != nil {
+		log.Printf("Failed to get document for stock entry: %v", err)
+		return err
+	}
+
+	// The document is a map, so we can directly access the items
+	items, ok := doc["items"].([]interface{})
+	if !ok {
+		log.Printf("No items found in document")
+		return fmt.Errorf("no items found in document")
+	}
+
+	// Process each item for stock entry
+	for _, itemInterface := range items {
+		item, ok := itemInterface.(map[string]interface{})
+		if !ok {
+			continue
+		}
+
+		itemCode, _ := item["item_code"].(string)
+		qtyFloat, _ := item["qty"].(float64)
+
+		if itemCode != "" && qtyFloat > 0 {
+			stockItem := map[string]interface{}{
+				"item_code":        itemCode,
+				"stock_entry_type": "Material Receipt",
+			}
+
+			if err := s.erpNextService.CreateStockEntry(stockItem, qtyFloat, warehouse, company); err != nil {
+				log.Printf("Warning: Failed to create stock entry for item %s: %v", itemCode, err)
+			} else {
+				log.Printf("Created stock entry for item: %s, qty: %.2f", itemCode, qtyFloat)
+			}
+		}
+	}
+
+	log.Printf("Stock added successfully for %s: %s", docType, docName)
+	return nil
+}
+
+// createERPNextAssetFromItem creates an asset in ERPNext
+func (s *TransactionService) createERPNextAssetFromItem(item *models.TransactionItem, invoiceName, company string, documentDate time.Time) error {
+	log.Printf("Creating asset for item: %s", item.Name)
+
+	assetData := map[string]interface{}{
+		"doctype":                 "Asset",
+		"asset_name":              item.Description,
+		"item_code":               item.Name,
+		"company":                 company,
+		"purchase_date":           documentDate.Format("2006-01-02"),
+		"gross_purchase_amount":   item.Price * float64(item.Quantity),
+		"purchase_receipt_amount": item.Price * float64(item.Quantity),
+		"is_existing_asset":       0,
+		"calculate_depreciation":  1,
+		"available_for_use_date":  time.Now().Format("2006-01-02"),
+		"purchase_invoice":        invoiceName,
+	}
+
+	assetName, err := s.erpNextService.CreateDocument("Asset", assetData)
+	if err != nil {
+		log.Printf("Failed to create asset: %v", err)
+		return err
+	}
+
+	log.Printf("Asset created successfully for item: %s with name: %s", item.Name, assetName)
+	return nil
+}
+
+// getERPNextDocTypeShortcut returns the ERPNext document type for the shortcut workflow
+func (s *TransactionService) getERPNextDocTypeShortcut(txType models.TransactionType) (string, error) {
+	switch txType {
+	case models.TransactionTypePurchase:
+		return "Purchase Invoice", nil
+	case models.TransactionTypeSales:
+		return "Sales Invoice", nil
+	case models.TransactionTypeJournal:
+		return "Journal Entry", nil
+	default:
+		return "", fmt.Errorf("unknown transaction type: %s", txType)
+	}
+}
+
+// getERPNextDocTypeForStage returns the ERPNext document type for the given stage in the workflow
+func (s *TransactionService) getERPNextDocTypeForStage(txType models.TransactionType, stage string) (string, error) {
+	switch txType {
+	case models.TransactionTypePurchase:
+		switch stage {
+		case "order":
+			return "Purchase Order", nil
+		case "receipt":
+			return "Purchase Receipt", nil
+		case "invoice":
+			return "Purchase Invoice", nil
+		case "payment":
+			return "Payment Entry", nil
+		default:
+			return "", fmt.Errorf("unknown stage for purchase: %s", stage)
+		}
+	case models.TransactionTypeSales:
+		switch stage {
+		case "order":
+			return "Sales Order", nil
+		case "delivery":
+			return "Delivery Note", nil
+		case "invoice":
+			return "Sales Invoice", nil
+		case "payment":
+			return "Payment Entry", nil
+		default:
+			return "", fmt.Errorf("unknown stage for sales: %s", stage)
+		}
+	case models.TransactionTypeJournal:
+		return "Journal Entry", nil
+	default:
+		return "", fmt.Errorf("unknown transaction type: %s", txType)
+	}
+}
