@@ -534,6 +534,11 @@ func (h *TransactionHandler) RecordTransaction(c *gin.Context) {
 			Description string     `json:"description"`
 			ItemCode    string     `json:"itemCode"`
 			RequiredBy  *time.Time `json:"required_by"` // Tanggal required_by
+
+			// Asset-specific fields
+			IsAsset          bool   `json:"isAsset"`
+			AssetName        string `json:"assetName,omitempty"`
+			UsefulLifeMonths int    `json:"usefulLifeMonths,omitempty"`
 		} `json:"items" binding:"required"`
 
 		// ENHANCED Manufacturing-specific fields for Option 1 workflow
@@ -597,7 +602,7 @@ func (h *TransactionHandler) RecordTransaction(c *gin.Context) {
 		return
 	}
 
-	// Konversi input.Items ke []models.TransactionItem dengan field RequiredBy
+	// Konversi input.Items ke []models.TransactionItem dengan field RequiredBy dan Asset
 	var items []models.TransactionItem
 	for _, item := range input.Items {
 		var requiredBy *time.Time
@@ -616,6 +621,11 @@ func (h *TransactionHandler) RecordTransaction(c *gin.Context) {
 			Description: item.Description,
 			ItemCode:    item.ItemCode,
 			RequiredBy:  requiredBy, // RequiredBy should be *time.Time
+
+			// Asset-specific fields
+			IsAsset:          item.IsAsset,
+			AssetName:        item.AssetName,
+			UsefulLifeMonths: item.UsefulLifeMonths,
 		})
 	}
 
