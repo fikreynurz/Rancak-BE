@@ -1163,7 +1163,27 @@ func (s *TransactionService) submitToERPNext(tx *models.Transaction) (string, st
 		return "", "", errors.New("cannot submit transaction without items")
 	}
 
-	docType := getERPNextDocType(tx.Type)
+	// Check if this transaction has any asset items
+	hasAssetItems := false
+	for i, item := range tx.Items {
+		if item.IsAsset {
+			hasAssetItems = true
+			log.Printf("🔍 Asset item detected at index %d: %s (ItemCode: %s)",
+				i, item.Name, item.ItemCode)
+		}
+	}
+
+	// Determine document type based on transaction type and whether it contains assets
+	var docType string
+	if tx.Type == models.TransactionTypePurchase && hasAssetItems {
+		// For asset purchases, we start with a Purchase Receipt first
+		docType = "Purchase Receipt"
+		log.Printf("🏢 Asset purchase detected. Using special workflow starting with Purchase Receipt")
+	} else {
+		// For regular transactions, use the standard document type
+		docType = getERPNextDocType(tx.Type)
+		log.Printf("📝 Regular transaction. Using standard workflow with %s", docType)
+	}
 
 	if tx.Company.Name == "" {
 		return "", "", errors.New("transaction must have a valid company")
@@ -1277,15 +1297,141 @@ func (s *TransactionService) submitToERPNext(tx *models.Transaction) (string, st
 	// Setelah Purchase Invoice berhasil disubmit, periksa apakah ada item aset yang perlu dibuat.
 	if docType == "Purchase Invoice" {
 		log.Printf("Checking for asset items in transaction %d", tx.ID)
-		for _, item := range tx.Items {
-			if item.IsAsset {
-				log.Printf("Found asset item: %s. Creating asset in ERPNext.", item.Name)
-				err := s.createERPNextAssetFromItem(&item, docName, companyName, tx.DocumentDate)
-				if err != nil {
-					log.Printf("⚠️ WARNING: Failed to create Asset doc for item %s: %v", item.Name, err)
+		// For non-asset purchase workflow, create asset documents directly after Purchase Invoice
+		assetCreationAttempted := false
+
+		// Debug: Print all items in the transaction
+		log.Printf("🔍 DEBUG: Transaction has %d items", len(tx.Items))
+		for i, item := range tx.Items {
+			log.Printf("🔍 DEBUG: Item %d: Name=%s, ItemCode=%s, IsAsset=%v",
+				i, item.Name, item.ItemCode, item.IsAsset)
+		}
+
+		// Check if ERPNext response indicates items are fixed assets
+		erpnextResponse, err := s.erpNextService.GetDocument(docType, docName)
+		if err != nil {
+			log.Printf("❌ WARNING: Failed to retrieve Purchase Invoice from ERPNext for asset check: %v", err)
+		} else {
+			log.Printf("✅ Successfully retrieved Purchase Invoice from ERPNext")
+			if items, ok := erpnextResponse["items"].([]interface{}); ok {
+				log.Printf("🔍 DEBUG: ERPNext response has %d items", len(items))
+				for i, itemInterface := range items {
+					if item, ok := itemInterface.(map[string]interface{}); ok {
+						isFixedAsset := 0
+						if fixedAsset, ok := item["is_fixed_asset"].(float64); ok {
+							isFixedAsset = int(fixedAsset)
+						} else if fixedAsset, ok := item["is_fixed_asset"].(int); ok {
+							isFixedAsset = fixedAsset
+						}
+						log.Printf("🔍 DEBUG: ERPNext item %d: Name=%v, ItemCode=%v, is_fixed_asset=%v",
+							i, item["item_name"], item["item_code"], isFixedAsset)
+
+						// If ERPNext says it's an asset but our records don't, fix the mismatch
+						if isFixedAsset == 1 {
+							itemCode := ""
+							if ic, ok := item["item_code"].(string); ok {
+								itemCode = ic
+							}
+
+							// Find the matching item in our transaction
+							for _, txItem := range tx.Items {
+								if txItem.ItemCode == itemCode {
+									if !txItem.IsAsset {
+										log.Printf("⚠️ WARNING: Item %s is marked as fixed asset in ERPNext but not in our records. Creating asset.", itemCode)
+										err := s.createERPNextAssetFromItem(&txItem, docName, companyName, tx.DocumentDate)
+										if err != nil {
+											log.Printf("❌ WARNING: Failed to create Asset doc for auto-detected item %s: %v", txItem.Name, err)
+										} else {
+											log.Printf("✅ Successfully created Asset document for auto-detected item: %s", txItem.Name)
+											assetCreationAttempted = true
+										}
+										break
+									}
+								}
+							}
+						}
+					}
 				}
 			}
 		}
+
+		for i, item := range tx.Items {
+			if item.IsAsset {
+				assetCreationAttempted = true
+				log.Printf("🏗️ Direct workflow: Creating asset document for item %d: %s (IsAsset=%v)",
+					i, item.Name, item.IsAsset)
+				err := s.createERPNextAssetFromItem(&item, docName, companyName, tx.DocumentDate)
+				if err != nil {
+					log.Printf("⚠️ WARNING: Failed to create Asset doc for item %s: %v", item.Name, err)
+				} else {
+					log.Printf("✅ Successfully created Asset document for item: %s", item.Name)
+				}
+			}
+		}
+
+		// Check if we expected to create assets but didn't
+		if hasAssetItems && !assetCreationAttempted {
+			log.Printf("⚠️ WARNING: Transaction had asset items but no asset creation was attempted in direct workflow. Check item.IsAsset flags.")
+		}
+	} // If this was a Purchase Receipt for assets, continue with Purchase Invoice
+	if docType == "Purchase Receipt" && tx.Type == models.TransactionTypePurchase {
+		log.Printf("✅ Purchase Receipt created and submitted. Continuing with Purchase Invoice for asset workflow")
+
+		// Create Purchase Invoice referencing the Purchase Receipt
+		piDocType := "Purchase Invoice"
+		piData := s.prepareERPNextDoc(tx, piDocType, items, companyName, abbr, totalAmount)
+
+		// Add reference to the Purchase Receipt
+		piData["update_stock"] = 0 // Don't update stock again, already done by Purchase Receipt
+		piData["items"] = s.addPurchaseReceiptReferencesToItems(items, docName)
+
+		log.Printf("Creating Purchase Invoice referencing Purchase Receipt: %s", docName)
+		piDocName, piErr := s.erpNextService.CreateDocument(piDocType, piData)
+		if piErr != nil {
+			log.Printf("❌ Failed to create Purchase Invoice from Purchase Receipt: %v", piErr)
+			return docType, docName, fmt.Errorf("asset workflow incomplete, Purchase Invoice creation failed: %w", piErr)
+		}
+
+		// Submit Purchase Invoice
+		piSubmitErr := s.erpNextService.SubmitDocument(piDocType, piDocName)
+		if piSubmitErr != nil {
+			log.Printf("❌ Failed to submit Purchase Invoice: %v", piSubmitErr)
+			return docType, docName, fmt.Errorf("asset workflow incomplete, Purchase Invoice submission failed: %w", piSubmitErr)
+		}
+
+		log.Printf("✅ Successfully created and submitted Purchase Invoice: %s", piDocName)
+
+		// Create Payment Entry for the Purchase Invoice
+		log.Printf("Creating automatic Payment Entry for Purchase Invoice: %s", piDocName)
+		paymentEntryName, paymentErr := s.createAutomaticPaymentEntry(piDocType, piDocName, companyName, abbr, totalAmount)
+		if paymentErr != nil {
+			log.Printf("⚠️ Warning: Failed to create automatic Payment Entry: %v", paymentErr)
+		} else {
+			log.Printf("✅ Automatic Payment Entry created and submitted: %s", paymentEntryName)
+		}
+
+		// Create Asset documents for each asset item
+		assetCreationAttempted := false
+		for i, item := range tx.Items {
+			if item.IsAsset {
+				assetCreationAttempted = true
+				log.Printf("🏗️ Attempting to create Asset document for item %d: %s (IsAsset=%v)",
+					i, item.Name, item.IsAsset)
+				err := s.createERPNextAssetFromItem(&item, piDocName, companyName, tx.DocumentDate)
+				if err != nil {
+					log.Printf("⚠️ WARNING: Failed to create Asset doc for item %s: %v", item.Name, err)
+				} else {
+					log.Printf("✅ Successfully created Asset document for item: %s", item.Name)
+				}
+			}
+		}
+
+		if hasAssetItems && !assetCreationAttempted {
+			log.Printf("⚠️ WARNING: Transaction had asset items but no asset creation was attempted. This indicates a potential bug.")
+		}
+
+		// Return the Purchase Invoice info as the final document
+		return piDocType, piDocName, nil
 	}
 
 	log.Printf("✅ Successfully submitted transaction %d to ERPNext as %s: %s", tx.ID, docType, docName)
@@ -1405,15 +1551,40 @@ func (s *TransactionService) generateAbbrFromCompanyName(companyName string) str
 }
 
 func (s *TransactionService) prepareERPNextItems(srcItems []models.TransactionItem, abbr, defaultWarehouse string, companyBusinessType string, docType string) []map[string]interface{} {
+	log.Printf("🔍 DEBUG: prepareERPNextItems called with %d items", len(srcItems))
+
+	// Debug: Print source items
+	for i, item := range srcItems {
+		log.Printf("🔍 DEBUG: Source item %d: Name=%s, ItemCode=%s, IsAsset=%v",
+			i, item.Name, item.ItemCode, item.IsAsset)
+	}
+
 	items := s.convertItemsToERPNextFormat(srcItems)
+
+	// Debug: Print converted items
+	log.Printf("🔍 DEBUG: convertItemsToERPNextFormat returned %d items", len(items))
+	for i, item := range items {
+		isAsset, hasIsAsset := item["IsAsset"].(bool)
+		isFixedAsset := item["is_fixed_asset"]
+
+		log.Printf("🔍 DEBUG: Converted item %d: Name=%v, ItemCode=%v, IsAsset=%v (exists=%v), is_fixed_asset=%v",
+			i, item["item_name"], item["item_code"], isAsset, hasIsAsset, isFixedAsset)
+	}
+
 	for _, item := range items {
 		if _, ok := item["warehouse"]; !ok {
 			item["warehouse"] = defaultWarehouse
 		}
-		// Jika item adalah aset, pastikan item di ERPNext juga ditandai sebagai aset.
-		// Asumsikan ada field `IsAsset` di `srcItems`
+
+		// Improve asset detection and flagging in ERPNext format
 		if isAsset, ok := item["IsAsset"].(bool); ok && isAsset {
+			log.Printf("🔍 Preparing item for ERPNext: %s (marked as fixed asset)", item["item_name"])
+			// Ensure asset is properly marked in ERPNext format - must use 1 not true for ERPNext API
 			item["is_fixed_asset"] = 1
+
+			// Log the item details for debugging
+			log.Printf("📦 Asset item details: Item Code=%v, Name=%v, is_fixed_asset=%v",
+				item["item_code"], item["item_name"], item["is_fixed_asset"])
 		}
 
 		// Set account fields dinamis berdasarkan business type dan document type
@@ -1816,6 +1987,8 @@ func (s *TransactionService) createAutomaticPaymentEntry(docType, docName, compa
 }
 
 // getERPNextDocType menentukan jenis dokumen ERPNext berdasarkan tipe transaksi
+// Catatan: Khusus untuk tipe Purchase dengan asset items, gunakan Purchase Receipt
+// sebagai starting point, diikuti Purchase Invoice - lihat submitToERPNext
 func getERPNextDocType(txType models.TransactionType) string {
 	switch txType {
 	case models.TransactionTypePurchase:
@@ -1866,7 +2039,15 @@ func (s *TransactionService) convertItemsToERPNextFormat(items []models.Transact
 			"conversion_factor": 1.0, // Default conversion factor
 			"discount_amount":   item.Discount,
 			"amount":            item.Total,
+			"is_fixed_asset":    item.IsAsset, // Transfer IsAsset flag to ERPNext format
+			"IsAsset":           item.IsAsset, // Also add to our custom field for internal use
 			// Account fields will be set in prepareERPNextItems (dinamis by abbr)
+		}
+
+		// If it's an asset, add additional asset properties
+		if item.IsAsset {
+			log.Printf("🔍 Item %s is marked as a fixed asset", item.Name)
+			result[i]["asset_category"] = getDefaultIfEmpty(item.AssetCategory, "Office Equipment")
 		}
 
 		// stock_received_but_not_billed will be set in prepareERPNextItems
@@ -1957,6 +2138,26 @@ func (s *TransactionService) ResolveClarification(txID uint) error {
 	return nil
 }
 
+// addPurchaseReceiptReferencesToItems adds Purchase Receipt references to items for Purchase Invoice
+func (s *TransactionService) addPurchaseReceiptReferencesToItems(items []map[string]interface{}, purchaseReceiptName string) []map[string]interface{} {
+	result := make([]map[string]interface{}, len(items))
+
+	for i, item := range items {
+		// Create a copy of the original item
+		newItem := make(map[string]interface{})
+		for k, v := range item {
+			newItem[k] = v
+		}
+
+		// Add Purchase Receipt reference
+		newItem["purchase_receipt"] = purchaseReceiptName
+
+		result[i] = newItem
+	}
+
+	return result
+}
+
 // validateTransactionTypeForCompany validates if a transaction type is allowed for a company based on its settings
 func (s *TransactionService) validateTransactionTypeForCompany(txType models.TransactionType, company models.Company) error {
 	if !company.MaintainStock {
@@ -2007,7 +2208,13 @@ func (s *TransactionService) validateTransactionTypeForCompany(txType models.Tra
 // createERPNextAssetFromItem membuat dokumen Asset di ERPNext dari item transaksi
 // yang telah dibeli melalui Purchase Invoice.
 func (s *TransactionService) createERPNextAssetFromItem(item *models.TransactionItem, purchaseInvoice, company string, purchaseDate time.Time) error {
-	log.Printf("🏗️ Creating Asset document for Item Code: %s", item.ItemCode)
+	log.Printf("🏗️ Creating Asset document for Item Code: %s (IsAsset=%v)", item.ItemCode, item.IsAsset)
+
+	// Double-check that this item is truly an asset
+	if !item.IsAsset {
+		log.Printf("⚠️ Warning: createERPNextAssetFromItem called for non-asset item: %s. Skipping.", item.Name)
+		return fmt.Errorf("cannot create asset document for non-asset item: %s", item.Name)
+	}
 
 	// Get company abbreviation for asset category creation
 	abbr := s.getCompanyAbbrWithFallback(company)
@@ -2024,16 +2231,23 @@ func (s *TransactionService) createERPNextAssetFromItem(item *models.Transaction
 		return fmt.Errorf("failed to ensure asset category exists: %v", err)
 	}
 
+	// Determine asset name - use provided asset name or fall back to item name
+	assetName := item.AssetName
+	if assetName == "" {
+		assetName = item.Name
+	}
+
 	// 1. Siapkan data untuk dokumen Asset
 	assetData := map[string]interface{}{
 		"doctype":               "Asset",
-		"asset_name":            item.AssetName, // Nama aset spesifik, e.g., "Laptop Dell Kantor"
+		"asset_name":            assetName, // Nama aset spesifik, e.g., "Laptop Dell Kantor"
 		"item_code":             item.ItemCode,
 		"company":               company,
 		"purchase_invoice":      purchaseInvoice,
 		"purchase_date":         purchaseDate.Format("2006-01-02"),
 		"gross_purchase_amount": item.Total,
 		"asset_category":        standardAssetCategory, // Always use standardized category
+		"location":              "Rancak - Kantor",     // Default location as specified
 		// Informasi Depresiasi
 		"calculate_depreciation":        1,
 		"available_for_use_date":        purchaseDate.Format("2006-01-02"),
@@ -2048,6 +2262,12 @@ func (s *TransactionService) createERPNextAssetFromItem(item *models.Transaction
 		assetData["depreciation_method"] = item.DepreciationMethod
 	} else {
 		assetData["depreciation_method"] = "Straight Line"
+	}
+
+	// Use default useful life if not specified
+	if item.UsefulLifeMonths <= 0 {
+		assetData["total_number_of_depreciations"] = 48 // Default to 4 years (48 months)
+		log.Printf("⚠️ No useful life specified for asset, using default: 48 months")
 	}
 
 	log.Printf("📄 Asset data prepared: %+v", assetData)
