@@ -1338,7 +1338,11 @@ func (s *TransactionService) submitToERPNext(tx *models.Transaction) (string, st
 								if txItem.ItemCode == itemCode {
 									if !txItem.IsAsset {
 										log.Printf("⚠️ WARNING: Item %s is marked as fixed asset in ERPNext but not in our records. Creating asset.", itemCode)
-										err := s.createERPNextAssetFromItem(&txItem, docName, companyName, tx.DocumentDate)
+										// Create a copy of the item to avoid modifying the original
+										itemCopy := txItem
+										// Temporarily mark it as an asset for the asset creation function
+										itemCopy.IsAsset = true
+										err := s.createERPNextAssetFromItem(&itemCopy, docName, companyName, tx.DocumentDate)
 										if err != nil {
 											log.Printf("❌ WARNING: Failed to create Asset doc for auto-detected item %s: %v", txItem.Name, err)
 										} else {
@@ -1571,6 +1575,8 @@ func (s *TransactionService) prepareERPNextItems(srcItems []models.TransactionIt
 			i, item["item_name"], item["item_code"], isAsset, hasIsAsset, isFixedAsset)
 	}
 
+	// Count total assets for validation
+	assetCount := 0
 	for _, item := range items {
 		if _, ok := item["warehouse"]; !ok {
 			item["warehouse"] = defaultWarehouse
@@ -1578,9 +1584,20 @@ func (s *TransactionService) prepareERPNextItems(srcItems []models.TransactionIt
 
 		// Improve asset detection and flagging in ERPNext format
 		if isAsset, ok := item["IsAsset"].(bool); ok && isAsset {
-			log.Printf("🔍 Preparing item for ERPNext: %s (marked as fixed asset)", item["item_name"])
-			// Ensure asset is properly marked in ERPNext format - must use 1 not true for ERPNext API
-			item["is_fixed_asset"] = 1
+			assetCount++
+			log.Printf("🏢 Asset detected: %s (marked as fixed asset)", item["item_name"])
+
+			// ERPNext uses numeric 1 for fixed assets, not boolean true
+			if fixedAsset, ok := item["is_fixed_asset"].(int); ok {
+				if fixedAsset != 1 {
+					log.Printf("⚠️ Fixing asset flag: Changing is_fixed_asset from %v to 1 for item %s",
+						fixedAsset, item["item_name"])
+					item["is_fixed_asset"] = 1
+				}
+			} else {
+				log.Printf("⚠️ Setting is_fixed_asset to 1 for item %s", item["item_name"])
+				item["is_fixed_asset"] = 1
+			}
 
 			// Log the item details for debugging
 			log.Printf("📦 Asset item details: Item Code=%v, Name=%v, is_fixed_asset=%v",
@@ -2039,14 +2056,15 @@ func (s *TransactionService) convertItemsToERPNextFormat(items []models.Transact
 			"conversion_factor": 1.0, // Default conversion factor
 			"discount_amount":   item.Discount,
 			"amount":            item.Total,
-			"is_fixed_asset":    item.IsAsset, // Transfer IsAsset flag to ERPNext format
-			"IsAsset":           item.IsAsset, // Also add to our custom field for internal use
+			"is_fixed_asset":    0,            // Default to 0 (not an asset)
+			"IsAsset":           item.IsAsset, // Keep a record of the IsAsset flag for internal use
 			// Account fields will be set in prepareERPNextItems (dinamis by abbr)
 		}
 
 		// If it's an asset, add additional asset properties
 		if item.IsAsset {
 			log.Printf("🔍 Item %s is marked as a fixed asset", item.Name)
+			result[i]["is_fixed_asset"] = 1 // Set to 1 (numeric) for ERPNext compatibility
 			result[i]["asset_category"] = getDefaultIfEmpty(item.AssetCategory, "Office Equipment")
 		}
 
@@ -2210,13 +2228,36 @@ func (s *TransactionService) validateTransactionTypeForCompany(txType models.Tra
 func (s *TransactionService) createERPNextAssetFromItem(item *models.TransactionItem, purchaseInvoice, company string, purchaseDate time.Time) error {
 	log.Printf("🏗️ Creating Asset document for Item Code: %s (IsAsset=%v)", item.ItemCode, item.IsAsset)
 
-	// Double-check that this item is truly an asset
+	// For ERPNext auto-detected assets: The calling code might force asset creation
+	// even when item.IsAsset=false, so we'll check if this is coming from the ERPNext detection
+	isForceCreate := false
 	if !item.IsAsset {
-		log.Printf("⚠️ Warning: createERPNextAssetFromItem called for non-asset item: %s. Skipping.", item.Name)
-		return fmt.Errorf("cannot create asset document for non-asset item: %s", item.Name)
-	}
+		// Look up the item in ERPNext to see if it's marked as a fixed asset there
+		erpnextItem, err := s.erpNextService.GetDocument("Item", item.ItemCode)
+		if err == nil {
+			// Check if the item is marked as a fixed asset in ERPNext
+			if isFixedAsset, ok := erpnextItem["is_fixed_asset"].(float64); ok && isFixedAsset == 1 {
+				log.Printf("✅ Item %s is marked as fixed asset in ERPNext, proceeding with asset creation", item.ItemCode)
+				isForceCreate = true
+				// Temporarily set IsAsset to true for this item instance for the asset creation process
+				item.IsAsset = true
+				log.Printf("🔄 Temporarily changed item.IsAsset from false to true for asset creation")
+			} else if isFixedAsset, ok := erpnextItem["is_fixed_asset"].(int); ok && isFixedAsset == 1 {
+				log.Printf("✅ Item %s is marked as fixed asset in ERPNext, proceeding with asset creation", item.ItemCode)
+				isForceCreate = true
+				// Temporarily set IsAsset to true for this item instance for the asset creation process
+				item.IsAsset = true
+				log.Printf("🔄 Temporarily changed item.IsAsset from false to true for asset creation")
+			}
+		} else {
+			log.Printf("⚠️ Could not check if item is marked as fixed asset in ERPNext: %v", err)
+		}
 
-	// Get company abbreviation for asset category creation
+		if !isForceCreate {
+			log.Printf("⚠️ Warning: createERPNextAssetFromItem called for non-asset item: %s. Skipping.", item.Name)
+			return fmt.Errorf("cannot create asset document for non-asset item: %s", item.Name)
+		}
+	} // Get company abbreviation for asset category creation
 	abbr := s.getCompanyAbbrWithFallback(company)
 	log.Printf("📋 Company abbreviation: %s", abbr)
 
@@ -2237,6 +2278,16 @@ func (s *TransactionService) createERPNextAssetFromItem(item *models.Transaction
 		assetName = item.Name
 	}
 
+	// Get the default depreciation period for this company if not specified in the item
+	defaultDepreciationPeriod := s.getAssetDepreciationPeriod(company)
+
+	// Use the item's specified useful life if available, otherwise use the default
+	assetDepreciationPeriod := item.UsefulLifeMonths
+	if assetDepreciationPeriod <= 0 {
+		assetDepreciationPeriod = defaultDepreciationPeriod
+		log.Printf("⚠️ No useful life specified for asset, using default: %d months", defaultDepreciationPeriod)
+	}
+
 	// 1. Siapkan data untuk dokumen Asset
 	assetData := map[string]interface{}{
 		"doctype":               "Asset",
@@ -2253,8 +2304,8 @@ func (s *TransactionService) createERPNextAssetFromItem(item *models.Transaction
 		"available_for_use_date":        purchaseDate.Format("2006-01-02"),
 		"is_existing_asset":             0,
 		"depreciation_start_date":       purchaseDate.Format("2006-01-02"),
-		"total_number_of_depreciations": item.UsefulLifeMonths, // e.g., 36 (untuk 3 tahun)
-		"frequency_of_depreciation":     1,                     // Depresiasi per bulan
+		"total_number_of_depreciations": assetDepreciationPeriod, // Using dynamic value
+		"frequency_of_depreciation":     1,                       // Depresiasi per bulan
 	}
 
 	// Set depreciation method if specified, otherwise use default
@@ -2264,10 +2315,20 @@ func (s *TransactionService) createERPNextAssetFromItem(item *models.Transaction
 		assetData["depreciation_method"] = "Straight Line"
 	}
 
-	// Use default useful life if not specified
-	if item.UsefulLifeMonths <= 0 {
-		assetData["total_number_of_depreciations"] = 48 // Default to 4 years (48 months)
-		log.Printf("⚠️ No useful life specified for asset, using default: 48 months")
+	// Get the depreciation method to use
+	depreciationMethod := "Straight Line"
+	if item.DepreciationMethod != "" {
+		depreciationMethod = item.DepreciationMethod
+	}
+
+	// Add finance_books - this is required by ERPNext for asset creation
+	assetData["finance_books"] = []map[string]interface{}{
+		{
+			"depreciation_method":           depreciationMethod,
+			"total_number_of_depreciations": assetDepreciationPeriod,
+			"frequency_of_depreciation":     1,
+			"depreciation_start_date":       purchaseDate.Format("2006-01-02"),
+		},
 	}
 
 	log.Printf("📄 Asset data prepared: %+v", assetData)
@@ -2275,7 +2336,15 @@ func (s *TransactionService) createERPNextAssetFromItem(item *models.Transaction
 	// 2. Buat dokumen Asset di ERPNext
 	assetName, err := s.erpNextService.CreateDocument("Asset", assetData)
 	if err != nil {
-		log.Printf("❌ Failed to create Asset doc for item %s. Data: %+v, Error: %v", item.ItemCode, assetData, err)
+		log.Printf("❌ Failed to create Asset doc for item %s. Error: %v", item.ItemCode, err)
+		log.Printf("🔍 Asset data that failed: %+v", assetData)
+
+		// Check if the error is about depreciation details
+		if strings.Contains(err.Error(), "depreciation details") {
+			log.Printf("⚠️ ERPNext requires depreciation details. Check if finance_books is properly configured.")
+			return fmt.Errorf("failed to create asset document in ERPNext (missing depreciation details): %w", err)
+		}
+
 		return fmt.Errorf("failed to create asset document in ERPNext: %w", err)
 	}
 	log.Printf("✅ Successfully created Asset document: %s", assetName)
@@ -2305,12 +2374,16 @@ func (s *TransactionService) ensureAssetCategoryExists(categoryName, companyName
 	// Asset Category doesn't exist, create it
 	log.Printf("🔄 Creating Asset Category '%s' in ERPNext...", categoryName)
 
+	// Get default depreciation period from system configuration or use a sensible default
+	depreciationPeriod := s.getAssetDepreciationPeriod(companyName)
+	log.Printf("📊 Using depreciation period of %d months for new asset category", depreciationPeriod)
+
 	// Prepare Asset Category data
 	assetCategoryData := map[string]interface{}{
 		"doctype":                       "Asset Category",
 		"asset_category_name":           categoryName,
 		"depreciation_method":           "Straight Line",
-		"total_number_of_depreciations": 48, // Default 4 years (48 months)
+		"total_number_of_depreciations": depreciationPeriod, // Use the configurable period
 		"accounts": []map[string]interface{}{
 			{
 				"company_name":                     companyName,
@@ -2328,6 +2401,37 @@ func (s *TransactionService) ensureAssetCategoryExists(categoryName, companyName
 
 	log.Printf("✅ Successfully created Asset Category '%s'", categoryName)
 	return nil
+}
+
+// getAssetDepreciationPeriod returns the default depreciation period in months for assets
+// This can be configured based on company policy, asset type, or a global setting
+func (s *TransactionService) getAssetDepreciationPeriod(companyName string) int {
+	// Default fallback is 48 months (4 years) if no configuration exists
+	defaultPeriod := 48
+
+	// First try to get a company-specific setting from the database
+	var deprecSetting struct {
+		DepreciationMonths int
+	}
+
+	// Check if we have a company-specific setting in the settings table
+	err := s.db.Raw("SELECT value as depreciation_months FROM settings WHERE company = ? AND key = 'default_depreciation_months' LIMIT 1",
+		companyName).Scan(&deprecSetting).Error
+
+	if err == nil && deprecSetting.DepreciationMonths > 0 {
+		return deprecSetting.DepreciationMonths
+	}
+
+	// Then check if we have a global setting
+	err = s.db.Raw("SELECT value as depreciation_months FROM settings WHERE key = 'global_depreciation_months' AND company = '' LIMIT 1").
+		Scan(&deprecSetting).Error
+
+	if err == nil && deprecSetting.DepreciationMonths > 0 {
+		return deprecSetting.DepreciationMonths
+	}
+
+	// If no database settings, fallback to the default value
+	return defaultPeriod
 }
 
 // UpdateManufacturingFields updates manufacturing-specific fields for a transaction
