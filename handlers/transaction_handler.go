@@ -35,7 +35,7 @@ func NewTransactionHandler(transactionService *services.TransactionService, quot
 func (h *TransactionHandler) CreateTransaction(c *gin.Context) {
 	var input struct {
 		Type        models.TransactionType `json:"type" binding:"required"`
-		Description string                 `json:"description" binding:"required"`
+		Description string                 `json:"description"`
 	}
 
 	if err := c.ShouldBindJSON(&input); err != nil {
