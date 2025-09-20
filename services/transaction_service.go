@@ -2403,6 +2403,435 @@ func (s *TransactionService) ensureAssetCategoryExists(categoryName, companyName
 	return nil
 }
 
+// ensureWarehouseExists memastikan bahwa warehouse sudah ada di ERPNext
+func (s *TransactionService) ensureWarehouseExists(warehouseName, companyName string) error {
+	// Check if warehouse exists
+	_, err := s.erpNextService.GetDocument("Warehouse", warehouseName)
+	if err == nil {
+		log.Printf("✅ Warehouse '%s' already exists", warehouseName)
+		return nil
+	}
+
+	// Warehouse doesn't exist, create it
+	log.Printf("🔄 Creating warehouse '%s' in ERPNext...", warehouseName)
+
+	// Extract warehouse type from name
+	warehouseType := "Stores"
+	if strings.Contains(strings.ToLower(warehouseName), "finished goods") {
+		warehouseType = "Finished Goods"
+	} else if strings.Contains(strings.ToLower(warehouseName), "work in progress") {
+		warehouseType = "Work In Progress"
+	} else if strings.Contains(strings.ToLower(warehouseName), "raw material") {
+		warehouseType = "Raw Material"
+	}
+
+	warehouseData := map[string]interface{}{
+		"doctype":        "Warehouse",
+		"warehouse_name": strings.TrimSuffix(warehouseName, fmt.Sprintf(" - %s", s.getCompanyAbbrWithFallback(companyName))),
+		"company":        companyName,
+		"warehouse_type": warehouseType,
+		"is_group":       0,
+		"account":        "", // ERPNext will auto-assign the appropriate account
+	}
+
+	_, err = s.erpNextService.CreateDocument("Warehouse", warehouseData)
+	if err != nil {
+		return fmt.Errorf("failed to create warehouse '%s': %w", warehouseName, err)
+	}
+
+	log.Printf("✅ Successfully created warehouse '%s'", warehouseName)
+	return nil
+}
+
+// createWorkOrder membuat Work Order di ERPNext berdasarkan BOM
+func (s *TransactionService) createWorkOrder(
+	tx models.Transaction,
+	bomRef, finishedGoodItem string,
+	productionQty float64,
+	sourceWarehouse, targetWarehouse, wipWarehouse string) (string, error) {
+
+	log.Printf("🏭 Creating Work Order for BOM: %s, Item: %s, Qty: %.2f",
+		bomRef, finishedGoodItem, productionQty)
+
+	// Hitung tanggal mulai dan selesai (default hari ini dan besok)
+	startDate := time.Now().Format("2006-01-02")
+	endDate := time.Now().AddDate(0, 0, 1).Format("2006-01-02")
+
+	// Siapkan data Work Order
+	workOrderData := map[string]interface{}{
+		"doctype":                "Work Order",
+		"company":                tx.Company.Name,
+		"bom_no":                 bomRef,
+		"production_item":        finishedGoodItem,
+		"qty":                    productionQty,
+		"source_warehouse":       sourceWarehouse,
+		"fg_warehouse":           targetWarehouse, // Finished Goods warehouse
+		"wip_warehouse":          wipWarehouse,    // Work In Progress warehouse
+		"planned_start_date":     startDate,
+		"expected_delivery_date": endDate,
+		"stock_uom":              "Nos", // Default UOM, bisa diganti sesuai kebutuhan
+	}
+
+	// Buat Work Order di ERPNext
+	workOrderName, err := s.erpNextService.CreateDocument("Work Order", workOrderData)
+	if err != nil {
+		return "", fmt.Errorf("failed to create Work Order: %w", err)
+	}
+
+	// Submit Work Order
+	err = s.erpNextService.SubmitDocument("Work Order", workOrderName)
+	if err != nil {
+		return workOrderName, fmt.Errorf("work order created but submission failed: %w", err)
+	}
+
+	log.Printf("✅ Work Order created and submitted: %s", workOrderName)
+	return workOrderName, nil
+}
+
+// createMaterialTransfer membuat Stock Entry untuk material transfer for manufacture
+func (s *TransactionService) createMaterialTransfer(workOrderName, companyName, sourceWarehouse, targetWarehouse string) (string, error) {
+	log.Printf("🔄 Creating Material Transfer for Work Order: %s", workOrderName)
+
+	// Dapatkan detail Work Order untuk referensi saja
+	_, err := s.erpNextService.GetDocument("Work Order", workOrderName)
+	if err != nil {
+		return "", fmt.Errorf("failed to get Work Order details: %w", err)
+	}
+
+	// Siapkan Stock Entry untuk material transfer
+	stockEntryData := map[string]interface{}{
+		"doctype":          "Stock Entry",
+		"stock_entry_type": "Material Transfer for Manufacture",
+		"company":          companyName,
+		"posting_date":     time.Now().Format("2006-01-02"),
+		"from_warehouse":   sourceWarehouse,
+		"to_warehouse":     targetWarehouse,
+		"work_order":       workOrderName,
+	}
+
+	// Buat Stock Entry
+	stockEntryName, err := s.erpNextService.CreateDocument("Stock Entry", stockEntryData)
+	if err != nil {
+		return "", fmt.Errorf("failed to create Material Transfer Stock Entry: %w", err)
+	}
+
+	// Get items secara manual jika ERPNext API tidak mendukung RunDocMethod
+	items, err := s.getItemsForStockEntry(workOrderName, "Material Transfer for Manufacture")
+	if err != nil {
+		log.Printf("⚠️ Warning: Failed to get items for Material Transfer: %v", err)
+		// Tidak perlu hapus, kita akan update secara manual
+	} else {
+		// Update stock entry dengan item yang benar menggunakan fungsi yang sudah dibuat
+		if err := s.updateERPNextStockEntryItems(stockEntryName, items); err != nil {
+			log.Printf("⚠️ Warning: Failed to update Stock Entry items: %v", err)
+		}
+	}
+
+	// Submit Stock Entry
+	err = s.erpNextService.SubmitDocument("Stock Entry", stockEntryName)
+	if err != nil {
+		return stockEntryName, fmt.Errorf("material transfer created but submission failed: %w", err)
+	}
+
+	log.Printf("✅ Material Transfer Stock Entry created and submitted: %s", stockEntryName)
+	return stockEntryName, nil
+}
+
+// createManufactureEntry membuat Stock Entry untuk proses manufaktur
+func (s *TransactionService) createManufactureEntry(workOrderName, companyName, sourceWarehouse, targetWarehouse string) (string, error) {
+	log.Printf("🏭 Creating Manufacture Entry for Work Order: %s", workOrderName)
+
+	// Siapkan Stock Entry untuk manufacture
+	stockEntryData := map[string]interface{}{
+		"doctype":          "Stock Entry",
+		"stock_entry_type": "Manufacture",
+		"company":          companyName,
+		"posting_date":     time.Now().Format("2006-01-02"),
+		"from_warehouse":   sourceWarehouse,
+		"to_warehouse":     targetWarehouse,
+		"work_order":       workOrderName,
+	}
+
+	// Buat Stock Entry
+	stockEntryName, err := s.erpNextService.CreateDocument("Stock Entry", stockEntryData)
+	if err != nil {
+		return "", fmt.Errorf("failed to create Manufacture Stock Entry: %w", err)
+	}
+
+	// Get items secara manual
+	items, err := s.getItemsForStockEntry(workOrderName, "Manufacture")
+	if err != nil {
+		log.Printf("⚠️ Warning: Failed to get items for Manufacture Entry: %v", err)
+	} else {
+		// Update stock entry dengan item yang benar - panggil API ERPNext langsung
+		// Karena UpdateDocument mungkin belum ada di ERPNextService
+		if err := s.updateERPNextStockEntryItems(stockEntryName, items); err != nil {
+			log.Printf("⚠️ Warning: Failed to update Stock Entry items: %v", err)
+		}
+	}
+
+	// Submit Stock Entry
+	err = s.erpNextService.SubmitDocument("Stock Entry", stockEntryName)
+	if err != nil {
+		return stockEntryName, fmt.Errorf("manufacture entry created but submission failed: %w", err)
+	}
+
+	log.Printf("✅ Manufacture Stock Entry created and submitted: %s", stockEntryName)
+	return stockEntryName, nil
+}
+
+// updateERPNextStockEntryItems updates the items in a Stock Entry using direct API call
+func (s *TransactionService) updateERPNextStockEntryItems(stockEntryName string, items []map[string]interface{}) error {
+	// Dapatkan existing Stock Entry
+	stockEntryData, err := s.erpNextService.GetDocument("Stock Entry", stockEntryName)
+	if err != nil {
+		return fmt.Errorf("failed to get Stock Entry: %w", err)
+	}
+
+	// Karena tidak ada metode DeleteDocument, kita akan mencoba cara alternatif
+	// Simpan informasi penting yang perlu dipertahankan
+	docType := "Stock Entry"
+	stockEntryType, _ := stockEntryData["stock_entry_type"].(string)
+	company, _ := stockEntryData["company"].(string)
+	postingDate, _ := stockEntryData["posting_date"].(string)
+	fromWarehouse, _ := stockEntryData["from_warehouse"].(string)
+	toWarehouse, _ := stockEntryData["to_warehouse"].(string)
+	workOrder, _ := stockEntryData["work_order"].(string)
+
+	// Coba cancel dokumen jika sudah di-submit
+	if status, ok := stockEntryData["docstatus"].(float64); ok && status == 1 {
+		if err := s.erpNextService.CancelDocument(docType, stockEntryName); err != nil {
+			log.Printf("⚠️ Warning: Failed to cancel Stock Entry: %v", err)
+			// Lanjutkan meskipun error, buat dokumen baru
+		}
+	}
+
+	// Buat dokumen baru dengan data yang diupdate
+	newStockEntryData := map[string]interface{}{
+		"doctype":          docType,
+		"stock_entry_type": stockEntryType,
+		"company":          company,
+		"posting_date":     postingDate,
+		"from_warehouse":   fromWarehouse,
+		"to_warehouse":     toWarehouse,
+		"work_order":       workOrder,
+		"items":            items,
+	}
+
+	// Buat dokumen baru
+	newStockEntryName, err := s.erpNextService.CreateDocument(docType, newStockEntryData)
+	if err != nil {
+		return fmt.Errorf("failed to create new Stock Entry: %w", err)
+	}
+
+	log.Printf("✅ Successfully created new Stock Entry with updated items: %s (replacing %s)", newStockEntryName, stockEntryName)
+	return nil
+}
+
+// getItemsForStockEntry mengambil items untuk Stock Entry berdasarkan Work Order
+func (s *TransactionService) getItemsForStockEntry(workOrderName, stockEntryType string) ([]map[string]interface{}, error) {
+	// Dapatkan detail Work Order
+	workOrderData, err := s.erpNextService.GetDocument("Work Order", workOrderName)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get Work Order: %w", err)
+	}
+
+	// Dapatkan BOM dari Work Order
+	bomNo, ok := workOrderData["bom_no"].(string)
+	if !ok || bomNo == "" {
+		return nil, fmt.Errorf("BOM not found in Work Order")
+	}
+
+	// Dapatkan detail BOM
+	bomData, err := s.erpNextService.GetDocument("BOM", bomNo)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get BOM: %w", err)
+	}
+
+	// Dapatkan finished good item dan qty dari Work Order
+	productionItem, _ := workOrderData["production_item"].(string)
+	productionQty, _ := workOrderData["qty"].(float64)
+	if productionQty <= 0 {
+		productionQty = 1 // Default to 1 if not set
+	}
+
+	var items []map[string]interface{}
+
+	if stockEntryType == "Material Transfer for Manufacture" {
+		// Untuk Material Transfer, ambil raw materials dari BOM
+		rawMaterials, ok := bomData["items"].([]interface{})
+		if !ok {
+			return nil, fmt.Errorf("failed to get raw materials from BOM")
+		}
+
+		for _, material := range rawMaterials {
+			if materialMap, ok := material.(map[string]interface{}); ok {
+				itemCode, _ := materialMap["item_code"].(string)
+				qty, _ := materialMap["qty"].(float64)
+				if itemCode != "" && qty > 0 {
+					items = append(items, map[string]interface{}{
+						"item_code":   itemCode,
+						"qty":         qty * productionQty,               // Sesuaikan dengan production qty
+						"t_warehouse": workOrderData["wip_warehouse"],    // Target adalah WIP
+						"s_warehouse": workOrderData["source_warehouse"], // Source adalah raw material
+					})
+				}
+			}
+		}
+	} else if stockEntryType == "Manufacture" {
+		// Untuk Manufacture:
+		// 1. Tambahkan semua raw materials sebagai consumed materials (source dari WIP)
+		rawMaterials, ok := bomData["items"].([]interface{})
+		if !ok {
+			return nil, fmt.Errorf("failed to get raw materials from BOM")
+		}
+
+		for _, material := range rawMaterials {
+			if materialMap, ok := material.(map[string]interface{}); ok {
+				itemCode, _ := materialMap["item_code"].(string)
+				qty, _ := materialMap["qty"].(float64)
+				if itemCode != "" && qty > 0 {
+					items = append(items, map[string]interface{}{
+						"item_code":   itemCode,
+						"qty":         qty * productionQty,            // Sesuaikan dengan production qty
+						"s_warehouse": workOrderData["wip_warehouse"], // Source adalah WIP
+					})
+				}
+			}
+		}
+
+		// 2. Tambahkan finished good item (target ke FG warehouse)
+		items = append(items, map[string]interface{}{
+			"item_code":        productionItem,
+			"qty":              productionQty,
+			"t_warehouse":      workOrderData["fg_warehouse"], // Target adalah Finished Goods
+			"is_finished_item": 1,
+		})
+	}
+
+	return items, nil
+}
+
+// completeWorkOrder mengubah status Work Order menjadi Completed
+func (s *TransactionService) completeWorkOrder(workOrderName string) error {
+	log.Printf("🏁 Completing Work Order: %s", workOrderName)
+
+	// Dapatkan Work Order
+	workOrderData, err := s.erpNextService.GetDocument("Work Order", workOrderName)
+	if err != nil {
+		return fmt.Errorf("failed to get Work Order: %w", err)
+	}
+
+	// Check if already completed
+	if status, ok := workOrderData["status"].(string); ok && status == "Completed" {
+		log.Printf("✅ Work Order is already completed: %s", workOrderName)
+		return nil
+	}
+
+	// Update status to Completed
+	updateData := map[string]interface{}{
+		"status":  "Completed",
+		"doctype": "Work Order",
+	}
+
+	err = s.erpNextService.UpdateDocument("Work Order", workOrderName, updateData)
+	if err != nil {
+		return fmt.Errorf("failed to update Work Order status: %w", err)
+	}
+
+	log.Printf("✅ Work Order status updated to Completed: %s", workOrderName)
+	return nil
+}
+
+// processManufacturingWorkflow menangani keseluruhan alur manufacturing
+// dari pembuatan Work Order hingga Stock Entry untuk manufaktur
+func (s *TransactionService) processManufacturingWorkflow(
+	tx models.Transaction,
+	bomRef, finishedGoodItem string,
+	productionQty float64,
+	sourceWarehouse, targetWarehouse, wipWarehouse string) {
+
+	// Step 1: Pastikan warehouse ada
+	companyName := tx.Company.Name
+	abbr := s.getCompanyAbbrWithFallback(companyName)
+
+	// Gunakan default warehouse jika tidak disediakan
+	if sourceWarehouse == "" {
+		sourceWarehouse = fmt.Sprintf("Stores - %s", abbr)
+	}
+	if targetWarehouse == "" {
+		targetWarehouse = fmt.Sprintf("Finished Goods - %s", abbr)
+	}
+	if wipWarehouse == "" {
+		wipWarehouse = fmt.Sprintf("Work In Progress - %s", abbr)
+	}
+
+	// Pastikan semua warehouse ada
+	if err := s.ensureWarehouseExists(sourceWarehouse, companyName); err != nil {
+		log.Printf("❌ Failed to ensure source warehouse exists: %v", err)
+		return
+	}
+
+	if err := s.ensureWarehouseExists(targetWarehouse, companyName); err != nil {
+		log.Printf("❌ Failed to ensure target warehouse exists: %v", err)
+		return
+	}
+
+	if err := s.ensureWarehouseExists(wipWarehouse, companyName); err != nil {
+		log.Printf("❌ Failed to ensure WIP warehouse exists: %v", err)
+		return
+	}
+
+	// Step 2: Buat Work Order
+	workOrderName, err := s.createWorkOrder(tx, bomRef, finishedGoodItem, productionQty,
+		sourceWarehouse, targetWarehouse, wipWarehouse)
+
+	if err != nil {
+		log.Printf("❌ Failed to create Work Order: %v", err)
+		return
+	}
+
+	log.Printf("✅ Successfully created Work Order: %s", workOrderName)
+
+	// Step 3: Buat Material Transfer untuk Manufaktur
+	materialTransferName, err := s.createMaterialTransfer(workOrderName, companyName,
+		sourceWarehouse, wipWarehouse)
+
+	if err != nil {
+		log.Printf("❌ Failed to create Material Transfer: %v", err)
+		return
+	}
+
+	log.Printf("✅ Successfully created Material Transfer: %s", materialTransferName)
+
+	// Step 4: Buat Manufacture Entry
+	manufactureEntryName, err := s.createManufactureEntry(workOrderName, companyName,
+		wipWarehouse, targetWarehouse)
+
+	if err != nil {
+		log.Printf("❌ Failed to create Manufacture Entry: %v", err)
+		return
+	}
+
+	log.Printf("✅ Successfully created Manufacture Entry: %s", manufactureEntryName)
+
+	// Step 5: Update status Work Order menjadi Completed
+	err = s.completeWorkOrder(workOrderName)
+	if err != nil {
+		log.Printf("❌ Failed to complete Work Order: %v", err)
+		return
+	}
+
+	log.Printf("✅ Manufacturing workflow completed successfully for transaction %d", tx.ID)
+
+	// Step 6: Update transaction status untuk mencatat bahwa proses manufacturing selesai
+	if err := s.db.Model(&models.Transaction{}).
+		Where("id = ?", tx.ID).
+		Update("manufacturing_status", "completed").Error; err != nil {
+		log.Printf("⚠️ Warning: Failed to update manufacturing status: %v", err)
+	}
+}
+
 // getAssetDepreciationPeriod returns the default depreciation period in months for assets
 // This can be configured based on company policy, asset type, or a global setting
 func (s *TransactionService) getAssetDepreciationPeriod(companyName string) int {
@@ -2467,7 +2896,31 @@ func (s *TransactionService) UpdateManufacturingFields(
 		return nil // Nothing to update
 	}
 
-	return s.db.Model(&models.Transaction{}).
+	err := s.db.Model(&models.Transaction{}).
 		Where("id = ?", txID).
 		Updates(updates).Error
+
+	if err != nil {
+		return err
+	}
+
+	// Jika BOM berhasil diupdate, dan ini adalah transaksi manufacturing,
+	// maka secara otomatis buat Work Order dan proses manufacturing
+	if bomRef != "" && finishedGoodItem != "" && productionQty > 0 {
+		// Dapatkan detail transaksi untuk membuat Work Order
+		var tx models.Transaction
+		if err := s.db.Preload("Company").First(&tx, txID).Error; err != nil {
+			log.Printf("❌ Failed to get transaction details for manufacturing automation: %v", err)
+			return nil // Tetap return nil karena update transaksi sudah berhasil
+		}
+
+		// Pastikan company mendukung manufacturing
+		if tx.Company.BusinessType == "manufacturing" && tx.Company.EnableManufacturing {
+			// Buat dan proses Work Order secara asynchronous
+			go s.processManufacturingWorkflow(tx, bomRef, finishedGoodItem, productionQty,
+				sourceWarehouse, targetWarehouse, wipWarehouse)
+		}
+	}
+
+	return nil
 }

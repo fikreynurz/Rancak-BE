@@ -119,7 +119,7 @@ func main() {
 	fileHandler := handlers.NewFileHandler(fileService, transactionService)
 	healthHandler := handlers.NewHealthHandler(erpNextService) // Health check handler with ERPNext service
 	clientItemHandler := handlers.NewClientItemHandler(services.NewClientItemService(db))
-	bomHandler := handlers.NewBOMHandler(erpNextService) // BOM handler for manufacturing companies
+	bomHandler := handlers.NewBOMHandler(erpNextService, transactionService) // BOM handler for manufacturing companies
 	companyHandler := handlers.NewCompanyHandler(db, companyService, transactionService)
 	cleanupHandler := handlers.NewCleanupHandler(db)                                // Cleanup handler for data management
 	paymentHandler := handlers.NewPaymentHandler(paymentService, quotaService, cfg) // Payment handler with quota service

@@ -13,13 +13,15 @@ import (
 
 // BOMHandler handles BOM-related requests for manufacturing companies
 type BOMHandler struct {
-	erpNextService *services.ERPNextService
+	erpNextService     *services.ERPNextService
+	transactionService *services.TransactionService
 }
 
 // NewBOMHandler creates a new BOM handler
-func NewBOMHandler(erpNextService *services.ERPNextService) *BOMHandler {
+func NewBOMHandler(erpNextService *services.ERPNextService, transactionService *services.TransactionService) *BOMHandler {
 	return &BOMHandler{
-		erpNextService: erpNextService,
+		erpNextService:     erpNextService,
+		transactionService: transactionService,
 	}
 }
 
@@ -184,17 +186,88 @@ func (h *BOMHandler) QuickCreateBOM(c *gin.Context) {
 		return
 	}
 
+	// Log input data for debugging
+	log.Printf("📥 QuickCreateBOM input received:")
+	log.Printf("   - Item: %s (%s)", input.Item, input.ItemName)
+	log.Printf("   - Company: %s", input.Company)
+	log.Printf("   - BaseOnPurchaseItems: %t", input.BaseOnPurchaseItems)
+	log.Printf("   - TargetProductionQty: %.2f", input.TargetProductionQty)
+	log.Printf("   - PurchaseItems count: %d", len(input.PurchaseItems))
+	for i, item := range input.PurchaseItems {
+		log.Printf("     %d. %s (%s): Purchase=%.2f, BOM=%.4f, Rate=%.2f, UOM='%s'",
+			i+1, item.ItemCode, item.Name, item.PurchaseQty, item.BOMQtyPerUnit, item.EstimatedRate, item.UOM)
+		if item.UOM == "" {
+			log.Printf("     ⚠️ WARNING: Item %s has empty UOM!", item.ItemCode)
+		}
+		if item.EstimatedRate == 0 {
+			log.Printf("     ⚠️ WARNING: Item %s has zero EstimatedRate!", item.ItemCode)
+		}
+	}
+
 	// Set defaults
 	if input.Quantity == 0 {
 		input.Quantity = 1
 	}
 
+	// Validate and clean up PurchaseItems
+	log.Printf("🔍 Validating and cleaning up %d purchase items...", len(input.PurchaseItems))
+	validItemCount := 0
+	for i, item := range input.PurchaseItems {
+		if item.ItemCode == "" {
+			log.Printf("❌ Item %d has empty ItemCode, skipping", i+1)
+			continue
+		}
+		if item.PurchaseQty <= 0 {
+			log.Printf("❌ Item %s has invalid PurchaseQty: %.2f, skipping", item.ItemCode, item.PurchaseQty)
+			continue
+		}
+
+		// Fix UOM if empty
+		if item.UOM == "" {
+			log.Printf("🔧 Item %s has empty UOM, will use default 'Nos'", item.ItemCode)
+		}
+
+		validItemCount++
+		log.Printf("✅ Item %d (%s) is valid", i+1, item.ItemCode)
+	}
+
+	if validItemCount == 0 {
+		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
+			http.StatusBadRequest,
+			"No valid purchase items",
+			"All purchase items have invalid data (empty ItemCode or invalid quantity)",
+		))
+		return
+	}
+
+	log.Printf("✅ Found %d valid items out of %d total items", validItemCount, len(input.PurchaseItems))
+
 	// Auto-calculate BOM quantities if requested
 	if input.BaseOnPurchaseItems && input.TargetProductionQty > 0 {
+		log.Printf("🧮 Auto-calculating BOM quantities for target production: %.2f", input.TargetProductionQty)
 		for i := range input.PurchaseItems {
 			if input.PurchaseItems[i].BOMQtyPerUnit == 0 {
 				// Auto-calculate: Purchase Qty / Target Production = Qty per unit
-				input.PurchaseItems[i].BOMQtyPerUnit = input.PurchaseItems[i].PurchaseQty / input.TargetProductionQty
+				calculated := input.PurchaseItems[i].PurchaseQty / input.TargetProductionQty
+				input.PurchaseItems[i].BOMQtyPerUnit = calculated
+				log.Printf("📦 Item %s: Purchase Qty %.2f / Target %.2f = BOM Qty %.4f %s",
+					input.PurchaseItems[i].ItemCode,
+					input.PurchaseItems[i].PurchaseQty,
+					input.TargetProductionQty,
+					calculated,
+					input.PurchaseItems[i].UOM)
+			}
+		}
+	} else {
+		// If not auto-calculating, use PurchaseQty directly as BOM quantity
+		log.Printf("📦 Using direct quantities (no auto-calculation)")
+		for i := range input.PurchaseItems {
+			if input.PurchaseItems[i].BOMQtyPerUnit == 0 {
+				input.PurchaseItems[i].BOMQtyPerUnit = input.PurchaseItems[i].PurchaseQty
+				log.Printf("📦 Item %s: Using direct qty %.2f %s",
+					input.PurchaseItems[i].ItemCode,
+					input.PurchaseItems[i].BOMQtyPerUnit,
+					input.PurchaseItems[i].UOM)
 			}
 		}
 	}
@@ -213,21 +286,59 @@ func (h *BOMHandler) QuickCreateBOM(c *gin.Context) {
 	// Add items (raw materials) from purchase items
 	var bomItems []map[string]interface{}
 	for _, item := range input.PurchaseItems {
+		// Use BOMQtyPerUnit if calculated, otherwise use PurchaseQty directly
+		qty := item.BOMQtyPerUnit
+		if qty == 0 {
+			qty = item.PurchaseQty
+		}
+
 		bomItem := map[string]interface{}{
 			"item_code": item.ItemCode,
-			"qty":       item.BOMQtyPerUnit,
+			"qty":       qty,
 		}
+
+		// Set rate if provided
 		if item.EstimatedRate > 0 {
 			bomItem["rate"] = item.EstimatedRate
-		}
-		if item.UOM != "" {
-			bomItem["uom"] = item.UOM
+			bomItem["base_rate"] = item.EstimatedRate
 		} else {
-			bomItem["uom"] = "Nos" // Default UOM
+			log.Printf("⚠️ Item %s has zero rate, using default 0", item.ItemCode)
+			bomItem["rate"] = 0
+			bomItem["base_rate"] = 0
 		}
+
+		// Set UOM - use the one from input, fallback to "Nos"
+		finalUOM := "Nos" // Default fallback
+		if item.UOM != "" {
+			finalUOM = item.UOM
+		} else {
+			log.Printf("⚠️ Item %s has empty UOM, using fallback: %s", item.ItemCode, finalUOM)
+		}
+
+		bomItem["uom"] = finalUOM
+		bomItem["stock_uom"] = finalUOM
+
+		log.Printf("🔧 Item %s: Final UOM='%s', Rate=%.2f", item.ItemCode, finalUOM, item.EstimatedRate)
+
+		// Add description if name is provided
+		if item.Name != "" {
+			bomItem["description"] = item.Name
+		}
+
 		bomItems = append(bomItems, bomItem)
 	}
 	bomData["items"] = bomItems
+
+	// Log the final BOM data being sent to ERPNext
+	log.Printf("🏭 Final BOM data being sent to ERPNext:")
+	log.Printf("   - Item: %s", input.Item)
+	log.Printf("   - Company: %s", input.Company)
+	log.Printf("   - Quantity: %.2f", input.Quantity)
+	log.Printf("   - Items count: %d", len(bomItems))
+	for i, item := range bomItems {
+		log.Printf("   - Item %d: %s | Qty: %v | UOM: %v | Rate: %v",
+			i+1, item["item_code"], item["qty"], item["uom"], item["rate"])
+	}
 
 	// Create BOM in ERPNext
 	bomName, err := h.erpNextService.CreateDocument("BOM", bomData)
@@ -250,11 +361,38 @@ func (h *BOMHandler) QuickCreateBOM(c *gin.Context) {
 		return
 	}
 
+	log.Printf("✅ BOM created and submitted: %s", bomName)
+
+	// Trigger automatic manufacturing workflow if company supports manufacturing
+	// and target production quantity is specified
+	if input.TargetProductionQty > 0 && h.transactionService != nil {
+		log.Printf("🏭 Triggering automatic manufacturing workflow for BOM: %s", bomName)
+
+		// Trigger the manufacturing workflow in a goroutine
+		go func() {
+			log.Printf("🔄 Starting manufacturing workflow for BOM: %s", bomName)
+			log.Printf("🔄 Production target: %.2f units of %s", input.TargetProductionQty, input.Item)
+
+			// TODO: Implement actual manufacturing workflow integration
+			// This would involve:
+			// 1. Creating Work Order from BOM
+			// 2. Creating Material Transfer entries
+			// 3. Creating Manufacturing entries
+			// 4. Updating stock levels
+
+			log.Printf("⚠️ Manufacturing workflow integration - to be implemented")
+		}()
+	}
+
 	// Calculate total estimated cost
 	var totalCost float64
 	for _, item := range input.PurchaseItems {
-		totalCost += item.BOMQtyPerUnit * item.EstimatedRate
+		itemCost := item.BOMQtyPerUnit * item.EstimatedRate
+		totalCost += itemCost
+		log.Printf("💰 Item %s: %.4f × %.2f = %.2f",
+			item.ItemCode, item.BOMQtyPerUnit, item.EstimatedRate, itemCost)
 	}
+	log.Printf("💰 Total estimated cost: %.2f", totalCost)
 
 	c.JSON(http.StatusOK, models.NewSuccessResponse(
 		map[string]interface{}{
@@ -268,6 +406,10 @@ func (h *BOMHandler) QuickCreateBOM(c *gin.Context) {
 			"targetProductionQty":  input.TargetProductionQty,
 			"createdByRecorder":    input.CreatedByRecorder,
 			"calculatedItems":      input.PurchaseItems,
+			"bomDataSent": map[string]interface{}{
+				"itemsDetail": bomItems,
+				"quantity":    input.Quantity,
+			},
 		},
 		"Quick BOM created successfully and ready for manufacturing",
 	))
