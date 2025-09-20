@@ -125,6 +125,10 @@ func main() {
 	paymentHandler := handlers.NewPaymentHandler(paymentService, quotaService, cfg) // Payment handler with quota service
 	// itemMigrationHandler := handlers.NewItemMigrationHandler(db, erpNextProxyService) // Item migration handler for populating empty item names
 
+	// Initialize asset service and handler
+	assetService := services.NewAssetService(erpNextProxyService)
+	assetHandler := handlers.NewAssetHandler(assetService, transactionService)
+
 	// Initialize transaction note service and handler
 	transactionNoteService := services.NewTransactionNoteService(db)
 	transactionNoteHandler := handlers.NewTransactionNoteHandler(transactionNoteService, transactionService, userInfoService)
@@ -145,6 +149,17 @@ func main() {
 
 	// Health check endpoint (public)
 	router.GET("/health", middleware.APIAccessLogger("GET /health"), healthHandler.TestConnection)
+
+	// Asset routes (alternative access without /api prefix - requires authentication)
+	assetRoutes := router.Group("/assets")
+	assetRoutes.Use(authCtrl.GtipProtectedHandler)
+	{
+		assetRoutes.GET("", middleware.APIAccessLogger("GET /assets"), assetHandler.GetAssets)
+		assetRoutes.GET("/:assetName", middleware.APIAccessLogger("GET /assets/:assetName"), assetHandler.GetAssetDetail)
+		assetRoutes.GET("/company/:company", middleware.APIAccessLogger("GET /assets/company/:company"), assetHandler.GetAssetsByCompany)
+		assetRoutes.GET("/search", middleware.APIAccessLogger("GET /assets/search"), assetHandler.SearchAssets)
+		assetRoutes.GET("/summaries", middleware.APIAccessLogger("GET /assets/summaries"), assetHandler.GetAssetSummaries)
+	}
 
 	// API routes
 	api := router.Group("/api")
@@ -180,6 +195,7 @@ func main() {
 		api.GET("/erpnext/items/company/:company_name", middleware.APIAccessLogger("GET /api/erpnext/items/company/:company_name"), erpNextProxyHandler.GetItemsByCompany)
 		api.GET("/erpnext/items/:item_code", erpNextProxyHandler.GetItemByCode)
 		api.POST("/erpnext/update-expense-account", handlers.NewExpenseAccountHandler(erpNextService).UpdateDocumentExpenseAccount)
+
 		// Auth routes
 		auth := api.Group("/auth")
 		{
@@ -242,7 +258,19 @@ func main() {
 			adminCompanyRoutes.POST("/sync-all", middleware.APIAccessLogger("POST /api/companies/admin/sync-all"), companyHandler.AdminSyncAllCompanies)
 			adminCompanyRoutes.POST("/sync/:id", middleware.APIAccessLogger("POST /api/companies/admin/sync/:id"), companyHandler.AdminSyncCompanyByID)
 			adminCompanyRoutes.POST("/sync-by-user/:gtipID", middleware.APIAccessLogger("POST /api/companies/admin/sync-by-user/:gtipID"), companyHandler.AdminSyncCompanyByUserGTIPID)
-		} // Transaction routes
+		}
+
+		// Asset routes (protected - requires authentication and company access)
+		assetRoutes := protected.Group("/assets")
+		{
+			assetRoutes.GET("", middleware.APIAccessLogger("GET /api/assets"), assetHandler.GetAssets)
+			assetRoutes.GET("/:assetName", middleware.APIAccessLogger("GET /api/assets/:assetName"), assetHandler.GetAssetDetail)
+			assetRoutes.GET("/company/:company", middleware.APIAccessLogger("GET /api/assets/company/:company"), assetHandler.GetAssetsByCompany)
+			assetRoutes.GET("/search", middleware.APIAccessLogger("GET /api/assets/search"), assetHandler.SearchAssets)
+			assetRoutes.GET("/summaries", middleware.APIAccessLogger("GET /api/assets/summaries"), assetHandler.GetAssetSummaries)
+		}
+
+		// Transaction routes
 		txRoutes := protected.Group("/transactions")
 		{
 			// Common transaction routes accessible by all authenticated users
