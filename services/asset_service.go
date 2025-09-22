@@ -184,8 +184,9 @@ func (s *AssetService) SearchAssets(searchTerm string, company string, limit int
 		filters = append(filters, fmt.Sprintf(`["company","=","%s"]`, company))
 	}
 
+	// For now, let's search only in asset_name to match the working ERPNext example
+	// Later we can implement proper OR logic if needed
 	if searchTerm != "" {
-		// Search in asset name, item code, and item name
 		searchFilter := fmt.Sprintf(`["asset_name","like","%%%s%%"]`, searchTerm)
 		filters = append(filters, searchFilter)
 	}

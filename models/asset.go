@@ -77,7 +77,17 @@ type AssetListResponse struct {
 
 // AssetListItem represents a single asset in the list response
 type AssetListItem struct {
-	Name string `json:"name"`
+	Name                   string  `json:"name"`
+	AssetName              string  `json:"asset_name"`
+	ItemCode               string  `json:"item_code"`
+	ItemName               string  `json:"item_name"`
+	Company                string  `json:"company"`
+	AssetCategory          string  `json:"asset_category"`
+	Location               string  `json:"location"`
+	Status                 string  `json:"status"`
+	TotalAssetCost         float64 `json:"total_asset_cost"`
+	ValueAfterDepreciation float64 `json:"value_after_depreciation"`
+	PurchaseDate           string  `json:"purchase_date"`
 }
 
 // AssetDetailResponse represents the response structure for asset detail from ERPNext
