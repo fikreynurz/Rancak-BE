@@ -387,7 +387,8 @@ interface AssetSummary {
   location: string;                  // Asset location
   status: string;                    // Asset status
   total_asset_cost: number;          // Total asset cost
-  value_after_depreciation: number;  // Value after depreciation
+  value_after_depreciation: number;  // Current value after depreciation (calculated)
+  accumulated_depreciation: number;  // Total accumulated depreciation (calculated)
   purchase_date: string;             // Purchase date
 }
 ```
