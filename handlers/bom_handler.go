@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"finance-manager/models"
 	"finance-manager/services"
 	"fmt"
@@ -15,30 +16,50 @@ import (
 type BOMHandler struct {
 	erpNextService     *services.ERPNextService
 	transactionService *services.TransactionService
+	bomService         *services.BOMService
 }
 
 // NewBOMHandler creates a new BOM handler
-func NewBOMHandler(erpNextService *services.ERPNextService, transactionService *services.TransactionService) *BOMHandler {
+func NewBOMHandler(erpNextService *services.ERPNextService, transactionService *services.TransactionService, bomService *services.BOMService) *BOMHandler {
 	return &BOMHandler{
 		erpNextService:     erpNextService,
 		transactionService: transactionService,
+		bomService:         bomService,
 	}
 }
 
-// CreateBOM creates a new BOM in ERPNext
+// CreateBOM creates a new BOM in ERPNext (supports both legacy and new format)
 func (h *BOMHandler) CreateBOM(c *gin.Context) {
 	var input struct {
-		Item      string  `json:"item" binding:"required"`    // Finished product item code
-		Company   string  `json:"company" binding:"required"` // Company name
-		Quantity  float64 `json:"quantity"`                   // Default: 1
-		IsActive  int     `json:"isActive"`                   // Default: 1
-		IsDefault int     `json:"isDefault"`                  // Default: 1
-		Items     []struct {
-			ItemCode string  `json:"itemCode" binding:"required"` // Raw material item code
-			Qty      float64 `json:"qty" binding:"required"`      // Quantity needed
-			Rate     float64 `json:"rate"`                        // Rate per unit
-			UOM      string  `json:"uom"`                         // Unit of measure
+		// Legacy format fields
+		Item    string `json:"item"`    // Finished product item code (legacy)
+		Company string `json:"company"` // Company name (legacy)
+
+		// New format fields
+		FinishedGoodItem     string `json:"finishedGoodItem"`     // Finished product item code (new)
+		FinishedGoodItemName string `json:"finishedGoodItemName"` // Display name
+		CompanyID            uint   `json:"companyId"`            // Company ID (new)
+
+		// Common fields
+		Quantity    float64 `json:"quantity"`    // Default: 1
+		UOM         string  `json:"uom"`         // Unit of measure
+		Description string  `json:"description"` // BOM description
+		Notes       string  `json:"notes"`       // Additional notes
+
+		// Boolean fields (supports both int and bool formats)
+		IsActive  interface{} `json:"isActive"`  // Can be int or bool
+		IsDefault interface{} `json:"isDefault"` // Can be int or bool
+
+		Items []struct {
+			ItemCode    string  `json:"itemCode" binding:"required"` // Raw material item code
+			ItemName    string  `json:"itemName"`                    // Item display name
+			Qty         float64 `json:"qty"`                         // Quantity needed (legacy)
+			Quantity    float64 `json:"quantity"`                    // Quantity needed (new)
+			Rate        float64 `json:"rate"`                        // Rate per unit
+			UOM         string  `json:"uom"`                         // Unit of measure
+			Description string  `json:"description"`                 // Item description
 		} `json:"items" binding:"required"`
+
 		WithOperations bool `json:"withOperations"` // Whether to include operations
 		Operations     []struct {
 			Operation     string  `json:"operation"`
@@ -46,6 +67,8 @@ func (h *BOMHandler) CreateBOM(c *gin.Context) {
 			TimeInMins    float64 `json:"timeInMins"`
 			OperatingCost float64 `json:"operatingCost"`
 		} `json:"operations,omitempty"`
+
+		CreatedBy uint `json:"createdBy"` // User who created the BOM
 	}
 
 	if err := c.ShouldBindJSON(&input); err != nil {
@@ -57,8 +80,143 @@ func (h *BOMHandler) CreateBOM(c *gin.Context) {
 		return
 	}
 
+	// Normalize input: support both legacy and new formats
+	var finalItem, finalCompany string
+	var finalCompanyID uint
+
+	// Determine finished good item (legacy 'item' or new 'finishedGoodItem')
+	if input.FinishedGoodItem != "" {
+		finalItem = input.FinishedGoodItem
+	} else if input.Item != "" {
+		finalItem = input.Item
+	} else {
+		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
+			http.StatusBadRequest,
+			"Missing required field",
+			"Either 'item' or 'finishedGoodItem' is required",
+		))
+		return
+	}
+
+	// Determine company (legacy 'company' or new 'companyId')
+	if input.CompanyID != 0 {
+		finalCompanyID = input.CompanyID
+		// TODO: Look up company name by ID if needed for ERPNext
+		finalCompany = fmt.Sprintf("Company_%d", finalCompanyID) // Placeholder
+	} else if input.Company != "" {
+		finalCompany = input.Company
+	} else {
+		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
+			http.StatusBadRequest,
+			"Missing required field",
+			"Either 'company' or 'companyId' is required",
+		))
+		return
+	}
+
+	// Convert boolean fields (support both int and bool)
+	var isActive, isDefault int
+
+	// Handle IsActive
+	switch v := input.IsActive.(type) {
+	case int:
+		isActive = v
+	case float64: // JSON numbers are float64
+		isActive = int(v)
+	case bool:
+		if v {
+			isActive = 1
+		} else {
+			isActive = 0
+		}
+	default:
+		isActive = 1 // Default to active
+	}
+
+	// Handle IsDefault
+	switch v := input.IsDefault.(type) {
+	case int:
+		isDefault = v
+	case float64: // JSON numbers are float64
+		isDefault = int(v)
+	case bool:
+		if v {
+			isDefault = 1
+		} else {
+			isDefault = 0
+		}
+	default:
+		isDefault = 1 // Default to default
+	}
+
+	// Normalize item quantities (support both 'qty' and 'quantity')
+	for i := range input.Items {
+		if input.Items[i].Quantity > 0 {
+			input.Items[i].Qty = input.Items[i].Quantity
+		} else if input.Items[i].Qty <= 0 {
+			c.JSON(http.StatusBadRequest, models.NewErrorResponse(
+				http.StatusBadRequest,
+				"Invalid quantity",
+				fmt.Sprintf("Item %s must have a positive quantity", input.Items[i].ItemCode),
+			))
+			return
+		}
+	}
+
+	// Create compatible input for ensureItemsExist function
+	compatibleInput := struct {
+		Item      string  `json:"item" binding:"required"`
+		Company   string  `json:"company" binding:"required"`
+		Quantity  float64 `json:"quantity"`
+		IsActive  int     `json:"isActive"`
+		IsDefault int     `json:"isDefault"`
+		Items     []struct {
+			ItemCode string  `json:"itemCode" binding:"required"`
+			Qty      float64 `json:"qty" binding:"required"`
+			Rate     float64 `json:"rate"`
+			UOM      string  `json:"uom"`
+		} `json:"items" binding:"required"`
+		WithOperations bool `json:"withOperations"`
+		Operations     []struct {
+			Operation     string  `json:"operation"`
+			Workstation   string  `json:"workstation"`
+			TimeInMins    float64 `json:"timeInMins"`
+			OperatingCost float64 `json:"operatingCost"`
+		} `json:"operations,omitempty"`
+	}{
+		Item:           finalItem,
+		Company:        finalCompany,
+		Quantity:       input.Quantity,
+		IsActive:       isActive,
+		IsDefault:      isDefault,
+		WithOperations: input.WithOperations,
+		Operations:     input.Operations,
+	}
+
+	// Convert items to compatible format
+	compatibleInput.Items = make([]struct {
+		ItemCode string  `json:"itemCode" binding:"required"`
+		Qty      float64 `json:"qty" binding:"required"`
+		Rate     float64 `json:"rate"`
+		UOM      string  `json:"uom"`
+	}, len(input.Items))
+
+	for i, item := range input.Items {
+		compatibleInput.Items[i] = struct {
+			ItemCode string  `json:"itemCode" binding:"required"`
+			Qty      float64 `json:"qty" binding:"required"`
+			Rate     float64 `json:"rate"`
+			UOM      string  `json:"uom"`
+		}{
+			ItemCode: item.ItemCode,
+			Qty:      item.Qty,
+			Rate:     item.Rate,
+			UOM:      item.UOM,
+		}
+	}
+
 	// ENHANCEMENT: Auto-create items if they don't exist
-	if err := h.ensureItemsExist(input); err != nil {
+	if err := h.ensureItemsExist(compatibleInput); err != nil {
 		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
 			http.StatusInternalServerError,
 			"Failed to ensure items exist",
@@ -71,21 +229,20 @@ func (h *BOMHandler) CreateBOM(c *gin.Context) {
 	if input.Quantity == 0 {
 		input.Quantity = 1
 	}
-	if input.IsActive == 0 {
-		input.IsActive = 1
-	}
-	if input.IsDefault == 0 {
-		input.IsDefault = 1
-	}
 
 	// Prepare BOM data for ERPNext
 	bomData := map[string]interface{}{
 		"doctype":    "BOM",
-		"item":       input.Item,
-		"company":    input.Company,
+		"item":       finalItem,
+		"company":    finalCompany,
 		"quantity":   input.Quantity,
-		"is_active":  input.IsActive,
-		"is_default": input.IsDefault,
+		"is_active":  isActive,
+		"is_default": isDefault,
+	}
+
+	// Add description if provided
+	if input.Description != "" {
+		bomData["description"] = input.Description
 	}
 
 	// Add items (raw materials)
@@ -146,9 +303,17 @@ func (h *BOMHandler) CreateBOM(c *gin.Context) {
 
 	c.JSON(http.StatusOK, models.NewSuccessResponse(
 		map[string]interface{}{
-			"bomName": bomName,
-			"item":    input.Item,
-			"company": input.Company,
+			"bomName":          bomName,
+			"item":             finalItem,
+			"finishedGoodItem": finalItem,
+			"company":          finalCompany,
+			"companyId":        finalCompanyID,
+			"description":      input.Description,
+			"notes":            input.Notes,
+			"isActive":         isActive,
+			"isDefault":        isDefault,
+			"quantity":         input.Quantity,
+			"uom":              input.UOM,
 		},
 		"BOM created and submitted successfully",
 	))
@@ -415,263 +580,325 @@ func (h *BOMHandler) QuickCreateBOM(c *gin.Context) {
 	))
 }
 
-// GetBOMsByCompany retrieves BOMs for a specific company (for recorder BOM selection)
-func (h *BOMHandler) GetBOMsByCompany(c *gin.Context) {
-	companyName := c.Param("company_name")
-	if companyName == "" {
+// CreateBOMWithDatabase creates BOM in local database and syncs to ERPNext
+func (h *BOMHandler) CreateBOMWithDatabase(c *gin.Context) {
+	var request services.BOMCreateRequest
+
+	if err := c.ShouldBindJSON(&request); err != nil {
 		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
 			http.StatusBadRequest,
-			"Invalid company name",
-			"Company name is required",
-		))
-		return
-	}
-
-	// Enhanced BOM list with manufacturing context
-	boms := []map[string]interface{}{
-		{
-			"name":         "BOM-MEJA-KAYU-001",
-			"item":         "MEJA-KAYU-PREMIUM",
-			"itemName":     "Premium Wooden Table",
-			"company":      companyName,
-			"quantity":     1,
-			"totalCost":    450000,
-			"isActive":     1,
-			"isDefault":    1,
-			"rawMaterials": 3,
-			"description":  "Premium wooden table with steel legs",
-			"lastModified": "2025-01-15",
-		},
-		{
-			"name":         "BOM-KURSI-001",
-			"item":         "KURSI-KANTOR-PREMIUM",
-			"itemName":     "Premium Office Chair",
-			"company":      companyName,
-			"quantity":     1,
-			"totalCost":    325000,
-			"isActive":     1,
-			"isDefault":    1,
-			"rawMaterials": 4,
-			"description":  "Ergonomic office chair with leather",
-			"lastModified": "2025-01-10",
-		},
-	}
-
-	c.JSON(http.StatusOK, models.NewSuccessResponse(
-		boms,
-		"Available BOMs for manufacturing selection",
-	))
-}
-
-// GetBOMByName retrieves a specific BOM by name with manufacturing details
-func (h *BOMHandler) GetBOMByName(c *gin.Context) {
-	bomName := c.Param("bom_name")
-	if bomName == "" {
-		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
-			http.StatusBadRequest,
-			"Invalid BOM name",
-			"BOM name is required",
-		))
-		return
-	}
-
-	// Get BOM details from ERPNext
-	bomData, err := h.erpNextService.GetDocument("BOM", bomName)
-	if err != nil {
-		c.JSON(http.StatusNotFound, models.NewErrorResponse(
-			http.StatusNotFound,
-			"BOM not found",
+			"Invalid input",
 			err.Error(),
 		))
 		return
 	}
 
-	c.JSON(http.StatusOK, models.NewSuccessResponse(
-		bomData,
-		"BOM details retrieved successfully",
-	))
-}
-
-// CalculateBOMRequirements calculates raw material requirements for production quantity
-func (h *BOMHandler) CalculateBOMRequirements(c *gin.Context) {
-	bomName := c.Param("bom_name")
-	if bomName == "" {
-		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
-			http.StatusBadRequest,
-			"Invalid BOM name",
-			"BOM name is required",
+	// Get user ID from context (assuming it's set by auth middleware)
+	userID, exists := c.Get("user_id")
+	if !exists {
+		c.JSON(http.StatusUnauthorized, models.NewErrorResponse(
+			http.StatusUnauthorized,
+			"User not authenticated",
+			"User ID not found in context",
 		))
 		return
 	}
 
-	// Get production quantity from query parameter
-	productionQtyStr := c.DefaultQuery("qty", "1")
-	productionQty, err := strconv.ParseFloat(productionQtyStr, 64)
-	if err != nil || productionQty <= 0 {
-		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
-			http.StatusBadRequest,
-			"Invalid production quantity",
-			"Production quantity must be a positive number",
+	// Set created by user
+	request.CreatedBy = userID.(uint)
+
+	// Create BOM using BOM service
+	bomResponse, err := h.bomService.CreateBOM(context.Background(), &request)
+	if err != nil {
+		log.Printf("Error creating BOM: %v", err)
+		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
+			http.StatusInternalServerError,
+			"Failed to create BOM",
+			err.Error(),
 		))
 		return
 	}
 
-	// Simulate BOM calculation (in real implementation, get from ERPNext)
-	var calculatedItems []map[string]interface{}
-
-	// Example BOM calculation based on bomName
-	switch bomName {
-	case "BOM-MEJA-KAYU-001":
-		calculatedItems = []map[string]interface{}{
-			{
-				"itemCode":      "KAYU-JATI-001",
-				"itemName":      "Premium Teak Wood",
-				"qtyPerUnit":    0.5,
-				"totalQty":      productionQty * 0.5,
-				"uom":           "m3",
-				"estimatedRate": 500000,
-				"totalCost":     (productionQty * 0.5) * 500000,
-				"warehouse":     "Raw Materials - ABC",
-			},
-			{
-				"itemCode":      "PAKU-KAYU-001",
-				"itemName":      "Wood Screws",
-				"qtyPerUnit":    10,
-				"totalQty":      productionQty * 10,
-				"uom":           "pcs",
-				"estimatedRate": 1000,
-				"totalCost":     (productionQty * 10) * 1000,
-				"warehouse":     "Raw Materials - ABC",
-			},
-			{
-				"itemCode":      "LEM-KAYU-001",
-				"itemName":      "Wood Glue",
-				"qtyPerUnit":    0.2,
-				"totalQty":      productionQty * 0.2,
-				"uom":           "liter",
-				"estimatedRate": 25000,
-				"totalCost":     (productionQty * 0.2) * 25000,
-				"warehouse":     "Raw Materials - ABC",
-			},
-		}
-
-	case "BOM-KURSI-001":
-		calculatedItems = []map[string]interface{}{
-			{
-				"itemCode":      "KAIN-KULIT-001",
-				"itemName":      "Synthetic Leather",
-				"qtyPerUnit":    0.5,
-				"totalQty":      productionQty * 0.5,
-				"uom":           "meter",
-				"estimatedRate": 85000,
-				"totalCost":     (productionQty * 0.5) * 85000,
-				"warehouse":     "Raw Materials - ABC",
-			},
-			{
-				"itemCode":      "FRAME-BESI-001",
-				"itemName":      "Steel Frame",
-				"qtyPerUnit":    1,
-				"totalQty":      productionQty * 1,
-				"uom":           "pcs",
-				"estimatedRate": 45000,
-				"totalCost":     (productionQty * 1) * 45000,
-				"warehouse":     "Raw Materials - ABC",
-			},
-		}
-
-	default:
-		calculatedItems = []map[string]interface{}{
-			{
-				"itemCode":      "GENERIC-RAW-001",
-				"itemName":      "Generic Raw Material",
-				"qtyPerUnit":    1,
-				"totalQty":      productionQty,
-				"uom":           "pcs",
-				"estimatedRate": 10000,
-				"totalCost":     productionQty * 10000,
-				"warehouse":     "Raw Materials - ABC",
-			},
+	// If BOM was created successfully and synced to ERPNext, trigger manufacturing workflow
+	if bomResponse.BOM.ERPNextSynced {
+		if err := h.triggerManufacturingWorkflow(bomResponse.BOM); err != nil {
+			log.Printf("Manufacturing workflow trigger failed for BOM %s: %v", bomResponse.BOM.BOMRef, err)
+			// Don't fail the request, just log the error
 		}
 	}
 
-	// Calculate totals
-	var totalCost float64
-	for _, item := range calculatedItems {
-		totalCost += item["totalCost"].(float64)
-	}
-
-	response := map[string]interface{}{
-		"bomName":         bomName,
-		"productionQty":   productionQty,
-		"calculatedItems": calculatedItems,
-		"summary": map[string]interface{}{
-			"totalItems":   len(calculatedItems),
-			"totalCost":    totalCost,
-			"costPerUnit":  totalCost / productionQty,
-			"calculatedAt": "2025-01-15T10:30:00Z",
-		},
-		"instructions": "Use 'calculatedItems' for recording. You can override quantities if needed.",
-	}
-
-	c.JSON(http.StatusOK, models.NewSuccessResponse(
-		response,
-		fmt.Sprintf("BOM requirements calculated for %v units", productionQty),
-	))
+	c.JSON(http.StatusCreated, models.NewSuccessResponse(bomResponse, "BOM created successfully"))
 }
 
-// GetBOMsByItem retrieves BOMs for a specific item
-func (h *BOMHandler) GetBOMsByItem(c *gin.Context) {
-	itemCode := c.Param("item_code")
-	if itemCode == "" {
+// GetBOM retrieves BOM by ID
+func (h *BOMHandler) GetBOM(c *gin.Context) {
+	bomIDStr := c.Param("id")
+	bomID, err := strconv.ParseUint(bomIDStr, 10, 32)
+	if err != nil {
 		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
 			http.StatusBadRequest,
-			"Invalid item code",
-			"Item code is required",
+			"Invalid BOM ID",
+			"BOM ID must be a number",
 		))
 		return
 	}
 
-	// For now, return a placeholder response since we need to implement list functionality
-	// In a full implementation, you would need to add GetDocumentList to ERPNextService
-	boms := []map[string]interface{}{
-		{
-			"name":       "BOM-001",
-			"item":       itemCode,
-			"quantity":   1,
-			"total_cost": 0,
-			"company":    "Default Company",
-			"is_active":  1,
-		},
-	}
-
-	c.JSON(http.StatusOK, models.NewSuccessResponse(
-		boms,
-		"BOMs for item retrieved successfully (placeholder implementation)",
-	))
-}
-
-// UpdateBOMCost updates the cost of a BOM (triggers cost recalculation)
-func (h *BOMHandler) UpdateBOMCost(c *gin.Context) {
-	bomName := c.Param("bom_name")
-	if bomName == "" {
-		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
-			http.StatusBadRequest,
-			"Invalid BOM name",
-			"BOM name is required",
+	bomResponse, err := h.bomService.GetBOM(context.Background(), uint(bomID))
+	if err != nil {
+		if err.Error() == "BOM not found" {
+			c.JSON(http.StatusNotFound, models.NewErrorResponse(
+				http.StatusNotFound,
+				"BOM not found",
+				"BOM with given ID does not exist",
+			))
+			return
+		}
+		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
+			http.StatusInternalServerError,
+			"Failed to get BOM",
+			err.Error(),
 		))
 		return
 	}
 
-	// For now, return a success response since CallDocumentMethod is not available
-	// In a full implementation, you would need to add CallDocumentMethod to ERPNextService
-	// or implement cost update through other means
+	c.JSON(http.StatusOK, models.NewSuccessResponse(bomResponse, "BOM retrieved successfully"))
+}
 
-	c.JSON(http.StatusOK, models.NewSuccessResponse(
-		map[string]interface{}{
-			"bomName": bomName,
-		},
-		"BOM cost update requested successfully (placeholder implementation)",
+// GetBOMsByCompany retrieves all BOMs for a company (handles both legacy and new routes)
+func (h *BOMHandler) GetBOMsByCompany(c *gin.Context) {
+	// Try to get companyId first (new route: /company/id/:companyId)
+	companyIDStr := c.Param("companyId")
+	var companyID uint
+
+	if companyIDStr != "" {
+		// New database route - companyId parameter
+		companyIDParsed, parseErr := strconv.ParseUint(companyIDStr, 10, 32)
+		if parseErr != nil {
+			c.JSON(http.StatusBadRequest, models.NewErrorResponse(
+				http.StatusBadRequest,
+				"Invalid company ID",
+				"Company ID must be a number",
+			))
+			return
+		}
+		companyID = uint(companyIDParsed)
+
+		// Check for activeOnly query parameter
+		activeOnly := c.Query("activeOnly") == "true"
+
+		boms, err := h.bomService.GetBOMsByCompany(context.Background(), companyID, activeOnly)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
+				http.StatusInternalServerError,
+				"Failed to get BOMs",
+				err.Error(),
+			))
+			return
+		}
+
+		c.JSON(http.StatusOK, models.NewSuccessResponse(boms, "BOMs retrieved successfully"))
+		return
+	}
+
+	// Legacy route - companyName parameter (/company/:companyName)
+	companyName := c.Param("companyName")
+	if companyName == "" {
+		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
+			http.StatusBadRequest,
+			"Missing parameters",
+			"Either companyId or companyName parameter is required",
+		))
+		return
+	}
+
+	// For legacy route, we would need to implement ERPNext BOM fetching
+	// For now, return a placeholder response indicating this is a legacy endpoint
+	c.JSON(http.StatusNotImplemented, models.NewErrorResponse(
+		http.StatusNotImplemented,
+		"Legacy endpoint",
+		"Legacy ERPNext BOM retrieval by company name not yet implemented. Use /api/bom/company/id/:companyId instead.",
 	))
+}
+
+// GetBOMByFinishedGood retrieves BOM for a specific finished good item
+func (h *BOMHandler) GetBOMByFinishedGood(c *gin.Context) {
+	finishedGoodItem := c.Query("item")
+	companyIDStr := c.Query("companyId")
+
+	if finishedGoodItem == "" || companyIDStr == "" {
+		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
+			http.StatusBadRequest,
+			"Missing parameters",
+			"Both 'item' and 'companyId' query parameters are required",
+		))
+		return
+	}
+
+	companyID, err := strconv.ParseUint(companyIDStr, 10, 32)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
+			http.StatusBadRequest,
+			"Invalid company ID",
+			"Company ID must be a number",
+		))
+		return
+	}
+
+	bomResponse, err := h.bomService.GetBOMByFinishedGood(context.Background(), finishedGoodItem, uint(companyID))
+	if err != nil {
+		if err.Error() == "BOM not found for finished good item" {
+			c.JSON(http.StatusNotFound, models.NewErrorResponse(
+				http.StatusNotFound,
+				"BOM not found",
+				"No BOM found for the specified finished good item",
+			))
+			return
+		}
+		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
+			http.StatusInternalServerError,
+			"Failed to get BOM",
+			err.Error(),
+		))
+		return
+	}
+
+	c.JSON(http.StatusOK, models.NewSuccessResponse(bomResponse, "BOM retrieved successfully"))
+}
+
+// UpdateBOM updates an existing BOM
+func (h *BOMHandler) UpdateBOM(c *gin.Context) {
+	bomIDStr := c.Param("id")
+	bomID, err := strconv.ParseUint(bomIDStr, 10, 32)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
+			http.StatusBadRequest,
+			"Invalid BOM ID",
+			"BOM ID must be a number",
+		))
+		return
+	}
+
+	var updates map[string]interface{}
+	if err := c.ShouldBindJSON(&updates); err != nil {
+		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
+			http.StatusBadRequest,
+			"Invalid input",
+			err.Error(),
+		))
+		return
+	}
+
+	// Get user ID from context
+	userID, exists := c.Get("user_id")
+	if !exists {
+		c.JSON(http.StatusUnauthorized, models.NewErrorResponse(
+			http.StatusUnauthorized,
+			"User not authenticated",
+			"User ID not found in context",
+		))
+		return
+	}
+
+	bomResponse, err := h.bomService.UpdateBOM(context.Background(), uint(bomID), updates, userID.(uint))
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
+			http.StatusInternalServerError,
+			"Failed to update BOM",
+			err.Error(),
+		))
+		return
+	}
+
+	c.JSON(http.StatusOK, models.NewSuccessResponse(bomResponse, "BOM updated successfully"))
+}
+
+// DeleteBOM soft deletes a BOM (marks as inactive)
+func (h *BOMHandler) DeleteBOM(c *gin.Context) {
+	bomIDStr := c.Param("id")
+	bomID, err := strconv.ParseUint(bomIDStr, 10, 32)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
+			http.StatusBadRequest,
+			"Invalid BOM ID",
+			"BOM ID must be a number",
+		))
+		return
+	}
+
+	// Get user ID from context
+	userID, exists := c.Get("user_id")
+	if !exists {
+		c.JSON(http.StatusUnauthorized, models.NewErrorResponse(
+			http.StatusUnauthorized,
+			"User not authenticated",
+			"User ID not found in context",
+		))
+		return
+	}
+
+	err = h.bomService.DeleteBOM(context.Background(), uint(bomID), userID.(uint))
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
+			http.StatusInternalServerError,
+			"Failed to delete BOM",
+			err.Error(),
+		))
+		return
+	}
+
+	c.JSON(http.StatusOK, models.NewSuccessResponse(map[string]string{"message": "BOM deleted successfully"}, "BOM deleted successfully"))
+}
+
+// ValidateBOMForManufacturing validates if BOM is ready for manufacturing
+func (h *BOMHandler) ValidateBOMForManufacturing(c *gin.Context) {
+	bomIDStr := c.Param("id")
+	bomID, err := strconv.ParseUint(bomIDStr, 10, 32)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
+			http.StatusBadRequest,
+			"Invalid BOM ID",
+			"BOM ID must be a number",
+		))
+		return
+	}
+
+	err = h.bomService.ValidateBOMForManufacturing(context.Background(), uint(bomID))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
+			http.StatusBadRequest,
+			"BOM validation failed",
+			err.Error(),
+		))
+		return
+	}
+
+	c.JSON(http.StatusOK, models.NewSuccessResponse(map[string]string{"status": "valid"}, "BOM is valid for manufacturing"))
+}
+
+// triggerManufacturingWorkflow triggers the manufacturing workflow for a BOM
+func (h *BOMHandler) triggerManufacturingWorkflow(bom *models.BOM) error {
+	if h.transactionService == nil {
+		return fmt.Errorf("transaction service not available")
+	}
+
+	// Create a mock transaction for workflow trigger
+	// In a real scenario, this would be associated with an actual sales order or production request
+	mockTransaction := &models.Transaction{
+		CompanyID: &bom.CompanyID,
+		Type:      "Manufacturing",
+	}
+
+	// For now, we'll just log that the workflow should be triggered
+	// The actual implementation would depend on the existing manufacturing workflow
+	log.Printf("Manufacturing workflow triggered for BOM %s (Item: %s, Quantity: %f)",
+		bom.BOMRef, bom.FinishedGoodItem, bom.Quantity)
+
+	// TODO: Integrate with existing manufacturing workflow
+	// This would call something like:
+	// return h.transactionService.processManufacturingWorkflow(context.Background(), mockTransaction, bomData)
+
+	_ = mockTransaction // Prevent unused variable error
+	return nil
 }
 
 // ensureItemsExist ensures all required items exist in ERPNext before BOM creation
@@ -703,11 +930,11 @@ func (h *BOMHandler) ensureItemsExist(input struct {
 	}
 
 	if !finishedItemExists {
-		log.Printf("✅ Finished good item does not exist, creating: %s (Item Group: Products)", input.Item)
+		log.Printf("✅ Finished good item does not exist, creating: %s (Item Group: Finished Goods)", input.Item)
 		finishedItemData := map[string]interface{}{
 			"item_code":                     input.Item,
 			"item_name":                     input.Item,
-			"item_group":                    "Products", // ← Changed from "Finished Goods" to "Products"
+			"item_group":                    "Finished Goods", // ← Using the Finished Goods item group created in ERPNext
 			"stock_uom":                     "Nos",
 			"is_stock_item":                 1,
 			"include_item_in_manufacturing": 1,
@@ -717,7 +944,7 @@ func (h *BOMHandler) ensureItemsExist(input struct {
 		if err := h.erpNextService.CreateItem(finishedItemData); err != nil {
 			return fmt.Errorf("failed to create finished item %s: %w", input.Item, err)
 		}
-		log.Printf("✅ Created finished good item: %s (Item Group: Products)", input.Item)
+		log.Printf("✅ Created finished good item: %s (Item Group: Finished Goods)", input.Item)
 	}
 
 	// 2. Ensure all Raw Material Items exist

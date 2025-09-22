@@ -127,6 +127,11 @@ func RunAllMigrations(db *gorm.DB) error {
 		return err
 	}
 
+	// Add BOM tables for manufacturing support
+	if err := MigrationAddBOMTables(db); err != nil {
+		return err
+	}
+
 	return nil
 }
 

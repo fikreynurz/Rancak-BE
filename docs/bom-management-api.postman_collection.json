@@ -1,0 +1,562 @@
+{
+  "info": {
+    "name": "BOM Management API",
+    "description": "Complete API collection for BOM (Bill of Materials) Management System with database storage and ERPNext integration",
+    "version": "1.0.0",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{jwt_token}}",
+        "type": "string"
+      }
+    ]
+  },
+  "variable": [
+    {
+      "key": "base_url",
+      "value": "http://localhost:8080/api",
+      "type": "string"
+    },
+    {
+      "key": "jwt_token",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "company_id",
+      "value": "1",
+      "type": "string"
+    },
+    {
+      "key": "bom_id",
+      "value": "",
+      "type": "string"
+    }
+  ],
+  "item": [
+    {
+      "name": "Authentication",
+      "item": [
+        {
+          "name": "Login",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "if (pm.response.code === 200) {",
+                  "    const response = pm.response.json();",
+                  "    if (response.success && response.data.token) {",
+                  "        pm.environment.set('jwt_token', response.data.token);",
+                  "        console.log('JWT Token saved:', response.data.token.substring(0, 20) + '...');",
+                  "    }",
+                  "}"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"username\": \"recorder@company.com\",\n  \"password\": \"your_password\"\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/auth/login",
+              "host": ["{{base_url}}"],
+              "path": ["auth", "login"]
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "BOM Management",
+      "item": [
+        {
+          "name": "Create BOM (Database + ERPNext)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "if (pm.response.code === 201) {",
+                  "    const response = pm.response.json();",
+                  "    if (response.success && response.data.bom.id) {",
+                  "        pm.environment.set('bom_id', response.data.bom.id.toString());",
+                  "        console.log('BOM ID saved:', response.data.bom.id);",
+                  "        console.log('BOM Reference:', response.data.bom.bomRef);",
+                  "    }",
+                  "}",
+                  "",
+                  "pm.test('BOM created successfully', function () {",
+                  "    pm.expect(pm.response.code).to.equal(201);",
+                  "    const response = pm.response.json();",
+                  "    pm.expect(response.success).to.be.true;",
+                  "    pm.expect(response.data.bom).to.have.property('bomRef');",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"companyId\": {{company_id}},\n  \"finishedGoodItem\": \"CHAIR-WOOD-TEST-001\",\n  \"finishedGoodItemName\": \"Kursi Kayu Jati Test\",\n  \"quantity\": 1.0,\n  \"uom\": \"Unit\",\n  \"description\": \"BOM untuk testing kursi kayu jati\",\n  \"isDefault\": true,\n  \"isActive\": true,\n  \"items\": [\n    {\n      \"itemCode\": \"WOOD-TEAK-RAW-TEST\",\n      \"itemName\": \"Kayu Jati Mentah Test\",\n      \"quantity\": 0.5,\n      \"uom\": \"m3\",\n      \"rate\": 2000000,\n      \"description\": \"Kayu jati berkualitas tinggi untuk testing\"\n    },\n    {\n      \"itemCode\": \"SCREW-WOOD-TEST-001\",\n      \"itemName\": \"Sekrup Kayu 5cm Test\",\n      \"quantity\": 20,\n      \"uom\": \"pcs\",\n      \"rate\": 500,\n      \"description\": \"Sekrup untuk sambungan kayu\"\n    },\n    {\n      \"itemCode\": \"SANDPAPER-TEST-001\",\n      \"itemName\": \"Amplas Halus Test\",\n      \"quantity\": 5,\n      \"uom\": \"lembar\",\n      \"rate\": 2000,\n      \"description\": \"Amplas untuk finishing\"\n    }\n  ],\n  \"notes\": \"BOM test untuk validasi sistem\"\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/bom",
+              "host": ["{{base_url}}"],
+              "path": ["bom"]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Quick Create BOM (Recorder)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Quick BOM created successfully', function () {",
+                  "    pm.expect(pm.response.code).to.equal(200);",
+                  "    const response = pm.response.json();",
+                  "    pm.expect(response.success).to.be.true;",
+                  "    pm.expect(response.data.bomName).to.exist;",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"item\": \"TABLE-WOOD-TEST-002\",\n  \"itemName\": \"Meja Kayu Mahoni Test 120cm\",\n  \"company\": \"PT Furniture ABC\",\n  \"description\": \"Meja makan kayu mahoni ukuran 120cm untuk testing\",\n  \"quantity\": 1.0,\n  \"baseOnPurchaseItems\": true,\n  \"targetProductionQty\": 5.0,\n  \"purchaseItems\": [\n    {\n      \"itemCode\": \"WOOD-MAHOGANY-BOARD-TEST\",\n      \"name\": \"Papan Kayu Mahoni Test\",\n      \"purchaseQty\": 10.0,\n      \"uom\": \"lembar\",\n      \"estimatedRate\": 150000\n    },\n    {\n      \"itemCode\": \"WOOD-GLUE-TEST\",\n      \"name\": \"Lem Kayu Test\",\n      \"purchaseQty\": 2.0,\n      \"uom\": \"botol\",\n      \"estimatedRate\": 25000\n    },\n    {\n      \"itemCode\": \"WOOD-STAIN-TEST\",\n      \"name\": \"Cat Wood Stain Test\",\n      \"purchaseQty\": 1.0,\n      \"uom\": \"kaleng\",\n      \"estimatedRate\": 75000\n    }\n  ],\n  \"createdByRecorder\": true,\n  \"recorderNotes\": \"BOM dibuat berdasarkan pembelian untuk testing API\"\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/bom/quick-create",
+              "host": ["{{base_url}}"],
+              "path": ["bom", "quick-create"]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Get BOM by ID",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('BOM retrieved successfully', function () {",
+                  "    pm.expect(pm.response.code).to.equal(200);",
+                  "    const response = pm.response.json();",
+                  "    pm.expect(response.success).to.be.true;",
+                  "    pm.expect(response.data.bom).to.have.property('id');",
+                  "    pm.expect(response.data.bom.items).to.be.an('array');",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/bom/{{bom_id}}",
+              "host": ["{{base_url}}"],
+              "path": ["bom", "{{bom_id}}"]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Get BOMs by Company ID",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Company BOMs retrieved successfully', function () {",
+                  "    pm.expect(pm.response.code).to.equal(200);",
+                  "    const response = pm.response.json();",
+                  "    pm.expect(response.success).to.be.true;",
+                  "    pm.expect(response.data.boms).to.be.an('array');",
+                  "    pm.expect(response.data.totalCount).to.be.a('number');",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/bom/company/id/{{company_id}}?activeOnly=true",
+              "host": ["{{base_url}}"],
+              "path": ["bom", "company", "id", "{{company_id}}"],
+              "query": [
+                {
+                  "key": "activeOnly",
+                  "value": "true"
+                }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Get All BOMs by Company ID",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('All company BOMs retrieved successfully', function () {",
+                  "    pm.expect(pm.response.code).to.equal(200);",
+                  "    const response = pm.response.json();",
+                  "    pm.expect(response.success).to.be.true;",
+                  "    pm.expect(response.data.boms).to.be.an('array');",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/bom/company/id/{{company_id}}",
+              "host": ["{{base_url}}"],
+              "path": ["bom", "company", "id", "{{company_id}}"]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Get BOM by Finished Good Item",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('BOM found for finished good', function () {",
+                  "    pm.expect(pm.response.code).to.equal(200);",
+                  "    const response = pm.response.json();",
+                  "    pm.expect(response.success).to.be.true;",
+                  "    pm.expect(response.data.bom).to.have.property('finishedGoodItem');",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/bom/finished-good?item=CHAIR-WOOD-TEST-001&companyId={{company_id}}",
+              "host": ["{{base_url}}"],
+              "path": ["bom", "finished-good"],
+              "query": [
+                {
+                  "key": "item",
+                  "value": "CHAIR-WOOD-TEST-001"
+                },
+                {
+                  "key": "companyId",
+                  "value": "{{company_id}}"
+                }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Update BOM",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('BOM updated successfully', function () {",
+                  "    pm.expect(pm.response.code).to.equal(200);",
+                  "    const response = pm.response.json();",
+                  "    pm.expect(response.success).to.be.true;",
+                  "    pm.expect(response.data.bom).to.have.property('updatedAt');",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"quantity\": 1.5,\n  \"description\": \"Updated BOM description untuk testing\",\n  \"notes\": \"Updated melalui Postman collection test\",\n  \"isActive\": true\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/bom/{{bom_id}}",
+              "host": ["{{base_url}}"],
+              "path": ["bom", "{{bom_id}}"]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Validate BOM for Manufacturing",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('BOM validation completed', function () {",
+                  "    pm.expect([200, 400]).to.include(pm.response.code);",
+                  "    const response = pm.response.json();",
+                  "    pm.expect(response).to.have.property('success');",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/bom/{{bom_id}}/validate-manufacturing",
+              "host": ["{{base_url}}"],
+              "path": ["bom", "{{bom_id}}", "validate-manufacturing"]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Delete BOM (Soft Delete)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('BOM deleted successfully', function () {",
+                  "    pm.expect(pm.response.code).to.equal(200);",
+                  "    const response = pm.response.json();",
+                  "    pm.expect(response.success).to.be.true;",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/bom/{{bom_id}}",
+              "host": ["{{base_url}}"],
+              "path": ["bom", "{{bom_id}}"]
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Legacy ERPNext",
+      "item": [
+        {
+          "name": "Create BOM (ERPNext Only)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Legacy BOM created successfully', function () {",
+                  "    pm.expect(pm.response.code).to.equal(200);",
+                  "    const response = pm.response.json();",
+                  "    pm.expect(response.success).to.be.true;",
+                  "    pm.expect(response.data.bomName).to.exist;",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"item\": \"LEGACY-ITEM-TEST-001\",\n  \"company\": \"PT Furniture ABC\",\n  \"quantity\": 1,\n  \"isActive\": 1,\n  \"isDefault\": 1,\n  \"items\": [\n    {\n      \"itemCode\": \"LEGACY-RAW-MAT-001\",\n      \"qty\": 2.0,\n      \"rate\": 1500000,\n      \"uom\": \"m3\"\n    },\n    {\n      \"itemCode\": \"LEGACY-RAW-MAT-002\",\n      \"qty\": 1.0,\n      \"rate\": 50000,\n      \"uom\": \"kg\"\n    }\n  ],\n  \"withOperations\": false\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/bom/erpnext",
+              "host": ["{{base_url}}"],
+              "path": ["bom", "erpnext"]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Get BOMs by Company Name (Legacy)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Legacy endpoint returns not implemented', function () {",
+                  "    pm.expect(pm.response.code).to.equal(501);",
+                  "    const response = pm.response.json();",
+                  "    pm.expect(response.success).to.be.false;",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/bom/company/PT Furniture ABC",
+              "host": ["{{base_url}}"],
+              "path": ["bom", "company", "PT Furniture ABC"]
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "System Health",
+      "item": [
+        {
+          "name": "Health Check",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('API is healthy', function () {",
+                  "    pm.expect(pm.response.code).to.equal(200);",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/health",
+              "host": ["{{base_url}}"],
+              "path": ["health"]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "API Version",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Version info available', function () {",
+                  "    pm.expect(pm.response.code).to.equal(200);",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/version",
+              "host": ["{{base_url}}"],
+              "path": ["version"]
+            }
+          },
+          "response": []
+        }
+      ]
+    }
+  ],
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "// Global pre-request script",
+          "console.log('Making request to:', pm.request.url.toString());"
+        ]
+      }
+    },
+    {
+      "listen": "test",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "// Global test script",
+          "pm.test('Response time is less than 5000ms', function () {",
+          "    pm.expect(pm.response.responseTime).to.be.below(5000);",
+          "});",
+          "",
+          "pm.test('Response has valid JSON structure', function () {",
+          "    pm.response.to.have.jsonBody();",
+          "    const response = pm.response.json();",
+          "    pm.expect(response).to.have.property('success');",
+          "});"
+        ]
+      }
+    }
+  ]
+}

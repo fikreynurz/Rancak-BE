@@ -41,7 +41,7 @@ func (h *ERPNextProxyHandler) GetItems(c *gin.Context) {
 	// Cek apakah frontend sudah kirim fields
 	query := c.Request.URL.RawQuery
 	if query == "" {
-		// Default query kalau tidak ada query dari frontend
+		// Default query kalau tidak ada query dari frontend - back to working version first
 		query = `limit_start=0&limit_page_length=20&fields=["name","item_name","description","stock_uom","item_group","disabled"]`
 	}
 	log.Printf("[DEBUG] GetItems: Using query: %s", query)
@@ -55,7 +55,114 @@ func (h *ERPNextProxyHandler) GetItems(c *gin.Context) {
 		})
 		return
 	}
+
+	// TODO: In the future, we can enhance this to fetch company information
+	// from a separate endpoint or add custom_company field once it's created in ERPNext
+	log.Printf("[INFO] GetItems: Successfully fetched %d items", len(data))
 	c.Data(http.StatusOK, "application/json", data)
+}
+
+// GetItemsWithCompany uses ERPNext's reportview method to get items with custom_company field
+func (h *ERPNextProxyHandler) GetItemsWithCompany(c *gin.Context) {
+	// Parse query parameters for limit and pagination
+	limitStart := c.DefaultQuery("limit_start", "0")
+	limitPageLength := c.DefaultQuery("limit_page_length", "20")
+
+	log.Printf("[DEBUG] GetItemsWithCompany: limit_start=%s, limit_page_length=%s", limitStart, limitPageLength)
+
+	// Create request body for ERPNext reportview method
+	requestBody := map[string]interface{}{
+		"doctype": "Item",
+		"fields": []string{
+			"`tabItem`.`name`",
+			"`tabItem`.`item_name`",
+			"`tabItem`.`description`",
+			"`tabItem`.`stock_uom`",
+			"`tabItem`.`item_group`",
+			"`tabItem`.`disabled`",
+			"`tabItem`.`custom_company`",
+		},
+		"limit_start":       limitStart,
+		"limit_page_length": limitPageLength,
+	}
+
+	// Use reportview method to get data with custom fields
+	data, err := h.ProxyService.ProxyPostRequest("/method/frappe.desk.reportview.get", requestBody)
+	if err != nil {
+		log.Printf("[ERROR] GetItemsWithCompany: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"error":   "failed to fetch Items with company from ERPNext",
+			"details": err.Error(),
+		})
+		return
+	}
+
+	// Parse the ERPNext response and transform to desired format
+	var erpResponse map[string]interface{}
+	if err := json.Unmarshal(data, &erpResponse); err != nil {
+		log.Printf("[ERROR] GetItemsWithCompany: Failed to parse ERPNext response: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"error":   "failed to parse ERPNext response",
+			"details": err.Error(),
+		})
+		return
+	}
+
+	// Transform the response format from keys/values to array of objects
+	transformedResponse := h.transformReportviewResponse(erpResponse)
+
+	log.Printf("[INFO] GetItemsWithCompany: Successfully fetched and transformed %d items with company data", len(transformedResponse))
+	c.JSON(http.StatusOK, gin.H{
+		"data": transformedResponse,
+	})
+}
+
+// transformReportviewResponse converts ERPNext reportview response format to array of objects
+func (h *ERPNextProxyHandler) transformReportviewResponse(erpResponse map[string]interface{}) []map[string]interface{} {
+	var result []map[string]interface{}
+
+	// Extract message object
+	message, ok := erpResponse["message"].(map[string]interface{})
+	if !ok {
+		log.Printf("[WARN] transformReportviewResponse: No message field in response")
+		return result
+	}
+
+	// Extract keys and values
+	keys, keysOk := message["keys"].([]interface{})
+	values, valuesOk := message["values"].([]interface{})
+
+	if !keysOk || !valuesOk {
+		log.Printf("[WARN] transformReportviewResponse: Missing keys or values in response")
+		return result
+	}
+
+	// Convert keys to string array
+	keyStrings := make([]string, len(keys))
+	for i, key := range keys {
+		if keyStr, ok := key.(string); ok {
+			keyStrings[i] = keyStr
+		}
+	}
+
+	// Transform each row of values into an object
+	for _, valueRow := range values {
+		if rowArray, ok := valueRow.([]interface{}); ok {
+			item := make(map[string]interface{})
+
+			// Map each value to its corresponding key
+			for i, value := range rowArray {
+				if i < len(keyStrings) {
+					item[keyStrings[i]] = value
+				}
+			}
+
+			result = append(result, item)
+		}
+	}
+
+	log.Printf("[DEBUG] transformReportviewResponse: Transformed %d rows into objects", len(result))
+	return result
 }
 
 func (h *ERPNextProxyHandler) GetItemGroups(c *gin.Context) {

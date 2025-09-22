@@ -119,7 +119,11 @@ func main() {
 	fileHandler := handlers.NewFileHandler(fileService, transactionService)
 	healthHandler := handlers.NewHealthHandler(erpNextService) // Health check handler with ERPNext service
 	clientItemHandler := handlers.NewClientItemHandler(services.NewClientItemService(db))
-	bomHandler := handlers.NewBOMHandler(erpNextService, transactionService) // BOM handler for manufacturing companies
+
+	// Initialize BOM service and handler
+	bomService := services.NewBOMService(db, erpNextService)
+	bomHandler := handlers.NewBOMHandler(erpNextService, transactionService, bomService) // BOM handler for manufacturing companies
+
 	companyHandler := handlers.NewCompanyHandler(db, companyService, transactionService)
 	cleanupHandler := handlers.NewCleanupHandler(db)                                // Cleanup handler for data management
 	paymentHandler := handlers.NewPaymentHandler(paymentService, quotaService, cfg) // Payment handler with quota service
@@ -189,6 +193,7 @@ func main() {
 		api.GET("/erpnext/uom", erpNextProxyHandler.GetUOM)
 		api.POST("/erpnext/uom", middleware.APIAccessLogger("POST /api/erpnext/uom"), erpNextProxyHandler.CreateUOM)
 		api.GET("/erpnext/items", middleware.APIAccessLogger("GET /api/erpnext/items"), erpNextProxyHandler.GetItems)
+		api.GET("/erpnext/items-with-company", middleware.APIAccessLogger("GET /api/erpnext/items-with-company"), erpNextProxyHandler.GetItemsWithCompany)
 		api.GET("/erpnext/item-groups", erpNextProxyHandler.GetItemGroups)
 		api.GET("/erpnext/companies", middleware.APIAccessLogger("GET /api/erpnext/companies"), erpNextProxyHandler.GetCompanies)
 		api.POST("/erpnext/items", erpNextProxyHandler.CreateItem)
@@ -418,21 +423,37 @@ func main() {
 		// BOM (Bill of Materials) routes for manufacturing companies
 		bomRoutes := protected.Group("/bom")
 		{
-			// Available to all authenticated users (with permission checks in handlers)
-			bomRoutes.GET("/company/:companyName", middleware.APIAccessLogger("GET /api/bom/company/:companyName"), bomHandler.GetBOMsByCompany)
-			bomRoutes.GET("/item/:itemCode", middleware.APIAccessLogger("GET /api/bom/item/:itemCode"), bomHandler.GetBOMsByItem)
-			bomRoutes.GET("/:bomName", middleware.APIAccessLogger("GET /api/bom/:bomName"), bomHandler.GetBOMByName)
+			// Database-based BOM routes (new implementation)
+			// Get BOM by ID
+			bomRoutes.GET("/:id", middleware.APIAccessLogger("GET /api/bom/:id"), bomHandler.GetBOM)
+			// Get BOM by finished good item
+			bomRoutes.GET("/item", middleware.APIAccessLogger("GET /api/bom/item"), bomHandler.GetBOMByFinishedGood) // ?item=ABC&companyId=1
+			// Validate BOM for manufacturing
+			bomRoutes.GET("/:id/validate", middleware.APIAccessLogger("GET /api/bom/:id/validate"), bomHandler.ValidateBOMForManufacturing)
 
-			// NEW: BOM calculation helper for manufacturing recording
-			bomRoutes.GET("/:bomName/calculate", middleware.APIAccessLogger("GET /api/bom/:bomName/calculate"), bomHandler.CalculateBOMRequirements)
+			// Company-specific routes (restructured to avoid conflicts)
+			companyRoutes := bomRoutes.Group("/company")
+			{
+				// Legacy ERPNext-only route (by company name)
+				companyRoutes.GET("/:companyName", middleware.APIAccessLogger("GET /api/bom/company/:companyName"), bomHandler.GetBOMsByCompany)
+				// New database route (by company ID with different path)
+				companyRoutes.GET("/id/:companyId", middleware.APIAccessLogger("GET /api/bom/company/id/:companyId"), bomHandler.GetBOMsByCompany) // ?activeOnly=true
+			}
 
-			// BOM management routes - restricted to recorders and above (supports Option 2 workflow)
+			// BOM management routes - restricted to recorders and above
 			bomManagement := bomRoutes.Group("")
 			bomManagement.Use(authCtrl.GtipRolesGuard(middleware.RoleRecorder))
 			{
+				// New database-based BOM creation
+				bomManagement.POST("/database", middleware.APIAccessLogger("POST /api/bom/database"), bomHandler.CreateBOMWithDatabase)
+				// Update BOM
+				bomManagement.PUT("/:id", middleware.APIAccessLogger("PUT /api/bom/:id"), bomHandler.UpdateBOM)
+				// Delete (soft delete) BOM
+				bomManagement.DELETE("/:id", middleware.APIAccessLogger("DELETE /api/bom/:id"), bomHandler.DeleteBOM)
+
+				// Legacy ERPNext-only routes
 				bomManagement.POST("", middleware.APIAccessLogger("POST /api/bom"), bomHandler.CreateBOM)
 				bomManagement.POST("/quick-create", middleware.APIAccessLogger("POST /api/bom/quick-create"), bomHandler.QuickCreateBOM)
-				bomManagement.PUT("/:bomName/cost", middleware.APIAccessLogger("PUT /api/bom/:bomName/cost"), bomHandler.UpdateBOMCost)
 			}
 		}
 	}
