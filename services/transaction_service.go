@@ -95,6 +95,24 @@ func (s *TransactionService) GetCompanyByUserID(userGTIPID string) (*models.Comp
 	return &company, nil
 }
 
+// GetCompanyByID retrieves a company by its ID.
+func (s *TransactionService) GetCompanyByID(companyID uint) (*models.Company, error) {
+	var company models.Company
+	if err := s.db.Where("id = ?", companyID).First(&company).Error; err != nil {
+		return nil, fmt.Errorf("company with ID %d not found: %w", companyID, err)
+	}
+	return &company, nil
+}
+
+// GetCompanyByName retrieves a company by its name.
+func (s *TransactionService) GetCompanyByName(companyName string) (*models.Company, error) {
+	var company models.Company
+	if err := s.db.Where("name = ?", companyName).First(&company).Error; err != nil {
+		return nil, fmt.Errorf("company with name '%s' not found: %w", companyName, err)
+	}
+	return &company, nil
+}
+
 // GetUserCompanies retrieves all companies for a user from database
 func (s *TransactionService) GetUserCompanies(userGTIPID string) ([]models.Company, error) {
 	var user models.User
@@ -507,9 +525,14 @@ func (s *TransactionService) SaveTransactionItems(transactionID uint, items []mo
 		return err
 	}
 
-	// Set transaction ID untuk semua item
+	// Set transaction ID untuk semua item dan pastikan AssetQuantity diisi untuk asset items
 	for i := range items {
 		items[i].TransactionID = transactionID
+
+		// Ensure AssetQuantity is set equal to Quantity for asset items
+		if items[i].IsAsset {
+			items[i].AssetQuantity = items[i].Quantity
+		}
 	}
 
 	// Simpan semua item baru
@@ -575,6 +598,11 @@ func (s *TransactionService) RecordTransactionWithItemsAndGTIPID(
 
 	for i := range items {
 		items[i].TransactionID = txID
+
+		// Ensure AssetQuantity is set equal to Quantity for asset items
+		if items[i].IsAsset {
+			items[i].AssetQuantity = items[i].Quantity
+		}
 	}
 
 	if len(items) > 0 {
@@ -1421,6 +1449,13 @@ func (s *TransactionService) submitToERPNext(tx *models.Transaction) (string, st
 				assetCreationAttempted = true
 				log.Printf("🏗️ Attempting to create Asset document for item %d: %s (IsAsset=%v)",
 					i, item.Name, item.IsAsset)
+
+				// Ensure AssetQuantity is set to Quantity if not already set
+				if item.AssetQuantity <= 0 {
+					item.AssetQuantity = item.Quantity
+					log.Printf("🔄 Set AssetQuantity to %.2f for item: %s", item.AssetQuantity, item.Name)
+				}
+
 				err := s.createERPNextAssetFromItem(&item, piDocName, companyName, tx.DocumentDate)
 				if err != nil {
 					log.Printf("⚠️ WARNING: Failed to create Asset doc for item %s: %v", item.Name, err)
@@ -2056,8 +2091,9 @@ func (s *TransactionService) convertItemsToERPNextFormat(items []models.Transact
 			"conversion_factor": 1.0, // Default conversion factor
 			"discount_amount":   item.Discount,
 			"amount":            item.Total,
-			"is_fixed_asset":    0,            // Default to 0 (not an asset)
-			"IsAsset":           item.IsAsset, // Keep a record of the IsAsset flag for internal use
+			"is_fixed_asset":    0,             // Default to 0 (not an asset)
+			"IsAsset":           item.IsAsset,  // Keep a record of the IsAsset flag for internal use
+			"asset_quantity":    item.Quantity, // Set asset_quantity same as quantity
 			// Account fields will be set in prepareERPNextItems (dinamis by abbr)
 		}
 
@@ -2066,6 +2102,9 @@ func (s *TransactionService) convertItemsToERPNextFormat(items []models.Transact
 			log.Printf("🔍 Item %s is marked as a fixed asset", item.Name)
 			result[i]["is_fixed_asset"] = 1 // Set to 1 (numeric) for ERPNext compatibility
 			result[i]["asset_category"] = getDefaultIfEmpty(item.AssetCategory, "Office Equipment")
+			result[i]["asset_name"] = getDefaultIfEmpty(item.AssetName, item.Name) // Use asset_name or fallback to item name
+			result[i]["useful_life_months"] = item.UsefulLifeMonths
+			result[i]["depreciation_method"] = getDefaultIfEmpty(item.DepreciationMethod, "Straight Line")
 		}
 
 		// stock_received_but_not_billed will be set in prepareERPNextItems
@@ -2288,6 +2327,9 @@ func (s *TransactionService) createERPNextAssetFromItem(item *models.Transaction
 		log.Printf("⚠️ No useful life specified for asset, using default: %d months", defaultDepreciationPeriod)
 	}
 
+	log.Printf("📊 Asset creation details: ItemCode=%s, AssetQuantity=%.2f, UsefulLife=%d months",
+		item.ItemCode, item.AssetQuantity, assetDepreciationPeriod)
+
 	// 1. Siapkan data untuk dokumen Asset
 	assetData := map[string]interface{}{
 		"doctype":               "Asset",
@@ -2299,6 +2341,7 @@ func (s *TransactionService) createERPNextAssetFromItem(item *models.Transaction
 		"gross_purchase_amount": item.Total,
 		"asset_category":        standardAssetCategory, // Always use standardized category
 		"location":              "Rancak - Kantor",     // Default location as specified
+		"asset_quantity":        item.AssetQuantity,    // Quantity of assets
 		// Informasi Depresiasi
 		"calculate_depreciation":        1,
 		"available_for_use_date":        purchaseDate.Format("2006-01-02"),
@@ -2844,7 +2887,7 @@ func (s *TransactionService) getAssetDepreciationPeriod(companyName string) int 
 	}
 
 	// Check if we have a company-specific setting in the settings table
-	err := s.db.Raw("SELECT value as depreciation_months FROM settings WHERE company = ? AND key = 'default_depreciation_months' LIMIT 1",
+	err := s.db.Raw("SELECT value as depreciation_months FROM settings WHERE company = ? AND `key` = 'default_depreciation_months' LIMIT 1",
 		companyName).Scan(&deprecSetting).Error
 
 	if err == nil && deprecSetting.DepreciationMonths > 0 {
@@ -2852,7 +2895,7 @@ func (s *TransactionService) getAssetDepreciationPeriod(companyName string) int 
 	}
 
 	// Then check if we have a global setting
-	err = s.db.Raw("SELECT value as depreciation_months FROM settings WHERE key = 'global_depreciation_months' AND company = '' LIMIT 1").
+	err = s.db.Raw("SELECT value as depreciation_months FROM settings WHERE `key` = 'global_depreciation_months' AND company = '' LIMIT 1").
 		Scan(&deprecSetting).Error
 
 	if err == nil && deprecSetting.DepreciationMonths > 0 {

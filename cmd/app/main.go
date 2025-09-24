@@ -424,6 +424,8 @@ func main() {
 		bomRoutes := protected.Group("/bom")
 		{
 			// Database-based BOM routes (new implementation)
+			// Get all BOMs
+			bomRoutes.GET("/", middleware.APIAccessLogger("GET /api/bom"), bomHandler.GetAllBOMs)
 			// Get BOM by ID
 			bomRoutes.GET("/:id", middleware.APIAccessLogger("GET /api/bom/:id"), bomHandler.GetBOM)
 			// Get BOM by finished good item

@@ -143,6 +143,11 @@ func (h *TransactionHandler) UpdateTransactionItems(c *gin.Context) {
 				input.Items[i].Total += item.Tax
 			}
 		}
+
+		// Set asset quantity equal to quantity for asset items
+		if item.IsAsset {
+			input.Items[i].AssetQuantity = item.Quantity
+		}
 	}
 
 	// Update items in transaction (this will replace all existing items)

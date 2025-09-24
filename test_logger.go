@@ -6,8 +6,8 @@ import (
 	"log"
 	"os"
 
-	"d:1Fikri1Kampus1PKLProjectRancakappproject1-Rancak-BE/config"
-	"d:1Fikri1Kampus1PKLProjectRancakappproject1-Rancak-BE/services"
+	"finance-manager/config"
+	"finance-manager/services"
 )
 
 func main() {

@@ -1369,6 +1369,7 @@ func (s *ERPNextService) CreateItem(item map[string]interface{}) error {
 		"is_fixed_asset":     item["is_fixed_asset"],
 		"asset_category":     item["asset_category"],
 		"asset_name":         item["asset_name"],
+		"asset_quantity":     item["asset_quantity"], // Add asset_quantity field
 		"useful_life_months": item["useful_life_months"],
 		"company":            item["company"], // Ensure company is passed to the item
 	}
@@ -2896,4 +2897,111 @@ func (s *ERPNextService) ConstructProfitAndLossFromGL(company string) (map[strin
 	resultMessage["result"] = resultData
 
 	return result, nil
+}
+
+// GetBOMsByCompanyName mengambil daftar semua BOM berdasarkan nama company dari ERPNext
+func (s *ERPNextService) GetBOMsByCompanyName(companyName string) ([]map[string]interface{}, error) {
+	log.Printf("🔍 Getting BOMs for company: %s", companyName)
+
+	// Query untuk mengambil BOM berdasarkan company
+	endpoint := fmt.Sprintf("%s/resource/BOM", s.BaseURL)
+
+	req, err := http.NewRequest("GET", endpoint, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create request: %w", err)
+	}
+
+	req.Header.Set("Authorization", "token "+s.APIKey+":"+s.Secret)
+	req.Header.Set("Content-Type", "application/json")
+
+	// Tambahkan query parameters dengan filters untuk company
+	q := req.URL.Query()
+	q.Add("fields", `["name", "item", "company", "is_active", "is_default", "quantity", "uom"]`)
+	q.Add("filters", fmt.Sprintf(`[["company", "=", "%s"]]`, companyName))
+	q.Add("limit_page_length", "0") // Ambil semua data
+	req.URL.RawQuery = q.Encode()
+
+	log.Printf("📤 GET %s", req.URL.String())
+
+	client := &http.Client{Timeout: 30 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("failed to send request: %w", err)
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read response: %w", err)
+	}
+
+	log.Printf("📥 Response status: %s", resp.Status)
+
+	if resp.StatusCode != 200 {
+		return nil, fmt.Errorf("API request failed with status %d: %s", resp.StatusCode, string(body))
+	}
+
+	var result struct {
+		Data []map[string]interface{} `json:"data"`
+	}
+
+	if err := json.Unmarshal(body, &result); err != nil {
+		return nil, fmt.Errorf("failed to parse response: %w", err)
+	}
+
+	log.Printf("✅ Found %d BOMs for company %s", len(result.Data), companyName)
+	return result.Data, nil
+}
+
+// GetAllBOMs mengambil daftar semua BOM dari ERPNext
+func (s *ERPNextService) GetAllBOMs() ([]map[string]interface{}, error) {
+	log.Printf("🔍 Getting all BOMs from ERPNext")
+
+	// Query untuk mengambil semua BOM
+	endpoint := fmt.Sprintf("%s/resource/BOM", s.BaseURL)
+
+	req, err := http.NewRequest("GET", endpoint, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create request: %w", err)
+	}
+
+	req.Header.Set("Authorization", "token "+s.APIKey+":"+s.Secret)
+	req.Header.Set("Content-Type", "application/json")
+
+	// Tambahkan query parameters
+	q := req.URL.Query()
+	q.Add("fields", `["name", "item", "company", "is_active", "is_default", "quantity", "uom"]`)
+	q.Add("limit_page_length", "0") // Ambil semua data
+	req.URL.RawQuery = q.Encode()
+
+	log.Printf("📤 GET %s", req.URL.String())
+
+	client := &http.Client{Timeout: 30 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("failed to send request: %w", err)
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read response: %w", err)
+	}
+
+	log.Printf("📥 Response status: %s", resp.Status)
+
+	if resp.StatusCode != 200 {
+		return nil, fmt.Errorf("API request failed with status %d: %s", resp.StatusCode, string(body))
+	}
+
+	var result struct {
+		Data []map[string]interface{} `json:"data"`
+	}
+
+	if err := json.Unmarshal(body, &result); err != nil {
+		return nil, fmt.Errorf("failed to parse response: %w", err)
+	}
+
+	log.Printf("✅ Found %d BOMs total", len(result.Data))
+	return result.Data, nil
 }

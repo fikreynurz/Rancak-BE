@@ -224,11 +224,12 @@ type TransactionItem struct {
 	RequiredBy    *time.Time `gorm:"column:required_by" json:"required_by"` // Tanggal item diperlukan
 
 	// Asset-specific fields
-	IsAsset            bool   `gorm:"column:is_asset;default:false" json:"isAsset"`
-	AssetName          string `gorm:"column:asset_name" json:"assetName,omitempty"`                   // Specific name for the asset instance, e.g., "Laptop Dell Kantor"
-	AssetCategory      string `gorm:"column:asset_category" json:"assetCategory,omitempty"`           // ERPNext Asset Category, e.g., "Electronic Equipments"
-	UsefulLifeMonths   int    `gorm:"column:useful_life_months" json:"usefulLifeMonths,omitempty"`    // Depreciation period in months, e.g., 48 for 4 years
-	DepreciationMethod string `gorm:"column:depreciation_method" json:"depreciationMethod,omitempty"` // e.g., "Straight Line"
+	IsAsset            bool    `gorm:"column:is_asset;default:false" json:"isAsset"`
+	AssetName          string  `gorm:"column:asset_name" json:"assetName,omitempty"`                   // Specific name for the asset instance, e.g., "Laptop Dell Kantor"
+	AssetCategory      string  `gorm:"column:asset_category" json:"assetCategory,omitempty"`           // ERPNext Asset Category, e.g., "Electronic Equipments"
+	AssetQuantity      float64 `gorm:"column:asset_quantity" json:"assetQuantity,omitempty"`           // Same as quantity for asset items
+	UsefulLifeMonths   int     `gorm:"column:useful_life_months" json:"usefulLifeMonths,omitempty"`    // Depreciation period in months, e.g., 48 for 4 years
+	DepreciationMethod string  `gorm:"column:depreciation_method" json:"depreciationMethod,omitempty"` // e.g., "Straight Line"
 }
 
 // models.go
@@ -249,11 +250,12 @@ type ClientTransactionItem struct {
 	RequiredBy    *time.Time `gorm:"column:required_by" json:"requiredBy"`
 
 	// Asset-specific fields (same as TransactionItem)
-	IsAsset            bool   `gorm:"column:is_asset;default:false" json:"isAsset"`
-	AssetName          string `gorm:"column:asset_name" json:"assetName,omitempty"`
-	AssetCategory      string `gorm:"column:asset_category" json:"assetCategory,omitempty"`
-	UsefulLifeMonths   int    `gorm:"column:useful_life_months" json:"usefulLifeMonths,omitempty"`
-	DepreciationMethod string `gorm:"column:depreciation_method" json:"depreciationMethod,omitempty"`
+	IsAsset            bool    `gorm:"column:is_asset;default:false" json:"isAsset"`
+	AssetName          string  `gorm:"column:asset_name" json:"assetName,omitempty"`
+	AssetCategory      string  `gorm:"column:asset_category" json:"assetCategory,omitempty"`
+	AssetQuantity      float64 `gorm:"column:asset_quantity" json:"assetQuantity,omitempty"` // Same as quantity for asset items
+	UsefulLifeMonths   int     `gorm:"column:useful_life_months" json:"usefulLifeMonths,omitempty"`
+	DepreciationMethod string  `gorm:"column:depreciation_method" json:"depreciationMethod,omitempty"`
 }
 
 // Report represents a financial report

@@ -4,10 +4,12 @@ import (
 	"context"
 	"finance-manager/models"
 	"finance-manager/services"
+	"finance-manager/utils"
 	"fmt"
 	"log"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 )
@@ -32,8 +34,9 @@ func NewBOMHandler(erpNextService *services.ERPNextService, transactionService *
 func (h *BOMHandler) CreateBOM(c *gin.Context) {
 	var input struct {
 		// Legacy format fields
-		Item    string `json:"item"`    // Finished product item code (legacy)
-		Company string `json:"company"` // Company name (legacy)
+		Item          string `json:"item"`           // Finished product item code (legacy)
+		Company       string `json:"company"`        // Company name (legacy)
+		CustomCompany string `json:"custom_company"` // Company name from custom field
 
 		// New format fields
 		FinishedGoodItem     string `json:"finishedGoodItem"`     // Finished product item code (new)
@@ -98,18 +101,49 @@ func (h *BOMHandler) CreateBOM(c *gin.Context) {
 		return
 	}
 
-	// Determine company (legacy 'company' or new 'companyId')
-	if input.CompanyID != 0 {
+	// Determine company information
+	var company *models.Company
+	var err error
+
+	if input.CustomCompany != "" {
+		// Prioritize custom_company field
+		company, err = h.transactionService.GetCompanyByName(input.CustomCompany)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, models.NewErrorResponse(
+				http.StatusBadRequest,
+				"Company not found",
+				fmt.Sprintf("Company with name '%s' not found", input.CustomCompany),
+			))
+			return
+		}
+		finalCompanyID = company.ID
+		finalCompany = company.Name
+	} else if input.CompanyID != 0 {
+		// Fallback to companyId
 		finalCompanyID = input.CompanyID
-		// TODO: Look up company name by ID if needed for ERPNext
-		finalCompany = fmt.Sprintf("Company_%d", finalCompanyID) // Placeholder
+		company, err = h.transactionService.GetCompanyByID(finalCompanyID)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, models.NewErrorResponse(
+				http.StatusBadRequest,
+				"Company not found",
+				fmt.Sprintf("Company with ID %d not found", finalCompanyID),
+			))
+			return
+		}
+		finalCompany = company.Name
 	} else if input.Company != "" {
+		// Fallback to legacy company name
 		finalCompany = input.Company
+		// Attempt to find company by name to get the ID
+		company, err = h.transactionService.GetCompanyByName(input.Company)
+		if err == nil {
+			finalCompanyID = company.ID
+		}
 	} else {
 		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
 			http.StatusBadRequest,
-			"Missing required field",
-			"Either 'company' or 'companyId' is required",
+			"Missing Company Information",
+			"Either 'companyId' or 'custom_company' is required",
 		))
 		return
 	}
@@ -230,9 +264,20 @@ func (h *BOMHandler) CreateBOM(c *gin.Context) {
 		input.Quantity = 1
 	}
 
+	// Generate custom BOM name
+	// Format: BOM-$finishedGoodItemName-XXXX
+	// Sanitize finishedGoodItemName to be URL-friendly
+	sanitizedItemName := strings.ReplaceAll(input.FinishedGoodItemName, " ", "-")
+	sanitizedItemName = strings.ReplaceAll(sanitizedItemName, "/", "-")   // Replace forward slashes
+	sanitizedItemName = strings.ReplaceAll(sanitizedItemName, "\\", "-")  // Replace backslashes
+	sanitizedItemName = strings.ReplaceAll(sanitizedItemName, "&", "and") // Replace ampersand
+	randomSuffix := utils.GenerateRandomString(4)
+	customBomName := fmt.Sprintf("BOM-%s-%s", sanitizedItemName, randomSuffix)
+
 	// Prepare BOM data for ERPNext
 	bomData := map[string]interface{}{
 		"doctype":    "BOM",
+		"name":       customBomName,
 		"item":       finalItem,
 		"company":    finalCompany,
 		"quantity":   input.Quantity,
@@ -711,13 +756,18 @@ func (h *BOMHandler) GetBOMsByCompany(c *gin.Context) {
 		return
 	}
 
-	// For legacy route, we would need to implement ERPNext BOM fetching
-	// For now, return a placeholder response indicating this is a legacy endpoint
-	c.JSON(http.StatusNotImplemented, models.NewErrorResponse(
-		http.StatusNotImplemented,
-		"Legacy endpoint",
-		"Legacy ERPNext BOM retrieval by company name not yet implemented. Use /api/bom/company/id/:companyId instead.",
-	))
+	// Get BOMs from ERPNext by company name
+	boms, err := h.erpNextService.GetBOMsByCompanyName(companyName)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
+			http.StatusInternalServerError,
+			"Failed to get BOMs from ERPNext",
+			err.Error(),
+		))
+		return
+	}
+
+	c.JSON(http.StatusOK, models.NewSuccessResponse(boms, fmt.Sprintf("BOMs retrieved successfully for company: %s", companyName)))
 }
 
 // GetBOMByFinishedGood retrieves BOM for a specific finished good item
@@ -981,4 +1031,20 @@ func (h *BOMHandler) getDefaultUOM(uom string) string {
 		return uom
 	}
 	return "Nos" // Default unit
+}
+
+// GetAllBOMs retrieves all BOMs from ERPNext
+func (h *BOMHandler) GetAllBOMs(c *gin.Context) {
+	// Get all BOMs from ERPNext
+	boms, err := h.erpNextService.GetAllBOMs()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
+			http.StatusInternalServerError,
+			"Failed to get BOMs from ERPNext",
+			err.Error(),
+		))
+		return
+	}
+
+	c.JSON(http.StatusOK, models.NewSuccessResponse(boms, "All BOMs retrieved successfully"))
 }
