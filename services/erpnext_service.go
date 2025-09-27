@@ -1226,6 +1226,87 @@ func (s *ERPNextService) CreateDocument(docType string, data map[string]interfac
 	return s.createDocument(docType, data)
 }
 
+// CreateDocumentWithResponse creates a document in ERPNext and returns the full response
+func (s *ERPNextService) CreateDocumentWithResponse(docType string, data map[string]interface{}) ([]byte, error) {
+	endpoint := fmt.Sprintf("%s/resource/%s", s.BaseURL, docType)
+
+	log.Printf("Creating ERPNext document of type '%s' at endpoint: %s", docType, endpoint)
+
+	jsonData, err := json.Marshal(data)
+	if err != nil {
+		log.Printf("Error marshaling document data: %v", err)
+		return nil, err
+	}
+
+	// Implement retry mechanism
+	maxRetries := 3
+	var lastErr error
+	var resp *http.Response
+
+	for attempt := 1; attempt <= maxRetries; attempt++ {
+		req, err := http.NewRequest("POST", endpoint, bytes.NewBuffer(jsonData))
+		if err != nil {
+			log.Printf("Error creating HTTP request: %v", err)
+			return nil, err
+		}
+
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", fmt.Sprintf("token %s:%s", s.APIKey, s.Secret))
+
+		log.Printf("Attempt %d of %d to create document in ERPNext", attempt, maxRetries)
+		resp, err = s.Client.Do(req)
+
+		// If successful, break out of retry loop
+		if err == nil {
+			break
+		}
+
+		lastErr = err
+		log.Printf("Error on attempt %d: %v", attempt, err)
+
+		// If not the last attempt, wait before retrying
+		if attempt < maxRetries {
+			// Exponential backoff: 2s, 4s, 8s, etc.
+			waitTime := time.Duration(1<<uint(attempt)) * time.Second
+			log.Printf("Waiting %v before retry...", waitTime)
+			time.Sleep(waitTime)
+		}
+	}
+
+	// If all attempts failed, return the last error
+	if resp == nil {
+		log.Printf("All %d attempts to create document failed: %v", maxRetries, lastErr)
+		return nil, fmt.Errorf("failed after %d attempts: %w", maxRetries, lastErr)
+	}
+
+	defer resp.Body.Close()
+
+	// Read the response body
+	respBody, err := ioutil.ReadAll(resp.Body)
+	if err != nil {
+		log.Printf("Error reading response body: %v", err)
+		return nil, fmt.Errorf("error reading response body: %w", err)
+	}
+
+	log.Printf("ERPNext create document response (status %d): %s", resp.StatusCode, string(respBody))
+
+	if resp.StatusCode >= 400 {
+		log.Printf("ERPNext API error (%d): %s", resp.StatusCode, string(respBody))
+		return nil, fmt.Errorf("ERPNext API error (%d): %s", resp.StatusCode, string(respBody))
+	}
+
+	// Check for error in response
+	var errorCheck struct {
+		Error string `json:"_error,omitempty"`
+	}
+	if err := json.Unmarshal(respBody, &errorCheck); err == nil && errorCheck.Error != "" {
+		log.Printf("ERPNext returned error: %s", errorCheck.Error)
+		return nil, fmt.Errorf("ERPNext error: %s", errorCheck.Error)
+	}
+
+	return respBody, nil
+}
+
 func (s *ERPNextService) CreateStockEntry(item map[string]interface{}, qty float64, warehouse, company string) error {
 	itemCode, _ := item["item_code"].(string)
 	itemName, _ := item["item_name"]
@@ -3004,4 +3085,332 @@ func (s *ERPNextService) GetAllBOMs() ([]map[string]interface{}, error) {
 
 	log.Printf("✅ Found %d BOMs total", len(result.Data))
 	return result.Data, nil
+}
+
+// ListWorkOrders mengambil daftar semua Work Orders dari ERPNext
+func (s *ERPNextService) ListWorkOrders() ([]map[string]interface{}, error) {
+	log.Printf("🔍 Listing all Work Orders from ERPNext")
+
+	// Query untuk mengambil semua Work Orders
+	endpoint := fmt.Sprintf("%s/resource/Work Order", s.BaseURL)
+
+	req, err := http.NewRequest("GET", endpoint, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create request: %w", err)
+	}
+
+	req.Header.Set("Authorization", "token "+s.APIKey+":"+s.Secret)
+	req.Header.Set("Content-Type", "application/json")
+
+	// Tambahkan query parameters untuk mengambil fields yang dibutuhkan
+	q := req.URL.Query()
+	q.Add("fields", `["name", "production_item", "item_name", "bom_no", "qty", "status", "company", "source_warehouse", "fg_warehouse", "wip_warehouse", "planned_start_date", "creation", "modified"]`)
+	q.Add("limit_page_length", "0") // Ambil semua data
+	req.URL.RawQuery = q.Encode()
+
+	log.Printf("📤 GET %s", req.URL.String())
+
+	client := &http.Client{Timeout: 30 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("failed to send request: %w", err)
+	}
+	defer resp.Body.Close()
+
+	body, err := ioutil.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read response: %w", err)
+	}
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("ERPNext API error: %s - %s", resp.Status, string(body))
+	}
+
+	// Parse response yang mirip dengan format company list
+	var result struct {
+		Data []map[string]interface{} `json:"data"`
+	}
+
+	if err := json.Unmarshal(body, &result); err != nil {
+		return nil, fmt.Errorf("failed to parse response: %w", err)
+	}
+
+	log.Printf("✅ Found %d Work Orders from ERPNext", len(result.Data))
+	return result.Data, nil
+}
+
+// StartWorkOrder starts a work order in ERPNext using make_stock_entry method
+func (s *ERPNextService) StartWorkOrder(workOrderName string) error {
+	log.Printf("🎬 Starting Work Order: %s", workOrderName)
+
+	// First get the work order to get the qty
+	workOrder, err := s.GetDocument("Work Order", workOrderName)
+	if err != nil {
+		return fmt.Errorf("failed to get work order details: %w", err)
+	}
+
+	// Extract quantity from work order
+	qty, ok := workOrder["qty"].(float64)
+	if !ok {
+		return fmt.Errorf("failed to get quantity from work order")
+	}
+
+	// Create stock entry using make_stock_entry method
+	endpoint := fmt.Sprintf("%s/method/erpnext.manufacturing.doctype.work_order.work_order.make_stock_entry", s.BaseURL)
+
+	// Prepare request data
+	requestData := map[string]interface{}{
+		"work_order_id": workOrderName,
+		"qty":           qty,
+		"purpose":       "Material Transfer for Manufacture",
+	}
+
+	jsonData, err := json.Marshal(requestData)
+	if err != nil {
+		return fmt.Errorf("failed to marshal request data: %w", err)
+	}
+
+	req, err := http.NewRequest("POST", endpoint, bytes.NewBuffer(jsonData))
+	if err != nil {
+		return fmt.Errorf("failed to create request: %w", err)
+	}
+
+	// Set headers
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", fmt.Sprintf("token %s:%s", s.APIKey, s.Secret))
+
+	// Execute request
+	client := &http.Client{Timeout: 30 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	// Read response
+	body, err := ioutil.ReadAll(resp.Body)
+	if err != nil {
+		return fmt.Errorf("failed to read response: %w", err)
+	}
+
+	if resp.StatusCode != http.StatusOK {
+		log.Printf("❌ Failed to create stock entry for work order %s: %s - %s", workOrderName, resp.Status, string(body))
+		return fmt.Errorf("failed to create stock entry: %s - %s", resp.Status, string(body))
+	}
+
+	// Parse response to get stock entry details
+	var stockEntryResponse map[string]interface{}
+	if err := json.Unmarshal(body, &stockEntryResponse); err != nil {
+		log.Printf("⚠️ Failed to parse stock entry response: %v", err)
+		return fmt.Errorf("failed to parse stock entry response: %w", err)
+	}
+
+	// Extract stock entry document from response
+	if message, ok := stockEntryResponse["message"].(map[string]interface{}); ok {
+		log.Printf("📦 Stock Entry created with data")
+
+		// Auto-save the stock entry using the document data
+		stockEntryName, err := s.SaveStockEntryDocument(message)
+		if err != nil {
+			log.Printf("⚠️ Failed to save stock entry: %v", err)
+			return fmt.Errorf("failed to save stock entry: %w", err)
+		}
+
+		log.Printf("📦 Stock Entry saved successfully: %s", stockEntryName)
+
+		// Submit the stock entry
+		if err := s.SubmitDocument("Stock Entry", stockEntryName); err != nil {
+			log.Printf("⚠️ Failed to submit stock entry %s: %v", stockEntryName, err)
+			return fmt.Errorf("failed to submit stock entry: %w", err)
+		}
+
+		log.Printf("✅ Stock Entry saved and submitted: %s", stockEntryName)
+	} else {
+		return fmt.Errorf("invalid response format from make_stock_entry")
+	}
+
+	log.Printf("✅ Work Order started successfully: %s", workOrderName)
+	return nil
+}
+
+// UpdateWorkOrderStatus updates work order status
+func (s *ERPNextService) UpdateWorkOrderStatus(workOrderName, status string) error {
+	log.Printf("🔄 Updating Work Order status: %s -> %s", workOrderName, status)
+
+	// Get the work order document first
+	doc, err := s.GetDocument("Work Order", workOrderName)
+	if err != nil {
+		return fmt.Errorf("failed to get work order: %w", err)
+	}
+
+	// Update status
+	doc["status"] = status
+
+	// Update the document
+	err = s.UpdateDocument("Work Order", workOrderName, doc)
+	if err != nil {
+		return fmt.Errorf("failed to update work order status: %w", err)
+	}
+
+	log.Printf("✅ Work Order status updated successfully: %s -> %s", workOrderName, status)
+	return nil
+}
+
+// SaveStockEntryDocument saves a stock entry document using frappe.desk.form.save.savedocs
+func (s *ERPNextService) SaveStockEntryDocument(stockEntryDoc map[string]interface{}) (string, error) {
+	log.Printf("💾 Saving Stock Entry document")
+
+	// Ensure the document has a name field for saving
+	// If name is empty or nil, generate one using format "new-stock-entry-1"
+	if name, exists := stockEntryDoc["name"]; !exists || name == nil || name == "" {
+		stockEntryDoc["name"] = "new-stock-entry-1"
+		log.Printf("📝 Setting default name for new stock entry: new-stock-entry-1")
+	}
+
+	// Ensure doctype is set
+	if _, exists := stockEntryDoc["doctype"]; !exists {
+		stockEntryDoc["doctype"] = "Stock Entry"
+	}
+
+	// Use frappe.desk.form.save.savedocs endpoint
+	saveEndpoint := fmt.Sprintf("%s/method/frappe.desk.form.save.savedocs", s.BaseURL)
+
+	// Prepare the document data - encode as URL-encoded form data
+	docJson, err := json.Marshal(stockEntryDoc)
+	if err != nil {
+		return "", fmt.Errorf("failed to marshal stock entry document: %w", err)
+	}
+
+	// Create form data
+	data := url.Values{}
+	data.Set("doc", string(docJson))
+	data.Set("action", "Save")
+
+	req, err := http.NewRequest("POST", saveEndpoint, strings.NewReader(data.Encode()))
+	if err != nil {
+		return "", fmt.Errorf("failed to create save request: %w", err)
+	}
+
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Authorization", fmt.Sprintf("token %s:%s", s.APIKey, s.Secret))
+
+	client := &http.Client{Timeout: 30 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("save request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	// Read response
+	body, err := ioutil.ReadAll(resp.Body)
+	if err != nil {
+		return "", fmt.Errorf("failed to read save response: %w", err)
+	}
+
+	if resp.StatusCode != http.StatusOK {
+		log.Printf("❌ Failed to save stock entry: %s - %s", resp.Status, string(body))
+		return "", fmt.Errorf("failed to save stock entry: %s - %s", resp.Status, string(body))
+	}
+
+	// Parse response to get saved stock entry name
+	var saveResponse map[string]interface{}
+	if err := json.Unmarshal(body, &saveResponse); err != nil {
+		log.Printf("⚠️ Failed to parse save response, but save succeeded")
+		// Extract name from original document if possible
+		if name, ok := stockEntryDoc["name"].(string); ok {
+			log.Printf("✅ Stock Entry document saved successfully: %s", name)
+			return name, nil
+		}
+		return "", fmt.Errorf("failed to extract stock entry name after save")
+	}
+
+	// Try to extract name from response
+	var stockEntryName string
+	if docs, ok := saveResponse["docs"].([]interface{}); ok && len(docs) > 0 {
+		if doc, ok := docs[0].(map[string]interface{}); ok {
+			if name, ok := doc["name"].(string); ok {
+				stockEntryName = name
+			}
+		}
+	} else if message, ok := saveResponse["message"].(map[string]interface{}); ok {
+		if name, ok := message["name"].(string); ok {
+			stockEntryName = name
+		}
+	}
+
+	// Fallback to original document name
+	if stockEntryName == "" {
+		if name, ok := stockEntryDoc["name"].(string); ok {
+			stockEntryName = name
+		}
+	}
+
+	if stockEntryName == "" {
+		return "", fmt.Errorf("failed to extract stock entry name from save response")
+	}
+
+	log.Printf("✅ Stock Entry document saved successfully: %s", stockEntryName)
+	return stockEntryName, nil
+}
+
+// SaveAndSubmitStockEntry saves and submits a stock entry
+func (s *ERPNextService) SaveAndSubmitStockEntry(stockEntryName string) error {
+	log.Printf("💾 Saving and submitting Stock Entry: %s", stockEntryName)
+
+	// First, save the stock entry using frappe.client.save
+	saveEndpoint := fmt.Sprintf("%s/method/frappe.client.save", s.BaseURL)
+
+	// Get the stock entry document first
+	stockEntry, err := s.GetDocument("Stock Entry", stockEntryName)
+	if err != nil {
+		return fmt.Errorf("failed to get stock entry: %w", err)
+	}
+
+	// Prepare save data
+	saveData := map[string]interface{}{
+		"doc": stockEntry,
+	}
+
+	jsonData, err := json.Marshal(saveData)
+	if err != nil {
+		return fmt.Errorf("failed to marshal save data: %w", err)
+	}
+
+	req, err := http.NewRequest("POST", saveEndpoint, bytes.NewBuffer(jsonData))
+	if err != nil {
+		return fmt.Errorf("failed to create save request: %w", err)
+	}
+
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", fmt.Sprintf("token %s:%s", s.APIKey, s.Secret))
+
+	client := &http.Client{Timeout: 30 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("save request failed: %w", err)
+	}
+	resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		log.Printf("⚠️ Save failed with status %s, trying to submit anyway", resp.Status)
+	} else {
+		log.Printf("✅ Stock Entry saved: %s", stockEntryName)
+	}
+
+	// Now submit the stock entry
+	if err := s.SubmitDocument("Stock Entry", stockEntryName); err != nil {
+		return fmt.Errorf("failed to submit stock entry: %w", err)
+	}
+
+	log.Printf("✅ Stock Entry saved and submitted successfully: %s", stockEntryName)
+	return nil
+}
+
+// TransferMaterialForManufacturing creates stock entry to transfer materials from source to WIP warehouse
+func (s *ERPNextService) TransferMaterialForManufacturing(workOrderName string) error {
+	log.Printf("📦 Transferring materials for Work Order: %s", workOrderName)
+
+	// This is now handled by StartWorkOrder method using make_stock_entry
+	// So we just call StartWorkOrder which already handles material transfer
+	return s.StartWorkOrder(workOrderName)
 }

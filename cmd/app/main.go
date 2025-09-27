@@ -124,6 +124,10 @@ func main() {
 	bomService := services.NewBOMService(db, erpNextService)
 	bomHandler := handlers.NewBOMHandler(erpNextService, transactionService, bomService) // BOM handler for manufacturing companies
 
+	// Initialize Work Order service and handler (simple version)
+	workOrderService := services.NewWorkOrderService(db, erpNextService)
+	workOrderHandler := handlers.NewWorkOrderHandler(workOrderService)
+
 	companyHandler := handlers.NewCompanyHandler(db, companyService, transactionService)
 	cleanupHandler := handlers.NewCleanupHandler(db)                                // Cleanup handler for data management
 	paymentHandler := handlers.NewPaymentHandler(paymentService, quotaService, cfg) // Payment handler with quota service
@@ -456,6 +460,21 @@ func main() {
 				// Legacy ERPNext-only routes
 				bomManagement.POST("", middleware.APIAccessLogger("POST /api/bom"), bomHandler.CreateBOM)
 				bomManagement.POST("/quick-create", middleware.APIAccessLogger("POST /api/bom/quick-create"), bomHandler.QuickCreateBOM)
+			}
+		}
+
+		// Work Order routes for manufacturing companies (simplified - ERPNext only)
+		workOrderRoutes := protected.Group("/work-orders")
+		{
+			// Get all work orders from ERPNext
+			workOrderRoutes.GET("/", middleware.APIAccessLogger("GET /api/work-orders"), workOrderHandler.GetAllWorkOrders)
+
+			// Work order management routes - restricted to recorders and above
+			workOrderManagement := workOrderRoutes.Group("")
+			workOrderManagement.Use(authCtrl.GtipRolesGuard(middleware.RoleRecorder))
+			{
+				// Create work order in ERPNext
+				workOrderManagement.POST("/", middleware.APIAccessLogger("POST /api/work-orders"), workOrderHandler.CreateWorkOrder)
 			}
 		}
 	}

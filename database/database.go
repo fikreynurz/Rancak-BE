@@ -61,5 +61,7 @@ func autoMigrate(db *gorm.DB) error {
 		&models.BOM{},
 		&models.BOMItem{},
 		&models.BOMRevision{},
+		&models.WorkOrder{},
+		&models.WorkOrderItem{},
 	)
 }
