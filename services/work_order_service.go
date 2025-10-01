@@ -84,6 +84,15 @@ func (s *WorkOrderService) CreateWorkOrderFromERPNext(req models.CreateWorkOrder
 				// Don't fail the whole operation if start fails, just log the warning
 			} else {
 				log.Printf("✅ Work Order started and materials transferred successfully: %s", workOrderName)
+
+				// Step 4: Finish the work order to complete manufacturing
+				log.Printf("🏁 Auto-finishing Work Order: %s", workOrderName)
+				if err := s.erpNextService.FinishWorkOrder(workOrderName); err != nil {
+					log.Printf("⚠️ Failed to finish Work Order %s: %v", workOrderName, err)
+					// Don't fail the whole operation if finish fails, just log the warning
+				} else {
+					log.Printf("✅ Work Order finished and manufacturing completed: %s", workOrderName)
+				}
 			}
 		}
 	} else {

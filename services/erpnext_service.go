@@ -72,6 +72,98 @@ func NewERPNextService(cfg *config.Config) *ERPNextService {
 	}
 }
 
+// Helper function to create user-friendly ERPNext error messages
+func (s *ERPNextService) formatERPNextError(errorMsg string, context string) error {
+	if strings.Contains(errorMsg, "Unknown column") && strings.Contains(errorMsg, "fieldname") {
+		return fmt.Errorf("ERPNext database schema error: Missing column 'fieldname' in database. This appears to be an ERPNext infrastructure issue. Please contact ERPNext administrator to fix database schema or consider upgrading ERPNext. Context: %s. Original error: %s", context, errorMsg)
+	}
+
+	if strings.Contains(errorMsg, "database") || strings.Contains(errorMsg, "mysql") || strings.Contains(errorMsg, "sql") {
+		return fmt.Errorf("ERPNext database error occurred during %s. This may be an infrastructure issue. Please check ERPNext system status, database connectivity, or contact system administrator. Original error: %s", context, errorMsg)
+	}
+
+	if strings.Contains(errorMsg, "ValidationError") {
+		return fmt.Errorf("ERPNext validation error during %s: %s", context, errorMsg)
+	}
+
+	if strings.Contains(errorMsg, "PermissionError") {
+		return fmt.Errorf("ERPNext permission error during %s: Insufficient permissions to perform this operation. Please check user permissions in ERPNext. Original error: %s", context, errorMsg)
+	}
+
+	if strings.Contains(errorMsg, "DuplicateEntryError") {
+		return fmt.Errorf("ERPNext duplicate entry error during %s: This record already exists. Original error: %s", context, errorMsg)
+	}
+
+	if strings.Contains(errorMsg, "LinkValidationError") {
+		return fmt.Errorf("ERPNext link validation error during %s: Referenced document may not exist or be accessible. Original error: %s", context, errorMsg)
+	}
+
+	if strings.Contains(errorMsg, "MandatoryError") {
+		return fmt.Errorf("ERPNext mandatory field error during %s: Required fields are missing. Original error: %s", context, errorMsg)
+	}
+
+	// General error with context
+	return fmt.Errorf("ERPNext error during %s: %s", context, errorMsg)
+}
+
+// CheckERPNextHealth checks if ERPNext system is responding properly
+func (s *ERPNextService) CheckERPNextHealth() error {
+	endpoint := fmt.Sprintf("%s/method/ping", s.BaseURL)
+	req, err := http.NewRequest("GET", endpoint, nil)
+	if err != nil {
+		return fmt.Errorf("failed to create health check request: %w", err)
+	}
+
+	req.Header.Set("Authorization", fmt.Sprintf("token %s:%s", s.APIKey, s.Secret))
+
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("ERPNext health check failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode >= 400 {
+		body, _ := ioutil.ReadAll(resp.Body)
+		return fmt.Errorf("ERPNext health check failed with status %d: %s", resp.StatusCode, string(body))
+	}
+
+	return nil
+}
+
+// RetryWithFallback attempts an operation with retry and provides fallback options
+func (s *ERPNextService) RetryWithFallback(operation func() error, maxRetries int, context string) error {
+	var lastErr error
+
+	for i := 0; i < maxRetries; i++ {
+		if i > 0 {
+			log.Printf("Retrying %s (attempt %d/%d)", context, i+1, maxRetries)
+			time.Sleep(time.Duration(i) * 2 * time.Second) // Exponential backoff
+		}
+
+		lastErr = operation()
+		if lastErr == nil {
+			return nil
+		}
+
+		// Check if it's a database error that shouldn't be retried
+		if strings.Contains(lastErr.Error(), "Unknown column") && strings.Contains(lastErr.Error(), "fieldname") {
+			log.Printf("Database schema error detected, not retrying: %v", lastErr)
+			return lastErr
+		}
+
+		// Check if it's a validation error that shouldn't be retried
+		if strings.Contains(lastErr.Error(), "ValidationError") || strings.Contains(lastErr.Error(), "PermissionError") {
+			log.Printf("Validation/Permission error detected, not retrying: %v", lastErr)
+			return lastErr
+		}
+
+		log.Printf("Operation failed (attempt %d/%d): %v", i+1, maxRetries, lastErr)
+	}
+
+	return fmt.Errorf("operation failed after %d retries. Last error: %v", maxRetries, lastErr)
+}
+
 // ERPNextResponse represents a response from ERPNext
 type ERPNextResponse struct {
 	Data  interface{} `json:"data,omitempty"`
@@ -1907,8 +1999,18 @@ func (s *ERPNextService) SubmitDocument(docType, docName string) error {
 		return nil
 	}
 
-	log.Printf("[ERPNext][SubmitDocument] ❌ Failed to submit %s %s: %s", docType, docName, string(body))
-	return fmt.Errorf("submit failed: %s", string(body))
+	// Enhanced error handling using helper function
+	errorMsg := string(body)
+	log.Printf("[ERPNext][SubmitDocument] ❌ Failed to submit %s %s: %s", docType, docName, errorMsg)
+
+	return s.formatERPNextError(errorMsg, fmt.Sprintf("document submission of %s %s", docType, docName))
+}
+
+// SubmitDocumentWithRetry submits a document with retry mechanism for handling temporary ERPNext issues
+func (s *ERPNextService) SubmitDocumentWithRetry(docType, docName string, maxRetries int) error {
+	return s.RetryWithFallback(func() error {
+		return s.SubmitDocument(docType, docName)
+	}, maxRetries, fmt.Sprintf("document submission of %s %s", docType, docName))
 }
 
 // GetDocument fetches full document by doctype and name
@@ -2426,7 +2528,10 @@ func (s *ERPNextService) SubmitDocumentUsingWorkflow(docType, docName string) er
 
 	// Check response
 	if resp.StatusCode >= 400 {
-		return fmt.Errorf("ERPNext submit_doc API error (%d): %s", resp.StatusCode, string(respBody))
+		errorMsg := string(respBody)
+		log.Printf("[ERPNext][SubmitDocumentUsingWorkflow] ❌ Failed to submit %s %s: %s", docType, docName, errorMsg)
+
+		return s.formatERPNextError(errorMsg, fmt.Sprintf("document submission using workflow of %s %s", docType, docName))
 	}
 
 	// Try to parse the response to check for errors in the JSON
@@ -2434,12 +2539,20 @@ func (s *ERPNextService) SubmitDocumentUsingWorkflow(docType, docName string) er
 	if err := json.Unmarshal(respBody, &response); err == nil {
 		if errMsg, exists := response["_error"].(string); exists && errMsg != "" {
 			log.Printf("ERPNext submit_doc error: %s", errMsg)
-			return fmt.Errorf("ERPNext submit_doc error: %s", errMsg)
+
+			return s.formatERPNextError(errMsg, fmt.Sprintf("document submission using workflow of %s %s", docType, docName))
 		}
 	}
 
 	log.Printf("Document submitted successfully using submit_doc: %s - %s", docType, docName)
 	return nil
+}
+
+// SubmitDocumentUsingWorkflowWithRetry submits a document using workflow with retry mechanism
+func (s *ERPNextService) SubmitDocumentUsingWorkflowWithRetry(docType, docName string, maxRetries int) error {
+	return s.RetryWithFallback(func() error {
+		return s.SubmitDocumentUsingWorkflow(docType, docName)
+	}, maxRetries, fmt.Sprintf("document submission using workflow of %s %s", docType, docName))
 }
 
 // CreateCOGSAdjustmentJournalEntry membuat Journal Entry untuk menyesuaikan expense account
@@ -3233,6 +3346,100 @@ func (s *ERPNextService) StartWorkOrder(workOrderName string) error {
 	return nil
 }
 
+// FinishWorkOrder completes a work order in ERPNext by creating manufacturing stock entry
+func (s *ERPNextService) FinishWorkOrder(workOrderName string) error {
+	log.Printf("🏁 Finishing Work Order: %s", workOrderName)
+
+	// First get the work order to get the qty and produced_qty
+	workOrder, err := s.GetDocument("Work Order", workOrderName)
+	if err != nil {
+		return fmt.Errorf("failed to get work order details: %w", err)
+	}
+
+	// Extract quantity from work order
+	qty, ok := workOrder["qty"].(float64)
+	if !ok {
+		return fmt.Errorf("failed to get quantity from work order")
+	}
+
+	// Create manufacturing stock entry using make_stock_entry method
+	endpoint := fmt.Sprintf("%s/method/erpnext.manufacturing.doctype.work_order.work_order.make_stock_entry", s.BaseURL)
+
+	// Prepare request data for manufacturing (finish) purpose
+	requestData := map[string]interface{}{
+		"work_order_id": workOrderName,
+		"qty":           qty,
+		"purpose":       "Manufacture",
+	}
+
+	jsonData, err := json.Marshal(requestData)
+	if err != nil {
+		return fmt.Errorf("failed to marshal request data: %w", err)
+	}
+
+	req, err := http.NewRequest("POST", endpoint, bytes.NewBuffer(jsonData))
+	if err != nil {
+		return fmt.Errorf("failed to create request: %w", err)
+	}
+
+	// Set headers
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", fmt.Sprintf("token %s:%s", s.APIKey, s.Secret))
+
+	// Execute request
+	client := &http.Client{Timeout: 30 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	// Read response
+	body, err := ioutil.ReadAll(resp.Body)
+	if err != nil {
+		return fmt.Errorf("failed to read response: %w", err)
+	}
+
+	if resp.StatusCode != http.StatusOK {
+		log.Printf("❌ Failed to create manufacturing stock entry for work order %s: %s - %s", workOrderName, resp.Status, string(body))
+		return fmt.Errorf("failed to create manufacturing stock entry: %s - %s", resp.Status, string(body))
+	}
+
+	// Parse response to get stock entry details
+	var stockEntryResponse map[string]interface{}
+	if err := json.Unmarshal(body, &stockEntryResponse); err != nil {
+		log.Printf("⚠️ Failed to parse manufacturing stock entry response: %v", err)
+		return fmt.Errorf("failed to parse manufacturing stock entry response: %w", err)
+	}
+
+	// Extract stock entry document from response
+	if message, ok := stockEntryResponse["message"].(map[string]interface{}); ok {
+		log.Printf("📦 Manufacturing Stock Entry created with data")
+
+		// Auto-save the manufacturing stock entry using the document data
+		stockEntryName, err := s.SaveStockEntryDocument(message)
+		if err != nil {
+			log.Printf("⚠️ Failed to save manufacturing stock entry: %v", err)
+			return fmt.Errorf("failed to save manufacturing stock entry: %w", err)
+		}
+
+		log.Printf("📦 Manufacturing Stock Entry saved successfully: %s", stockEntryName)
+
+		// Submit the manufacturing stock entry
+		if err := s.SubmitDocument("Stock Entry", stockEntryName); err != nil {
+			log.Printf("⚠️ Failed to submit manufacturing stock entry %s: %v", stockEntryName, err)
+			return fmt.Errorf("failed to submit manufacturing stock entry: %w", err)
+		}
+
+		log.Printf("✅ Manufacturing Stock Entry saved and submitted: %s", stockEntryName)
+	} else {
+		return fmt.Errorf("invalid response format from make_stock_entry for manufacturing")
+	}
+
+	log.Printf("✅ Work Order finished successfully: %s", workOrderName)
+	return nil
+}
+
 // UpdateWorkOrderStatus updates work order status
 func (s *ERPNextService) UpdateWorkOrderStatus(workOrderName, status string) error {
 	log.Printf("🔄 Updating Work Order status: %s -> %s", workOrderName, status)
@@ -3404,6 +3611,470 @@ func (s *ERPNextService) SaveAndSubmitStockEntry(stockEntryName string) error {
 
 	log.Printf("✅ Stock Entry saved and submitted successfully: %s", stockEntryName)
 	return nil
+}
+
+// GetStockReport gets stock report for a specific company from ERPNext using Stock Balance Report
+func (s *ERPNextService) GetStockReport(company string, fromDate, toDate *time.Time) (map[string]interface{}, error) {
+	// Set default dates if not provided
+	var from, to string
+	if fromDate != nil {
+		from = fromDate.Format("2006-01-02")
+	} else {
+		from = "2020-01-01" // Get all historical data
+	}
+
+	if toDate != nil {
+		to = toDate.Format("2006-01-02")
+	} else {
+		to = time.Now().Format("2006-01-02")
+	}
+
+	log.Printf("📊 Getting stock report for company: %s (from: %s, to: %s)", company, from, to)
+
+	// Build filters for stock balance report
+	filters := map[string]interface{}{
+		"company":              company,
+		"from_date":            from,
+		"to_date":              to,
+		"item_code":            []interface{}{}, // Empty array for all items
+		"warehouse":            []interface{}{}, // Empty array for all warehouses
+		"valuation_field_type": "Currency",
+	}
+
+	// Convert filters to JSON string
+	filtersJSON, err := json.Marshal(filters)
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal filters: %w", err)
+	}
+
+	// Build query parameters
+	params := url.Values{}
+	params.Set("report_name", "Stock Balance")
+	params.Set("filters", string(filtersJSON))
+	params.Set("ignore_prepared_report", "false")
+	params.Set("are_default_filters", "false")
+
+	// Create request to query report endpoint
+	endpoint := fmt.Sprintf("%s/method/frappe.desk.query_report.run", s.BaseURL)
+	req, err := http.NewRequest("GET", endpoint, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create stock report request: %w", err)
+	}
+
+	// Add query parameters
+	req.URL.RawQuery = params.Encode()
+	req.Header.Set("Authorization", fmt.Sprintf("token %s:%s", s.APIKey, s.Secret))
+
+	resp, err := s.Client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("stock report request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	body, err := ioutil.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read stock report response: %w", err)
+	}
+
+	if resp.StatusCode >= 400 {
+		log.Printf("❌ Stock report failed with status %d: %s", resp.StatusCode, string(body))
+		return nil, s.formatERPNextError(string(body), fmt.Sprintf("stock report generation for company %s", company))
+	}
+
+	var response map[string]interface{}
+	if err := json.Unmarshal(body, &response); err != nil {
+		return nil, fmt.Errorf("failed to parse stock report response: %w", err)
+	}
+
+	log.Printf("✅ Stock report retrieved successfully for company: %s", company)
+	return response, nil
+}
+
+// WaitForPreparedReport waits for prepared report to be ready with polling
+func (s *ERPNextService) WaitForPreparedReport(company string, fromDate, toDate *time.Time, maxWaitSeconds int) (map[string]interface{}, error) {
+	log.Printf("⏳ Waiting for prepared report to be ready for company: %s (max %d seconds)", company, maxWaitSeconds)
+
+	pollInterval := 2 * time.Second
+	maxPolls := maxWaitSeconds / 2
+
+	for i := 0; i < maxPolls; i++ {
+		log.Printf("🔍 Polling attempt %d/%d for company: %s", i+1, maxPolls, company)
+
+		// Try to get the report
+		response, err := s.GetStockReport(company, fromDate, toDate)
+		if err == nil {
+			// Check if response has actual data
+			if messageData, ok := response["message"].(map[string]interface{}); ok {
+				if result, exists := messageData["result"]; exists && result != nil {
+					if resultArray, ok := result.([]interface{}); ok && len(resultArray) > 0 {
+						log.Printf("✅ Prepared report is ready with data for company: %s", company)
+						return response, nil
+					}
+				}
+			}
+		}
+
+		// Wait before next poll
+		if i < maxPolls-1 {
+			log.Printf("⏳ Report not ready yet, waiting %v before next attempt...", pollInterval)
+			time.Sleep(pollInterval)
+		}
+	}
+
+	log.Printf("⏰ Timeout waiting for prepared report for company: %s", company)
+
+	// Return the last response we got, even if empty
+	lastResponse, _ := s.GetStockReport(company, fromDate, toDate)
+	return lastResponse, fmt.Errorf("timeout waiting for prepared report after %d seconds", maxWaitSeconds)
+}
+
+// GeneratePreparedReport generates a new prepared report in ERPNext
+func (s *ERPNextService) GeneratePreparedReport(reportName string, filters map[string]interface{}) error {
+	log.Printf("📋 Generating prepared report: %s with filters: %+v", reportName, filters)
+
+	// Convert filters to JSON string
+	filtersJSON, err := json.Marshal(filters)
+	if err != nil {
+		return fmt.Errorf("failed to marshal filters: %w", err)
+	}
+
+	// Build form data exactly as specified
+	data := url.Values{}
+	data.Set("filters", string(filtersJSON))
+	data.Set("report_name", reportName)
+
+	log.Printf("📋 [DEBUG] Request payload: filters=%s, report_name=%s", string(filtersJSON), reportName)
+
+	// Create request to generate prepared report
+	endpoint := fmt.Sprintf("%s/method/frappe.core.doctype.prepared_report.prepared_report.make_prepared_report", s.BaseURL)
+	req, err := http.NewRequest("POST", endpoint, strings.NewReader(data.Encode()))
+	if err != nil {
+		return fmt.Errorf("failed to create prepared report request: %w", err)
+	}
+
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Authorization", fmt.Sprintf("token %s:%s", s.APIKey, s.Secret))
+
+	log.Printf("📋 [DEBUG] Sending request to: %s", endpoint)
+	log.Printf("📋 [DEBUG] Request body: %s", data.Encode())
+
+	resp, err := s.Client.Do(req)
+	if err != nil {
+		return fmt.Errorf("prepared report request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	body, err := ioutil.ReadAll(resp.Body)
+	if err != nil {
+		return fmt.Errorf("failed to read prepared report response: %w", err)
+	}
+
+	log.Printf("📋 [DEBUG] Generate report response status: %d", resp.StatusCode)
+	log.Printf("📋 [DEBUG] Generate report response body: %s", string(body))
+
+	if resp.StatusCode >= 400 {
+		log.Printf("❌ Prepared report generation failed with status %d: %s", resp.StatusCode, string(body))
+		return s.formatERPNextError(string(body), fmt.Sprintf("prepared report generation for %s", reportName))
+	}
+
+	// Try to parse response to check for any errors or success confirmation
+	var response map[string]interface{}
+	if err := json.Unmarshal(body, &response); err == nil {
+		if message, exists := response["message"]; exists {
+			log.Printf("📋 [DEBUG] Generate report message: %+v", message)
+		}
+	}
+
+	log.Printf("✅ Prepared report generation initiated for: %s", reportName)
+	return nil
+}
+
+// CheckPreparedReportStatus checks if prepared report is ready
+func (s *ERPNextService) CheckPreparedReportStatus(reportName string, filters map[string]interface{}) (bool, error) {
+	log.Printf("🔍 Checking prepared report status: %s", reportName)
+
+	// Convert filters to JSON string
+	filtersJSON, err := json.Marshal(filters)
+	if err != nil {
+		return false, fmt.Errorf("failed to marshal filters: %w", err)
+	}
+
+	// Build form data
+	data := url.Values{}
+	data.Set("filters", string(filtersJSON))
+	data.Set("report_name", reportName)
+
+	// Create request to check prepared report status
+	endpoint := fmt.Sprintf("%s/method/frappe.core.doctype.prepared_report.prepared_report.get_reports_in_queued_state", s.BaseURL)
+	req, err := http.NewRequest("POST", endpoint, strings.NewReader(data.Encode()))
+	if err != nil {
+		return false, fmt.Errorf("failed to create status check request: %w", err)
+	}
+
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Authorization", fmt.Sprintf("token %s:%s", s.APIKey, s.Secret))
+
+	resp, err := s.Client.Do(req)
+	if err != nil {
+		return false, fmt.Errorf("status check request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	body, err := ioutil.ReadAll(resp.Body)
+	if err != nil {
+		return false, fmt.Errorf("failed to read status check response: %w", err)
+	}
+
+	if resp.StatusCode >= 400 {
+		log.Printf("❌ Status check failed with status %d: %s", resp.StatusCode, string(body))
+		return false, s.formatERPNextError(string(body), fmt.Sprintf("status check for %s", reportName))
+	}
+
+	// Parse response to check if report is ready
+	var response map[string]interface{}
+	if err := json.Unmarshal(body, &response); err != nil {
+		return false, fmt.Errorf("failed to parse status check response: %w", err)
+	}
+
+	log.Printf("📊 Report status check completed for: %s", reportName)
+	return true, nil
+}
+
+// GetStockReportWithAutoGeneration gets stock report and automatically generates it if not available
+func (s *ERPNextService) GetStockReportWithAutoGeneration(company string, fromDate, toDate *time.Time) (map[string]interface{}, error) {
+	log.Printf("📊 Getting stock report with auto-generation for company: %s", company)
+
+	// Set default dates if not provided
+	var from, to string
+	if fromDate != nil {
+		from = fromDate.Format("2006-01-02")
+	} else {
+		from = "2020-01-01" // Default start date
+	}
+
+	if toDate != nil {
+		to = toDate.Format("2006-01-02")
+	} else {
+		to = time.Now().Format("2006-01-02") // Default to today
+	}
+
+	// Build filters for stock balance report
+	filters := map[string]interface{}{
+		"company":              company,
+		"from_date":            from,
+		"to_date":              to,
+		"item_code":            []interface{}{}, // Empty array for all items
+		"warehouse":            []interface{}{}, // Empty array for all warehouses
+		"valuation_field_type": "Currency",
+	}
+
+	// First, try to get the existing report
+	response, err := s.GetStockReport(company, fromDate, toDate)
+	if err != nil {
+		log.Printf("⚠️ Initial report fetch failed: %v", err)
+
+		// If the report doesn't exist or failed, try to generate it
+		log.Printf("🔄 Attempting to generate new prepared report...")
+
+		if genErr := s.GeneratePreparedReport("Stock Balance", filters); genErr != nil {
+			return nil, fmt.Errorf("failed to generate prepared report: %w", genErr)
+		}
+
+		// Wait a bit for the report to be generated
+		log.Printf("⏳ Waiting for report generation...")
+		time.Sleep(3 * time.Second)
+
+		// Try to fetch the report again
+		response, err = s.GetStockReport(company, fromDate, toDate)
+		if err != nil {
+			// If still failing, wait a bit more and try one more time
+			log.Printf("⏳ Report not ready yet, waiting longer...")
+			time.Sleep(5 * time.Second)
+
+			response, err = s.GetStockReport(company, fromDate, toDate)
+			if err != nil {
+				return nil, fmt.Errorf("failed to get stock report after generation: %w", err)
+			}
+		}
+	}
+
+	// Check if the response has valid data
+	if messageData, ok := response["message"].(map[string]interface{}); ok {
+		if result, exists := messageData["result"]; exists && result != nil {
+			// Check if result is an array with actual data
+			if resultArray, ok := result.([]interface{}); ok && len(resultArray) > 0 {
+				log.Printf("✅ Stock report with data retrieved successfully for company: %s", company)
+				return response, nil
+			}
+		}
+
+		// Check if this is a prepared report that's still processing
+		if preparedReport, exists := messageData["prepared_report"]; exists {
+			if isPrepared, ok := preparedReport.(bool); ok && isPrepared {
+				log.Printf("📊 Prepared report is processing for company: %s", company)
+
+				// Return a response indicating the report is being processed
+				return map[string]interface{}{
+					"message": map[string]interface{}{
+						"result":          []interface{}{}, // Empty result
+						"prepared_report": true,
+						"status":          "processing",
+						"info":            "Report is being generated. Please try again in a few moments.",
+					},
+				}, nil
+			}
+		}
+	}
+
+	// If no data, try to generate a new report and wait for it
+	log.Printf("⚠️ No data in report, generating new report and waiting...")
+
+	// Try generating the report
+	if genErr := s.GeneratePreparedReport("Stock Balance", filters); genErr != nil {
+		log.Printf("⚠️ Failed to generate report: %v", genErr)
+		return nil, fmt.Errorf("failed to generate prepared report: %w", genErr)
+	}
+
+	// Wait for the report to be ready (wait up to 30 seconds)
+	log.Printf("⏳ Waiting for report generation to complete...")
+	finalResponse, waitErr := s.WaitForPreparedReport(company, fromDate, toDate, 30)
+	if waitErr != nil {
+		log.Printf("⏰ Timeout or error waiting for report: %v", waitErr)
+
+		// Return a response indicating the report is being processed
+		return map[string]interface{}{
+			"message": map[string]interface{}{
+				"result":          []interface{}{},
+				"prepared_report": true,
+				"status":          "processing",
+				"info":            "Report generation initiated. Please try again in a few minutes.",
+			},
+		}, nil
+	}
+
+	return finalResponse, nil
+}
+
+// GetStockLedgerEntries gets stock ledger entries for specific item and company
+func (s *ERPNextService) GetStockLedgerEntries(company, itemCode string, fromDate, toDate time.Time) ([]map[string]interface{}, error) {
+	log.Printf("📋 Getting stock ledger entries for item %s in company %s", itemCode, company)
+
+	// Build filters for stock ledger query
+	filters := map[string]interface{}{
+		"company": company,
+	}
+
+	if itemCode != "" {
+		filters["item_code"] = itemCode
+	}
+
+	if !fromDate.IsZero() {
+		filters["posting_date"] = []string{">=", fromDate.Format("2006-01-02")}
+	}
+
+	if !toDate.IsZero() {
+		if !fromDate.IsZero() {
+			// If we already have a date filter, make it a range
+			filters["posting_date"] = []interface{}{"between", []string{fromDate.Format("2006-01-02"), toDate.Format("2006-01-02")}}
+		} else {
+			filters["posting_date"] = []string{"<=", toDate.Format("2006-01-02")}
+		}
+	}
+
+	// Create request to get stock ledger entries
+	endpoint := fmt.Sprintf("%s/resource/Stock Ledger Entry", s.BaseURL)
+	req, err := http.NewRequest("GET", endpoint, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create stock ledger request: %w", err)
+	}
+
+	// Add query parameters
+	q := req.URL.Query()
+	filtersJSON, _ := json.Marshal(filters)
+	q.Set("filters", string(filtersJSON))
+	q.Set("fields", `["item_code", "item_name", "warehouse", "posting_date", "posting_time", "voucher_type", "voucher_no", "actual_qty", "qty_after_transaction", "stock_uom", "valuation_rate", "stock_value_difference", "stock_value"]`)
+	q.Set("order_by", "posting_date desc, posting_time desc")
+	q.Set("limit", "1000") // Limit to avoid too much data
+	req.URL.RawQuery = q.Encode()
+
+	req.Header.Set("Authorization", fmt.Sprintf("token %s:%s", s.APIKey, s.Secret))
+
+	resp, err := s.Client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("stock ledger request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	body, err := ioutil.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read stock ledger response: %w", err)
+	}
+
+	if resp.StatusCode >= 400 {
+		log.Printf("❌ Stock ledger request failed with status %d: %s", resp.StatusCode, string(body))
+		return nil, s.formatERPNextError(string(body), fmt.Sprintf("stock ledger entries for company %s", company))
+	}
+
+	var response struct {
+		Data []map[string]interface{} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &response); err != nil {
+		return nil, fmt.Errorf("failed to parse stock ledger response: %w", err)
+	}
+
+	log.Printf("✅ Retrieved %d stock ledger entries for company: %s", len(response.Data), company)
+	return response.Data, nil
+}
+
+// GetCurrentStockBalance gets current stock balance for all items in a company
+func (s *ERPNextService) GetCurrentStockBalance(company string) ([]map[string]interface{}, error) {
+	log.Printf("📦 Getting current stock balance for company: %s", company)
+
+	// Create request to get bin data (current stock balance)
+	endpoint := fmt.Sprintf("%s/resource/Bin", s.BaseURL)
+	req, err := http.NewRequest("GET", endpoint, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create stock balance request: %w", err)
+	}
+
+	// Build filters to get stock for specific company
+	companyFilter := fmt.Sprintf(`[["warehouse", "like", "%%%s"]]`, company)
+
+	// Add query parameters
+	q := req.URL.Query()
+	q.Set("filters", companyFilter)
+	q.Set("fields", `["item_code", "warehouse", "actual_qty", "planned_qty", "reserved_qty", "reserved_qty_for_production", "reserved_qty_for_sub_contract", "projected_qty", "valuation_rate", "stock_value"]`)
+	q.Set("order_by", "item_code, warehouse")
+	q.Set("limit", "5000") // Large limit for comprehensive data
+	req.URL.RawQuery = q.Encode()
+
+	req.Header.Set("Authorization", fmt.Sprintf("token %s:%s", s.APIKey, s.Secret))
+
+	resp, err := s.Client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("stock balance request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	body, err := ioutil.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read stock balance response: %w", err)
+	}
+
+	if resp.StatusCode >= 400 {
+		log.Printf("❌ Stock balance request failed with status %d: %s", resp.StatusCode, string(body))
+		return nil, s.formatERPNextError(string(body), fmt.Sprintf("current stock balance for company %s", company))
+	}
+
+	var response struct {
+		Data []map[string]interface{} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &response); err != nil {
+		return nil, fmt.Errorf("failed to parse stock balance response: %w", err)
+	}
+
+	log.Printf("✅ Retrieved %d stock balance records for company: %s", len(response.Data), company)
+	return response.Data, nil
 }
 
 // TransferMaterialForManufacturing creates stock entry to transfer materials from source to WIP warehouse

@@ -347,6 +347,14 @@ func main() {
 			reportRoutes.GET("/financial", reportHandler.GetFinancialReport)
 			reportRoutes.GET("/status", reportHandler.GetStatusReport)
 			reportRoutes.GET("/stock-ledger", middleware.APIAccessLogger("GET /api/reports/stock-ledger"), reportHandler.GetStockLedger)
+
+			// Stock report routes - accessible by admin, recorder, and reviewer only
+			stockReportRoutes := reportRoutes.Group("/stock")
+			stockReportRoutes.Use(authCtrl.GtipRolesGuard(middleware.RoleAdmin, middleware.RoleRecorder, middleware.RoleReviewer))
+			{
+				stockReportRoutes.GET("", middleware.APIAccessLogger("GET /api/reports/stock"), reportHandler.GetStockReport)
+				stockReportRoutes.GET("/ledger", middleware.APIAccessLogger("GET /api/reports/stock/ledger"), reportHandler.GetStockLedgerReport)
+			}
 		}
 		// Quota routes
 		quotaRoutes := protected.Group("/quota")

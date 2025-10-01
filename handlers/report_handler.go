@@ -6,6 +6,7 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 )
@@ -470,5 +471,126 @@ func (h *ReportHandler) GetStockLedger(c *gin.Context) {
 	c.JSON(http.StatusOK, models.NewSuccessResponse(
 		response,
 		"Stock ledger retrieved successfully",
+	))
+}
+
+// GetStockReport gets comprehensive stock report for a company
+func (h *ReportHandler) GetStockReport(c *gin.Context) {
+	// Get company parameter
+	company := c.Query("company")
+	if company == "" {
+		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
+			http.StatusBadRequest,
+			"Company parameter is required",
+			"MISSING_COMPANY",
+		))
+		return
+	}
+
+	// Get optional date parameters
+	var fromDate, toDate *time.Time
+
+	if fromDateStr := c.Query("from_date"); fromDateStr != "" {
+		if parsed, err := time.Parse("2006-01-02", fromDateStr); err == nil {
+			fromDate = &parsed
+		} else {
+			c.JSON(http.StatusBadRequest, models.NewErrorResponse(
+				http.StatusBadRequest,
+				"Invalid from_date format. Use YYYY-MM-DD",
+				"INVALID_FROM_DATE",
+			))
+			return
+		}
+	}
+
+	if toDateStr := c.Query("to_date"); toDateStr != "" {
+		if parsed, err := time.Parse("2006-01-02", toDateStr); err == nil {
+			toDate = &parsed
+		} else {
+			c.JSON(http.StatusBadRequest, models.NewErrorResponse(
+				http.StatusBadRequest,
+				"Invalid to_date format. Use YYYY-MM-DD",
+				"INVALID_TO_DATE",
+			))
+			return
+		}
+	}
+
+	log.Printf("Getting stock report for company: %s", company)
+
+	// Get stock report from service
+	stockReport, err := h.reportService.GetStockReport(company, fromDate, toDate)
+	if err != nil {
+		log.Printf("Error getting stock report: %v", err)
+		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
+			http.StatusInternalServerError,
+			"Failed to retrieve stock report",
+			err.Error(),
+		))
+		return
+	}
+
+	c.JSON(http.StatusOK, models.NewSuccessResponse(
+		stockReport,
+		"Stock report retrieved successfully",
+	))
+}
+
+// GetStockLedgerReport gets stock ledger entries for specific item and company
+func (h *ReportHandler) GetStockLedgerReport(c *gin.Context) {
+	// Get required parameters
+	company := c.Query("company")
+	if company == "" {
+		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
+			http.StatusBadRequest,
+			"Company parameter is required",
+			"MISSING_COMPANY",
+		))
+		return
+	}
+
+	itemCode := c.Query("item_code") // Optional
+
+	// Parse date parameters
+	var fromDate, toDate *time.Time
+
+	if fromDateStr := c.Query("from_date"); fromDateStr != "" {
+		if parsed, err := time.Parse("2006-01-02", fromDateStr); err == nil {
+			fromDate = &parsed
+		}
+	}
+
+	if toDateStr := c.Query("to_date"); toDateStr != "" {
+		if parsed, err := time.Parse("2006-01-02", toDateStr); err == nil {
+			toDate = &parsed
+		}
+	}
+
+	log.Printf("Getting stock ledger report for company: %s, item: %s", company, itemCode)
+
+	// Get stock ledger report from service
+	ledgerEntries, err := h.reportService.GetStockLedgerReport(company, itemCode, fromDate, toDate)
+	if err != nil {
+		log.Printf("Error getting stock ledger report: %v", err)
+		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
+			http.StatusInternalServerError,
+			"Failed to retrieve stock ledger report",
+			err.Error(),
+		))
+		return
+	}
+
+	response := map[string]interface{}{
+		"company":   company,
+		"item_code": itemCode,
+		"from_date": fromDate,
+		"to_date":   toDate,
+		"entries":   ledgerEntries,
+		"count":     len(ledgerEntries),
+	}
+
+	c.JSON(http.StatusOK, models.NewSuccessResponse(
+		response,
+		"Stock ledger report retrieved successfully",
 	))
 }

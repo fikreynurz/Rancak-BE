@@ -1271,22 +1271,34 @@ func (s *TransactionService) submitToERPNext(tx *models.Transaction) (string, st
 		log.Printf("📦 %s company - using ERPNext stock management, skipping manual COGS update", strings.Title(tx.Company.BusinessType))
 	}
 
+	// Check if we should skip auto-submit due to ERPNext database schema issues
+	skipAutoSubmit := false
 	err = s.erpNextService.SubmitDocument(docType, docName)
-	if err != nil && strings.Contains(err.Error(), "NegativeStockError") {
-		log.Printf("⚠️ Submission failed due to negative stock. Attempting auto stock entry...")
-		if err := s.autoAddStock(docType, docName, defaultWarehouse, companyName); err != nil {
-			return docType, docName, err
-		}
-		err = s.erpNextService.SubmitDocument(docType, docName)
-	}
-
 	if err != nil {
-		return docType, docName, fmt.Errorf("submit retry failed: %w", err)
+		// Check for database schema error that requires manual intervention
+		if strings.Contains(err.Error(), "Unknown column") && strings.Contains(err.Error(), "fieldname") {
+			log.Printf("⚠️ ERPNext database schema issue detected. Document created but NOT submitted automatically.")
+			log.Printf("📋 Document %s created with name: %s", docType, docName)
+			log.Printf("🔧 To submit manually: Go to ERPNext > %s > %s > Submit", docType, docName)
+			log.Printf("💡 Recommendation: Contact ERPNext administrator to fix database schema (missing p.fieldname column)")
+			skipAutoSubmit = true
+		} else if strings.Contains(err.Error(), "NegativeStockError") {
+			log.Printf("⚠️ Submission failed due to negative stock. Attempting auto stock entry...")
+			if err := s.autoAddStock(docType, docName, defaultWarehouse, companyName); err != nil {
+				return docType, docName, err
+			}
+			err = s.erpNextService.SubmitDocument(docType, docName)
+		}
+
+		// If still error after retry and not a schema issue, return error
+		if err != nil && !skipAutoSubmit {
+			return docType, docName, fmt.Errorf("submit retry failed: %w", err)
+		}
 	}
 
-	// Only create COGS adjustment for service companies
+	// Only create COGS adjustment for service companies and only if document was submitted
 	// Trading and manufacturing companies use ERPNext's built-in stock management
-	if tx.Company.BusinessType == "service" {
+	if tx.Company.BusinessType == "service" && !skipAutoSubmit {
 		log.Printf("Updating expense account to COGS after document submission (Service Company)")
 		if err := s.erpNextService.UpdateItemsExpenseAccountToCOGS(docType, docName, companyName); err != nil {
 			log.Printf("⚠️ Warning: Failed to update expense account to COGS after submission: %v", err)
@@ -1307,12 +1319,15 @@ func (s *TransactionService) submitToERPNext(tx *models.Transaction) (string, st
 				}
 			}
 		}
+	} else if tx.Company.BusinessType == "service" && skipAutoSubmit {
+		log.Printf("⚠️ COGS adjustment skipped - document not submitted due to database schema issues")
+		log.Printf("📋 Manual action required: After manually submitting document in ERPNext, COGS adjustment may be needed")
 	} else {
 		log.Printf("📦 %s company - ERPNext handles stock ledger and COGS automatically", strings.Title(tx.Company.BusinessType))
 	}
 
-	// Create automatic payment entry for invoices to mark them as paid
-	if docType == "Purchase Invoice" || docType == "Sales Invoice" {
+	// Create automatic payment entry for invoices to mark them as paid (only if document was submitted)
+	if (docType == "Purchase Invoice" || docType == "Sales Invoice") && !skipAutoSubmit {
 		log.Printf("Creating automatic Payment Entry for %s: %s", docType, docName)
 		paymentEntryName, paymentErr := s.createAutomaticPaymentEntry(docType, docName, companyName, abbr, totalAmount)
 		if paymentErr != nil {
@@ -1320,10 +1335,14 @@ func (s *TransactionService) submitToERPNext(tx *models.Transaction) (string, st
 		} else {
 			log.Printf("✅ Automatic Payment Entry created and submitted: %s", paymentEntryName)
 		}
+	} else if (docType == "Purchase Invoice" || docType == "Sales Invoice") && skipAutoSubmit {
+		log.Printf("⚠️ Payment Entry creation skipped - document not submitted due to database schema issues")
+		log.Printf("📋 Manual action required: After manually submitting document in ERPNext, create Payment Entry manually")
 	}
 
 	// Setelah Purchase Invoice berhasil disubmit, periksa apakah ada item aset yang perlu dibuat.
-	if docType == "Purchase Invoice" {
+	// Skip asset creation if document was not submitted due to database issues
+	if docType == "Purchase Invoice" && !skipAutoSubmit {
 		log.Printf("Checking for asset items in transaction %d", tx.ID)
 		// For non-asset purchase workflow, create asset documents directly after Purchase Invoice
 		assetCreationAttempted := false
@@ -1405,6 +1424,9 @@ func (s *TransactionService) submitToERPNext(tx *models.Transaction) (string, st
 		if hasAssetItems && !assetCreationAttempted {
 			log.Printf("⚠️ WARNING: Transaction had asset items but no asset creation was attempted in direct workflow. Check item.IsAsset flags.")
 		}
+	} else if docType == "Purchase Invoice" && skipAutoSubmit {
+		log.Printf("⚠️ Asset creation skipped - document not submitted due to database schema issues")
+		log.Printf("📋 Manual action required: After manually submitting document in ERPNext, check if any assets need to be created manually")
 	} // If this was a Purchase Receipt for assets, continue with Purchase Invoice
 	if docType == "Purchase Receipt" && tx.Type == models.TransactionTypePurchase {
 		log.Printf("✅ Purchase Receipt created and submitted. Continuing with Purchase Invoice for asset workflow")
