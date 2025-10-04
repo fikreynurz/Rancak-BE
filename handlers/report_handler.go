@@ -1,8 +1,10 @@
 package handlers
 
 import (
+	"finance-manager/middleware"
 	"finance-manager/models"
 	"finance-manager/services"
+	"fmt"
 	"log"
 	"net/http"
 	"strings"
@@ -476,15 +478,58 @@ func (h *ReportHandler) GetStockLedger(c *gin.Context) {
 
 // GetStockReport gets comprehensive stock report for a company
 func (h *ReportHandler) GetStockReport(c *gin.Context) {
-	// Get company parameter
-	company := c.Query("company")
-	if company == "" {
-		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
-			http.StatusBadRequest,
-			"Company parameter is required",
-			"MISSING_COMPANY",
-		))
-		return
+	// Get user roles to determine access level
+	userRoles := c.GetStringSlice(models.GtipUserRoleKey)
+
+	// Check if user is a client (has RoleClient role)
+	isClient := false
+	for _, role := range userRoles {
+		if role == middleware.RoleClient {
+			isClient = true
+			break
+		}
+	}
+
+	var company string
+
+	if isClient {
+		// For clients, automatically detect their company
+		gtipID, exists := c.Get(models.GtipUserIDKey)
+		if !exists {
+			c.JSON(http.StatusUnauthorized, models.NewErrorResponse(
+				http.StatusUnauthorized,
+				"User not authenticated",
+				"UNAUTHORIZED",
+			))
+			return
+		}
+		userGTIPID := gtipID.(string)
+
+		// Get user's company from database
+		userCompany, err := h.transactionService.GetCompanyByUserID(userGTIPID)
+		if err != nil {
+			c.JSON(http.StatusNotFound, models.NewErrorResponse(
+				http.StatusNotFound,
+				"Company not found for user",
+				"COMPANY_NOT_FOUND",
+			))
+			return
+		}
+
+		company = userCompany.Name
+		log.Printf("Client user %s accessing stock report for their company: %s", userGTIPID, company)
+	} else {
+		// For admin/recorder/reviewer, require company parameter
+		company = c.Query("company")
+		if company == "" {
+			c.JSON(http.StatusBadRequest, models.NewErrorResponse(
+				http.StatusBadRequest,
+				"Company parameter is required",
+				"MISSING_COMPANY",
+			))
+			return
+		}
+		log.Printf("Non-client user accessing stock report for company: %s", company)
 	}
 
 	// Get optional date parameters
@@ -516,7 +561,16 @@ func (h *ReportHandler) GetStockReport(c *gin.Context) {
 		}
 	}
 
-	log.Printf("Getting stock report for company: %s", company)
+	// Log the date range for debugging
+	var fromDateStr, toDateStr string
+	if fromDate != nil {
+		fromDateStr = fromDate.Format("2006-01-02")
+	}
+	if toDate != nil {
+		toDateStr = toDate.Format("2006-01-02")
+	}
+
+	log.Printf("Getting stock report for company: %s (from: %s, to: %s)", company, fromDateStr, toDateStr)
 
 	// Get stock report from service
 	stockReport, err := h.reportService.GetStockReport(company, fromDate, toDate)
@@ -528,6 +582,16 @@ func (h *ReportHandler) GetStockReport(c *gin.Context) {
 			err.Error(),
 		))
 		return
+	}
+
+	// If no data found and we have date range, suggest trying with current date or broader range
+	if stockReport.Summary.TotalItems == 0 && (fromDate != nil || toDate != nil) {
+		log.Printf("⚠️ No data found for date range %s to %s for company %s", fromDateStr, toDateStr, company)
+
+		// Add helpful message about date range
+		if stockReport.Message == "" {
+			stockReport.Message = fmt.Sprintf("No stock data found for the date range %s to %s. This could mean: 1) No stock transactions occurred in this period, 2) Stock balance is zero on the end date, 3) Try using current date or broader date range for more results.", fromDateStr, toDateStr)
+		}
 	}
 
 	c.JSON(http.StatusOK, models.NewSuccessResponse(

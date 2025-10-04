@@ -3842,102 +3842,44 @@ func (s *ERPNextService) CheckPreparedReportStatus(reportName string, filters ma
 
 // GetStockReportWithAutoGeneration gets stock report and automatically generates it if not available
 func (s *ERPNextService) GetStockReportWithAutoGeneration(company string, fromDate, toDate *time.Time) (map[string]interface{}, error) {
-	log.Printf("📊 Getting stock report with auto-generation for company: %s", company)
+	log.Printf("📊 Getting fresh stock report for company: %s", company)
 
-	// Set default dates if not provided
-	var from, to string
+	// Set default dates: 1 month back to today if not provided
+	var from, to time.Time
 	if fromDate != nil {
-		from = fromDate.Format("2006-01-02")
+		from = *fromDate
 	} else {
-		from = "2020-01-01" // Default start date
+		from = time.Now().AddDate(0, -1, 0) // 1 month ago
 	}
 
 	if toDate != nil {
-		to = toDate.Format("2006-01-02")
+		to = *toDate
 	} else {
-		to = time.Now().Format("2006-01-02") // Default to today
+		to = time.Now() // Today
 	}
 
 	// Build filters for stock balance report
 	filters := map[string]interface{}{
 		"company":              company,
-		"from_date":            from,
-		"to_date":              to,
+		"from_date":            from.Format("2006-01-02"),
+		"to_date":              to.Format("2006-01-02"),
 		"item_code":            []interface{}{}, // Empty array for all items
 		"warehouse":            []interface{}{}, // Empty array for all warehouses
 		"valuation_field_type": "Currency",
 	}
 
-	// First, try to get the existing report
-	response, err := s.GetStockReport(company, fromDate, toDate)
-	if err != nil {
-		log.Printf("⚠️ Initial report fetch failed: %v", err)
+	log.Printf("🔄 Always generating fresh prepared report for company: %s (from: %s, to: %s)",
+		company, from.Format("2006-01-02"), to.Format("2006-01-02"))
 
-		// If the report doesn't exist or failed, try to generate it
-		log.Printf("🔄 Attempting to generate new prepared report...")
-
-		if genErr := s.GeneratePreparedReport("Stock Balance", filters); genErr != nil {
-			return nil, fmt.Errorf("failed to generate prepared report: %w", genErr)
-		}
-
-		// Wait a bit for the report to be generated
-		log.Printf("⏳ Waiting for report generation...")
-		time.Sleep(3 * time.Second)
-
-		// Try to fetch the report again
-		response, err = s.GetStockReport(company, fromDate, toDate)
-		if err != nil {
-			// If still failing, wait a bit more and try one more time
-			log.Printf("⏳ Report not ready yet, waiting longer...")
-			time.Sleep(5 * time.Second)
-
-			response, err = s.GetStockReport(company, fromDate, toDate)
-			if err != nil {
-				return nil, fmt.Errorf("failed to get stock report after generation: %w", err)
-			}
-		}
-	}
-
-	// Check if the response has valid data
-	if messageData, ok := response["message"].(map[string]interface{}); ok {
-		if result, exists := messageData["result"]; exists && result != nil {
-			// Check if result is an array with actual data
-			if resultArray, ok := result.([]interface{}); ok && len(resultArray) > 0 {
-				log.Printf("✅ Stock report with data retrieved successfully for company: %s", company)
-				return response, nil
-			}
-		}
-
-		// Check if this is a prepared report that's still processing
-		if preparedReport, exists := messageData["prepared_report"]; exists {
-			if isPrepared, ok := preparedReport.(bool); ok && isPrepared {
-				log.Printf("📊 Prepared report is processing for company: %s", company)
-
-				// Return a response indicating the report is being processed
-				return map[string]interface{}{
-					"message": map[string]interface{}{
-						"result":          []interface{}{}, // Empty result
-						"prepared_report": true,
-						"status":          "processing",
-						"info":            "Report is being generated. Please try again in a few moments.",
-					},
-				}, nil
-			}
-		}
-	}
-
-	// If no data, try to generate a new report and wait for it
-	log.Printf("⚠️ No data in report, generating new report and waiting...")
-
-	// Try generating the report
+	// Always generate new report first
 	if genErr := s.GeneratePreparedReport("Stock Balance", filters); genErr != nil {
-		log.Printf("⚠️ Failed to generate report: %v", genErr)
+		log.Printf("❌ Failed to generate prepared report: %v", genErr)
 		return nil, fmt.Errorf("failed to generate prepared report: %w", genErr)
 	}
 
-	// Wait for the report to be ready (wait up to 30 seconds)
+	// Wait for report generation (poll up to 30 seconds)
 	log.Printf("⏳ Waiting for report generation to complete...")
-	finalResponse, waitErr := s.WaitForPreparedReport(company, fromDate, toDate, 30)
+	finalResponse, waitErr := s.WaitForPreparedReport(company, &from, &to, 30)
 	if waitErr != nil {
 		log.Printf("⏰ Timeout or error waiting for report: %v", waitErr)
 
@@ -3952,6 +3894,19 @@ func (s *ERPNextService) GetStockReportWithAutoGeneration(company string, fromDa
 		}, nil
 	}
 
+	// Check if the response has valid data
+	if messageData, ok := finalResponse["message"].(map[string]interface{}); ok {
+		if result, exists := messageData["result"]; exists && result != nil {
+			// Check if result is an array with actual data
+			if resultArray, ok := result.([]interface{}); ok && len(resultArray) > 0 {
+				log.Printf("✅ Fresh stock report with data retrieved successfully for company: %s", company)
+				return finalResponse, nil
+			}
+		}
+	}
+
+	// If still no data, return empty result but don't error
+	log.Printf("⚠️ Report generated but contains no data for company: %s", company)
 	return finalResponse, nil
 }
 

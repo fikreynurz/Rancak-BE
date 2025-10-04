@@ -132,6 +132,11 @@ func RunAllMigrations(db *gorm.DB) error {
 		return err
 	}
 
+	// Add stock reconciliation tables
+	if err := MigrateStockReconciliation(db); err != nil {
+		return err
+	}
+
 	return nil
 }
 

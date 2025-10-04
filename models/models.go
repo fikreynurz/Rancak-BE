@@ -281,6 +281,49 @@ type TransactionNote struct {
 	NoteType      NoteType `gorm:"column:note_type;default:'feedback'" json:"noteType"` // 'feedback', 'correction', 'clarification'
 }
 
+// StockReconciliationStatus represents the status of a stock reconciliation request
+type StockReconciliationStatus string
+
+const (
+	StockReconciliationStatusPending  StockReconciliationStatus = "pending"  // Submitted by client, waiting for admin review
+	StockReconciliationStatusApproved StockReconciliationStatus = "approved" // Admin approved, document created and submitted in ERPNext
+	StockReconciliationStatusRejected StockReconciliationStatus = "rejected" // Admin rejected the request
+)
+
+// StockReconciliationRequest represents a stock reconciliation request from client
+type StockReconciliationRequest struct {
+	Base
+	GTIPID               string                    `gorm:"column:gt_ip_id;index" json:"gtipId"`         // Client GTIP ID
+	UserID               uint                      `gorm:"column:user_id" json:"userId"`                // Kept for backwards compatibility
+	CompanyID            uint                      `gorm:"column:company_id;not null" json:"companyId"` // Client's company
+	Company              Company                   `gorm:"foreignKey:CompanyID" json:"company,omitempty"`
+	Name                 string                    `gorm:"not null" json:"name"`                            // Request name/title
+	PostingDate          time.Time                 `gorm:"column:posting_date;not null" json:"postingDate"` // Date of reconciliation
+	Status               StockReconciliationStatus `gorm:"default:'pending'" json:"status"`
+	Items                []StockReconciliationItem `gorm:"foreignKey:RequestID" json:"items"`
+	AdminNotes           string                    `gorm:"column:admin_notes;type:text" json:"adminNotes"`                       // Admin's review notes
+	ApprovedByGTIPID     string                    `gorm:"column:approved_by_gt_ip_id" json:"approvedByGtipId"`                  // Admin who approved/rejected
+	ApprovedByName       string                    `gorm:"column:approved_by_name" json:"approvedByName"`                        // Admin's name
+	ApprovedAt           *time.Time                `gorm:"column:approved_at" json:"approvedAt"`                                 // When approved/rejected
+	ERPNextDocName       string                    `gorm:"column:erp_next_doc_name" json:"erpNextDocName"`                       // ERPNext Stock Reconciliation document name
+	ERPNextStatus        string                    `gorm:"column:erp_next_status" json:"erpNextStatus"`                          // ERPNext document status (Draft, Submitted, Cancelled)
+	ERPNextSubmissionLog string                    `gorm:"column:erp_next_submission_log;type:text" json:"erpNextSubmissionLog"` // Log of ERPNext operations
+}
+
+// StockReconciliationItem represents individual items in a stock reconciliation request
+type StockReconciliationItem struct {
+	Base
+	RequestID        uint    `gorm:"column:request_id;not null" json:"requestId"`
+	ItemCode         string  `gorm:"column:item_code;not null" json:"itemCode"`        // ERPNext item code
+	ItemName         string  `gorm:"column:item_name" json:"itemName"`                 // Item name from ERPNext
+	Warehouse        string  `gorm:"column:warehouse;not null" json:"warehouse"`       // Warehouse code
+	CurrentQty       float64 `gorm:"column:current_qty" json:"currentQty"`             // Current quantity in ERPNext
+	NewQty           float64 `gorm:"column:new_qty" json:"newQty"`                     // New quantity after reconciliation
+	DifferenceQty    float64 `gorm:"column:difference_qty" json:"differenceQty"`       // Difference (new - current)
+	ValuationRate    float64 `gorm:"column:valuation_rate" json:"valuationRate"`       // Item valuation rate
+	AmountDifference float64 `gorm:"column:amount_difference" json:"amountDifference"` // Value difference
+}
+
 // BeforeSave hook for Company to ensure Name and ERPNextID are the same
 func (c *Company) BeforeSave(tx *gorm.DB) error {
 	// Generate ERPNext ID from company name

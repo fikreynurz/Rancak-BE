@@ -137,6 +137,10 @@ func main() {
 	assetService := services.NewAssetService(erpNextProxyService)
 	assetHandler := handlers.NewAssetHandler(assetService, transactionService)
 
+	// Initialize stock reconciliation service and handler
+	stockReconciliationService := services.NewStockReconciliationService(db, erpNextService, erpNextProxyService)
+	stockReconciliationHandler := handlers.NewStockReconciliationHandler(stockReconciliationService)
+
 	// Initialize transaction note service and handler
 	transactionNoteService := services.NewTransactionNoteService(db)
 	transactionNoteHandler := handlers.NewTransactionNoteHandler(transactionNoteService, transactionService, userInfoService)
@@ -348,9 +352,9 @@ func main() {
 			reportRoutes.GET("/status", reportHandler.GetStatusReport)
 			reportRoutes.GET("/stock-ledger", middleware.APIAccessLogger("GET /api/reports/stock-ledger"), reportHandler.GetStockLedger)
 
-			// Stock report routes - accessible by admin, recorder, and reviewer only
+			// Stock report routes - accessible by admin, recorder, reviewer, and client
 			stockReportRoutes := reportRoutes.Group("/stock")
-			stockReportRoutes.Use(authCtrl.GtipRolesGuard(middleware.RoleAdmin, middleware.RoleRecorder, middleware.RoleReviewer))
+			stockReportRoutes.Use(authCtrl.GtipRolesGuard(middleware.RoleAdmin, middleware.RoleRecorder, middleware.RoleReviewer, middleware.RoleClient))
 			{
 				stockReportRoutes.GET("", middleware.APIAccessLogger("GET /api/reports/stock"), reportHandler.GetStockReport)
 				stockReportRoutes.GET("/ledger", middleware.APIAccessLogger("GET /api/reports/stock/ledger"), reportHandler.GetStockLedgerReport)
@@ -483,6 +487,35 @@ func main() {
 			{
 				// Create work order in ERPNext
 				workOrderManagement.POST("/", middleware.APIAccessLogger("POST /api/work-orders"), workOrderHandler.CreateWorkOrder)
+			}
+		}
+
+		// Stock Reconciliation routes
+		stockReconciliationRoutes := protected.Group("/stock-reconciliation")
+		{
+			// Client routes - create and view own requests
+			clientRoutes := stockReconciliationRoutes.Group("")
+			clientRoutes.Use(authCtrl.GtipRolesGuard(middleware.RoleClient))
+			{
+				// Create new stock reconciliation request
+				clientRoutes.POST("", middleware.APIAccessLogger("POST /api/stock-reconciliation"), stockReconciliationHandler.CreateRequest)
+				// Get user's own requests
+				clientRoutes.GET("/my-requests", middleware.APIAccessLogger("GET /api/stock-reconciliation/my-requests"), stockReconciliationHandler.GetUserRequests)
+			}
+
+			// Get specific request by ID (accessible by clients for their own requests and admins for all)
+			stockReconciliationRoutes.GET("/:id", middleware.APIAccessLogger("GET /api/stock-reconciliation/:id"), stockReconciliationHandler.GetRequest)
+
+			// Admin routes - review and approve/reject requests
+			adminRoutes := stockReconciliationRoutes.Group("/admin")
+			adminRoutes.Use(authCtrl.GtipRolesGuard(middleware.RoleAdmin))
+			{
+				// Get all requests
+				adminRoutes.GET("/all", middleware.APIAccessLogger("GET /api/stock-reconciliation/admin/all"), stockReconciliationHandler.GetAllRequests)
+				// Approve request
+				adminRoutes.POST("/:id/approve", middleware.APIAccessLogger("POST /api/stock-reconciliation/admin/:id/approve"), stockReconciliationHandler.ApproveRequest)
+				// Reject request
+				adminRoutes.POST("/:id/reject", middleware.APIAccessLogger("POST /api/stock-reconciliation/admin/:id/reject"), stockReconciliationHandler.RejectRequest)
 			}
 		}
 	}
