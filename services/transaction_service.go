@@ -6,6 +6,7 @@ import (
 	"finance-manager/utils"
 	"fmt"
 	"log"
+	"regexp"
 	"strings"
 	"time"
 
@@ -685,6 +686,13 @@ func (s *TransactionService) ReviewTransactionWithGTIPID(txID uint, reviewerGTIP
 			return fmt.Errorf("failed to get transaction: %w", err)
 		}
 
+		// VALIDASI STOCK UNTUK SALES INVOICE SEBELUM APPROVE
+		if fullTx.Type == models.TransactionTypeSales {
+			if err := s.validateStockBeforeApproval(&fullTx); err != nil {
+				return fmt.Errorf("validasi stock gagal: %w", err)
+			}
+		}
+
 		quotaUsed := len(fullTx.Items)
 
 		// Kurangi quota dari user yang membuat transaksi (GTIPID), bukan reviewer
@@ -1186,6 +1194,122 @@ func (s *TransactionService) GetReviewerAssignmentsDTOByGTIPID(reviewerGTIPID st
 	return dtos, total, nil
 }
 
+// validateStockBeforeApproval validates stock availability for sales transactions before approval
+func (s *TransactionService) validateStockBeforeApproval(tx *models.Transaction) error {
+	// Only validate for manufacturing and trading companies (companies that manage stock)
+	if tx.Company.BusinessType == "service" {
+		return nil // Service companies don't manage stock
+	}
+
+	// Get company abbreviation for warehouse
+	abbr := s.getCompanyAbbrWithFallback(tx.Company.Name)
+	warehouse := fmt.Sprintf("Stores - %s", abbr)
+
+	// Check stock for each item
+	for _, item := range tx.Items {
+		// Get current stock and item name from ERPNext
+		currentStock, actualItemName, err := s.getCurrentStockFromERPNextWithName(item.ItemCode, warehouse, tx.Company.Name)
+		if err != nil {
+			return fmt.Errorf("gagal mengecek stock untuk item %s: %w", item.ItemCode, err)
+		}
+
+		// Check if stock is sufficient
+		if currentStock < item.Quantity {
+			// Use actual item name from ERPNext stock report if available, otherwise fall back to item.Name
+			itemDisplayName := actualItemName
+			if itemDisplayName == "" {
+				itemDisplayName = item.Name
+			}
+			return fmt.Errorf("stok tidak mencukupi untuk item %s (%s). Stok tersedia: %.2f, dibutuhkan: %.2f",
+				item.ItemCode, itemDisplayName, currentStock, item.Quantity)
+		}
+
+		log.Printf("✅ Stock validation passed for item %s: Available=%.2f, Required=%.2f",
+			item.ItemCode, currentStock, item.Quantity)
+	}
+
+	return nil
+}
+
+// getCurrentStockFromERPNextWithName gets current stock balance and item name from ERPNext using Stock Report
+func (s *TransactionService) getCurrentStockFromERPNextWithName(itemCode, warehouse, company string) (float64, string, error) {
+	// Create report service to use the same API that works for the frontend
+	reportService := NewReportService(s.db, s.erpNextService)
+
+	// Use current date for stock report (current stock as of today)
+	now := time.Now()
+	fromDate := now.AddDate(0, -1, 0) // 1 month ago for comprehensive data
+
+	// Get stock report using the proven working service
+	stockReport, err := reportService.GetStockReport(company, &fromDate, &now)
+	if err != nil {
+		log.Printf("Warning: Failed to get stock report for %s: %v", itemCode, err)
+		return 0, "", fmt.Errorf("tidak dapat mengakses data stock di ERPNext: %v", err)
+	}
+
+	// Look for the specific item and warehouse in the stock items
+	for _, item := range stockReport.Items {
+		// Check if this item matches our criteria
+		if item.ItemCode == itemCode && item.Warehouse == warehouse {
+			log.Printf("✅ Found stock for item %s (%s) in warehouse %s: %.2f", itemCode, item.ItemName, warehouse, item.BalanceQty)
+			return item.BalanceQty, item.ItemName, nil
+		}
+	}
+
+	// Item not found in stock report
+	log.Printf("⚠️ Item %s not found in warehouse %s, assuming 0 stock", itemCode, warehouse)
+	return 0, "", nil
+}
+
+// getCurrentStockFromERPNext gets current stock balance from ERPNext using Stock Report
+func (s *TransactionService) getCurrentStockFromERPNext(itemCode, warehouse, company string) (float64, error) {
+	// Create report service to use the same API that works for the frontend
+	reportService := NewReportService(s.db, s.erpNextService)
+
+	// Use current date for stock report (current stock as of today)
+	now := time.Now()
+	fromDate := now.AddDate(0, -1, 0) // 1 month ago for comprehensive data
+
+	// Get stock report using the proven working service
+	stockReport, err := reportService.GetStockReport(company, &fromDate, &now)
+	if err != nil {
+		log.Printf("Warning: Failed to get stock report for %s: %v", itemCode, err)
+		return 0, fmt.Errorf("tidak dapat mengakses data stock di ERPNext: %v", err)
+	}
+
+	// Look for the specific item and warehouse in the stock items
+	for _, item := range stockReport.Items {
+		// Check if this item matches our criteria
+		if item.ItemCode == itemCode && item.Warehouse == warehouse {
+			log.Printf("✅ Found stock for item %s in warehouse %s: %.2f", itemCode, warehouse, item.BalanceQty)
+			return item.BalanceQty, nil
+		}
+	}
+
+	// Item not found in stock report
+	log.Printf("⚠️ Item %s not found in warehouse %s, assuming 0 stock", itemCode, warehouse)
+	return 0, nil
+}
+
+// extractStockErrorMessage extracts a user-friendly message from ERPNext stock error
+func extractStockErrorMessage(errorMsg string) string {
+	// Look for pattern: "X.0 units of Item ITEM-CODE: Item Name needed in Warehouse WAREHOUSE-NAME"
+	re := regexp.MustCompile(`<strong>([0-9.]+)</strong> units of.*?Item ([^:]+): ([^<]+)</a> needed in.*?Warehouse ([^<]+)</a>`)
+	matches := re.FindStringSubmatch(errorMsg)
+
+	if len(matches) >= 5 {
+		qty := matches[1]
+		itemCode := matches[2]
+		itemName := matches[3]
+		warehouse := matches[4]
+		return fmt.Sprintf("Stok tidak mencukupi. Dibutuhkan %s unit dari item %s (%s) di warehouse %s", qty, itemCode, itemName, warehouse)
+	}
+
+	// Fallback if regex doesn't match
+	return "Stok tidak mencukupi untuk menyelesaikan transaksi ini"
+}
+
+// submitToERPNext submits a transaction to ERPNext
 func (s *TransactionService) submitToERPNext(tx *models.Transaction) (string, string, error) {
 	if len(tx.Items) == 0 {
 		return "", "", errors.New("cannot submit transaction without items")
@@ -1283,6 +1407,17 @@ func (s *TransactionService) submitToERPNext(tx *models.Transaction) (string, st
 			log.Printf("💡 Recommendation: Contact ERPNext administrator to fix database schema (missing p.fieldname column)")
 			skipAutoSubmit = true
 		} else if strings.Contains(err.Error(), "NegativeStockError") {
+			// Check if this is a Sales Invoice or Stock Entry - don't auto-add stock for sales
+			if docType == "Sales Invoice" {
+				// Extract item information from error for better user experience
+				errorMsg := "Stok tidak mencukupi untuk menyelesaikan transaksi penjualan ini"
+				if strings.Contains(err.Error(), "units of") && strings.Contains(err.Error(), "needed") {
+					errorMsg = fmt.Sprintf("Gagal menyimpan transaksi: %s", extractStockErrorMessage(err.Error()))
+				}
+				return docType, docName, fmt.Errorf("%s. Silakan periksa stok di ERPNext atau hubungi administrator", errorMsg)
+			}
+
+			// For Purchase Invoice and other document types, attempt auto stock entry
 			log.Printf("⚠️ Submission failed due to negative stock. Attempting auto stock entry...")
 			if err := s.autoAddStock(docType, docName, defaultWarehouse, companyName); err != nil {
 				return docType, docName, err

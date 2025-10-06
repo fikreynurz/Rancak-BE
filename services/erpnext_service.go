@@ -3196,8 +3196,69 @@ func (s *ERPNextService) GetAllBOMs() ([]map[string]interface{}, error) {
 		return nil, fmt.Errorf("failed to parse response: %w", err)
 	}
 
+	// Enrich BOMs with item names
+	for i, bom := range result.Data {
+		if itemCode, exists := bom["item"]; exists {
+			if itemCodeStr, ok := itemCode.(string); ok {
+				// Get item name from ERPNext
+				if itemName, err := s.getItemNameByCode(itemCodeStr); err == nil {
+					result.Data[i]["item_name"] = itemName
+				} else {
+					log.Printf("Warning: Failed to get item name for %s: %v", itemCodeStr, err)
+					result.Data[i]["item_name"] = itemCodeStr // Fallback to item code
+				}
+			}
+		}
+	}
+
 	log.Printf("✅ Found %d BOMs total", len(result.Data))
 	return result.Data, nil
+}
+
+// getItemNameByCode gets item name from ERPNext by item code
+func (s *ERPNextService) getItemNameByCode(itemCode string) (string, error) {
+	endpoint := fmt.Sprintf("%s/resource/Item/%s", s.BaseURL, itemCode)
+
+	req, err := http.NewRequest("GET", endpoint, nil)
+	if err != nil {
+		return "", fmt.Errorf("failed to create request: %w", err)
+	}
+
+	req.Header.Set("Authorization", "token "+s.APIKey+":"+s.Secret)
+	req.Header.Set("Content-Type", "application/json")
+
+	// Add query parameters to get only item_name field
+	q := req.URL.Query()
+	q.Add("fields", `["item_name"]`)
+	req.URL.RawQuery = q.Encode()
+
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("failed to send request: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != 200 {
+		return "", fmt.Errorf("API request failed with status %d", resp.StatusCode)
+	}
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return "", fmt.Errorf("failed to read response: %w", err)
+	}
+
+	var result struct {
+		Data struct {
+			ItemName string `json:"item_name"`
+		} `json:"data"`
+	}
+
+	if err := json.Unmarshal(body, &result); err != nil {
+		return "", fmt.Errorf("failed to parse response: %w", err)
+	}
+
+	return result.Data.ItemName, nil
 }
 
 // ListWorkOrders mengambil daftar semua Work Orders dari ERPNext
