@@ -2,24 +2,25 @@
 
 ## Overview
 
-The Stock Reconciliation feature allows clients to submit stock adjustment requests that are reviewed and approved by administrators before being automatically submitted to ERPNext. This ensures proper stock management with approval workflows.
+The Stock Reconciliation feature allows clients to submit stock adjustment requests that are automatically processed and submitted to ERPNext immediately. This provides real-time stock management without requiring manual approval workflows.
 
 ## Features
 
 ### Client Features
 - ✅ Create stock reconciliation requests
-- ✅ View own requests and their status
+- ✅ View own requests and their status  
 - ✅ Automatic company detection from authentication token
 - ✅ Automatic warehouse assignment (Stores - {CompanyAbbr})
 - ✅ Item and warehouse validation
 - ✅ Automatic current stock quantity detection
 - ✅ Automatic valuation rate calculation
+- ✅ **Immediate processing** - No approval required, direct submission to ERPNext
 
-### Admin Features
-- ✅ View all stock reconciliation requests
-- ✅ Approve requests (automatically creates and submits ERPNext document)
-- ✅ Reject requests with notes
-- ✅ Full audit trail of actions
+### System Features
+- ✅ **Automatic ERPNext submission** - Stock Reconciliation documents created and submitted instantly
+- ✅ **Real-time status updates** - Immediate feedback on success or failure
+- ✅ **Error handling** - Graceful handling of validation and submission errors
+- ✅ **Full audit trail** - Complete tracking of all submissions and status changes
 
 ### Security & Validation
 - ✅ **Client Access Control**: Clients can only see requests for their own companies
@@ -127,12 +128,12 @@ Content-Type: application/json
 **Response (201 Created):**
 ```json
 {
-    "message": "Stock reconciliation request created successfully",
+    "message": "Stock reconciliation request created and submitted to ERPNext successfully",
     "data": {
         "id": 1,
         "name": "Penyesuaian Stok Hasil Audit Bulanan - Januari 2024",
         "postingDate": "2024-01-31T00:00:00Z",
-        "status": "pending",
+        "status": "approved",
         "companyId": 1,
         "company": {
             "id": 1,
@@ -152,8 +153,13 @@ Content-Type: application/json
                 "amountDifference": 1000.0
             }
         ],
+        "adminNotes": "Auto-approved and submitted to ERPNext",
+        "approvedByName": "System Auto-Approval",
+        "approvedAt": "2024-01-31T10:00:30Z",
+        "erpNextDocName": "STR-2024-00001",
+        "erpNextStatus": "Submitted",
         "createdAt": "2024-01-31T10:00:00Z",
-        "updatedAt": "2024-01-31T10:00:00Z"
+        "updatedAt": "2024-01-31T10:00:30Z"
     }
 }
 ```
@@ -198,7 +204,7 @@ GET /api/stock-reconciliation/{id}
 Authorization: Bearer {jwt_token}
 ```
 
-### Admin Endpoints
+### Admin Endpoints (Read-Only)
 
 #### Get All Requests
 ```http
@@ -207,48 +213,12 @@ Authorization: Bearer {jwt_token}
 X-User-Role: admin
 ```
 
-#### Approve Request
-```http
-POST /api/stock-reconciliation/admin/{id}/approve
-Authorization: Bearer {jwt_token}
-X-User-Role: admin
-Content-Type: application/json
-
-{
-    "adminNotes": "Verified and approved. Stock count matches physical verification."
-}
-```
-
-**Response (200 OK):**
-```json
-{
-    "message": "Stock reconciliation request approved and submitted to ERPNext successfully"
-}
-```
-
-#### Reject Request
-```http
-POST /api/stock-reconciliation/admin/{id}/reject
-Authorization: Bearer {jwt_token}
-X-User-Role: admin
-Content-Type: application/json
-
-{
-    "adminNotes": "Missing supporting documentation. Please provide physical count sheets."
-}
-```
-
-**Response (200 OK):**
-```json
-{
-    "message": "Stock reconciliation request rejected successfully"
-}
-```
+**Note:** Admin endpoints now serve as read-only monitoring tools since requests are automatically processed.
 
 ## ERPNext Integration
 
 ### Automatic Document Creation
-When an admin approves a request, the system automatically:
+When a client creates a request, the system automatically:
 
 1. **Creates Stock Reconciliation Document** in ERPNext with:
    - Company: Client's company name

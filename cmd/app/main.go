@@ -138,7 +138,7 @@ func main() {
 	assetHandler := handlers.NewAssetHandler(assetService, transactionService)
 
 	// Initialize stock reconciliation service and handler
-	stockReconciliationService := services.NewStockReconciliationService(db, erpNextService, erpNextProxyService)
+	stockReconciliationService := services.NewStockReconciliationService(db, erpNextService, erpNextProxyService, reportService)
 	stockReconciliationHandler := handlers.NewStockReconciliationHandler(stockReconciliationService)
 
 	// Initialize transaction note service and handler
@@ -506,16 +506,12 @@ func main() {
 			// Get specific request by ID (accessible by clients for their own requests and admins for all)
 			stockReconciliationRoutes.GET("/:id", middleware.APIAccessLogger("GET /api/stock-reconciliation/:id"), stockReconciliationHandler.GetRequest)
 
-			// Admin routes - review and approve/reject requests
+			// Admin routes - read-only monitoring (no approval actions needed)
 			adminRoutes := stockReconciliationRoutes.Group("/admin")
 			adminRoutes.Use(authCtrl.GtipRolesGuard(middleware.RoleAdmin))
 			{
-				// Get all requests
+				// Get all requests (read-only monitoring)
 				adminRoutes.GET("/all", middleware.APIAccessLogger("GET /api/stock-reconciliation/admin/all"), stockReconciliationHandler.GetAllRequests)
-				// Approve request
-				adminRoutes.POST("/:id/approve", middleware.APIAccessLogger("POST /api/stock-reconciliation/admin/:id/approve"), stockReconciliationHandler.ApproveRequest)
-				// Reject request
-				adminRoutes.POST("/:id/reject", middleware.APIAccessLogger("POST /api/stock-reconciliation/admin/:id/reject"), stockReconciliationHandler.RejectRequest)
 			}
 		}
 	}
