@@ -125,7 +125,7 @@ func main() {
 	bomHandler := handlers.NewBOMHandler(erpNextService, transactionService, bomService) // BOM handler for manufacturing companies
 
 	// Initialize Work Order service and handler (simple version)
-	workOrderService := services.NewWorkOrderService(db, erpNextService)
+	workOrderService := services.NewWorkOrderService(db, erpNextService, reportService)
 	workOrderHandler := handlers.NewWorkOrderHandler(workOrderService)
 
 	companyHandler := handlers.NewCompanyHandler(db, companyService, transactionService)

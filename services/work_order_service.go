@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"gorm.io/gorm"
@@ -15,24 +16,26 @@ import (
 type WorkOrderService struct {
 	db             *gorm.DB
 	erpNextService *ERPNextService
+	reportService  *ReportService
 }
 
 // NewWorkOrderService creates a new work order service
-func NewWorkOrderService(db *gorm.DB, erpNextService *ERPNextService) *WorkOrderService {
+func NewWorkOrderService(db *gorm.DB, erpNextService *ERPNextService, reportService *ReportService) *WorkOrderService {
 	return &WorkOrderService{
 		db:             db,
 		erpNextService: erpNextService,
+		reportService:  reportService,
 	}
 }
 
 // CreateWorkOrderFromERPNext creates a work order in ERPNext and auto-submits it
-func (s *WorkOrderService) CreateWorkOrderFromERPNext(req models.CreateWorkOrderRequest, userGTIPID string) (map[string]interface{}, error) {
+func (s *WorkOrderService) CreateWorkOrderFromERPNext(req models.CreateWorkOrderRequest, userGTIPID string, authToken string) (map[string]interface{}, error) {
 	log.Printf("🏭 Creating Work Order in ERPNext - item: %s, qty: %.2f", req.ProductionItem, req.Qty)
 
 	// Step 1: Validate raw material availability before creating work order
 	if req.BOMNo != "" {
 		log.Printf("🔍 Checking raw material availability for BOM: %s", req.BOMNo)
-		if err := s.validateRawMaterialStock(req.BOMNo, req.Qty, req.SourceWarehouse); err != nil {
+		if err := s.validateRawMaterialStock(req.BOMNo, req.Qty, req.SourceWarehouse, authToken); err != nil {
 			log.Printf("❌ Raw material validation failed: %v", err)
 			return nil, fmt.Errorf("insufficient raw materials: %w", err)
 		}
@@ -168,14 +171,89 @@ func (s *WorkOrderService) GetWorkOrdersByCompany(company string, userGTIPID str
 }
 
 // validateRawMaterialStock checks if there's sufficient raw material stock for the BOM
-func (s *WorkOrderService) validateRawMaterialStock(bomNo string, qty float64, sourceWarehouse string) error {
+func (s *WorkOrderService) validateRawMaterialStock(bomNo string, qty float64, sourceWarehouse string, authToken string) error {
 	log.Printf("🔍 Validating raw material stock for BOM: %s, Qty: %.2f, Warehouse: %s", bomNo, qty, sourceWarehouse)
 
-	// For now, we'll skip the pre-validation and let ERPNext handle the actual stock validation
-	// This approach is more reliable as ERPNext has the definitive stock information
-	// The comprehensive error handling below will catch and format any stock issues properly
+	// Step 1: Get BOM details using internal API
+	bomDetails, err := s.getBOMDetails(bomNo, authToken)
+	if err != nil {
+		log.Printf("❌ Failed to get BOM details for %s: %v", bomNo, err)
+		return fmt.Errorf("failed to get BOM details: %w", err)
+	}
 
-	log.Printf("✅ Skipping pre-validation - ERPNext will validate stock during work order processing")
+	// Step 2: Extract company from BOM details
+	company, ok := bomDetails["company"].(string)
+	if !ok || company == "" {
+		log.Printf("⚠️ Company not found in BOM details, using default validation")
+		return nil // Skip validation if no company found
+	}
+
+	// Step 3: Get raw materials from BOM
+	rawMaterials, err := s.extractRawMaterialsFromBOM(bomDetails)
+	if err != nil {
+		log.Printf("❌ Failed to extract raw materials from BOM: %v", err)
+		return fmt.Errorf("failed to extract raw materials: %w", err)
+	}
+
+	log.Printf("📋 Found %d raw materials in BOM %s", len(rawMaterials), bomNo)
+
+	// Step 4: Get current stock balance for the company
+	stockBalance, err := s.getStockBalanceForCompany(company)
+	if err != nil {
+		log.Printf("❌ Failed to get stock balance for company %s: %v", company, err)
+		return fmt.Errorf("failed to get stock balance: %w", err)
+	}
+
+	// Step 5: Check each raw material requirement vs available stock
+	insufficientItems := []string{}
+
+	for _, material := range rawMaterials {
+		itemCode, ok := material["item_code"].(string)
+		if !ok {
+			continue
+		}
+
+		// Get required quantity per unit from BOM
+		qtyPerUnit, ok := material["qty"].(float64)
+		if !ok {
+			// Try to convert from string if it's stored as string
+			if qtyStr, ok := material["qty"].(string); ok {
+				if parsedQty, err := strconv.ParseFloat(qtyStr, 64); err == nil {
+					qtyPerUnit = parsedQty
+				} else {
+					log.Printf("⚠️ Cannot parse quantity for item %s: %s", itemCode, qtyStr)
+					continue
+				}
+			} else {
+				log.Printf("⚠️ Quantity not found for item %s", itemCode)
+				continue
+			}
+		}
+
+		// Calculate total required quantity
+		totalRequired := qtyPerUnit * qty
+
+		// Get current stock for this item
+		currentStock := s.getCurrentStockForItem(stockBalance, itemCode)
+
+		log.Printf("📊 Item: %s | Required: %.3f | Available: %.3f", itemCode, totalRequired, currentStock)
+
+		// Check if stock is sufficient
+		if currentStock < totalRequired {
+			shortfall := totalRequired - currentStock
+			insufficientMsg := fmt.Sprintf("%s (need %.3f, have %.3f, short %.3f)", itemCode, totalRequired, currentStock, shortfall)
+			insufficientItems = append(insufficientItems, insufficientMsg)
+		}
+	}
+
+	// Step 6: Return error if any materials are insufficient
+	if len(insufficientItems) > 0 {
+		log.Printf("❌ Insufficient stock for %d items", len(insufficientItems))
+		return fmt.Errorf("insufficient raw material stock to create Work Order for %.2f units of %s:\n- %s",
+			qty, bomNo, strings.Join(insufficientItems, "\n- "))
+	}
+
+	log.Printf("✅ All raw materials have sufficient stock for Work Order creation")
 	return nil
 }
 
@@ -252,4 +330,125 @@ func (s *WorkOrderService) getItemStockInWarehouse(itemCode, warehouse string) (
 	// This prevents blocking valid work orders while still allowing ERPNext to properly validate stock
 	log.Printf("📈 Assuming stock is available for %s in %s - ERPNext will validate during processing", itemCode, warehouse)
 	return 1.0, nil // Return a positive value to allow processing to continue
+}
+
+// getBOMDetails gets BOM details directly from ERPNext
+func (s *WorkOrderService) getBOMDetails(bomNo string, authToken string) (map[string]interface{}, error) {
+	log.Printf("🔍 Getting BOM details for: %s", bomNo)
+
+	// Call ERPNext directly to get BOM document
+	bomDoc, err := s.erpNextService.GetDocument("BOM", bomNo)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get BOM from ERPNext: %w", err)
+	}
+
+	return bomDoc, nil
+}
+
+// extractRawMaterialsFromBOM extracts raw materials list from BOM details
+func (s *WorkOrderService) extractRawMaterialsFromBOM(bomDetails map[string]interface{}) ([]map[string]interface{}, error) {
+	log.Printf("🔍 Extracting raw materials from BOM details")
+
+	// Look for raw materials in various possible fields
+	var rawMaterials []map[string]interface{}
+
+	// Check for 'items' field (common in ERPNext BOM structure)
+	if items, ok := bomDetails["items"].([]interface{}); ok {
+		for _, item := range items {
+			if itemMap, ok := item.(map[string]interface{}); ok {
+				rawMaterials = append(rawMaterials, itemMap)
+			}
+		}
+	}
+
+	// Check for 'raw_materials' field
+	if materials, ok := bomDetails["raw_materials"].([]interface{}); ok {
+		for _, material := range materials {
+			if materialMap, ok := material.(map[string]interface{}); ok {
+				rawMaterials = append(rawMaterials, materialMap)
+			}
+		}
+	}
+
+	// Check for 'bom_items' field
+	if bomItems, ok := bomDetails["bom_items"].([]interface{}); ok {
+		for _, item := range bomItems {
+			if itemMap, ok := item.(map[string]interface{}); ok {
+				rawMaterials = append(rawMaterials, itemMap)
+			}
+		}
+	}
+
+	if len(rawMaterials) == 0 {
+		return nil, fmt.Errorf("no raw materials found in BOM structure")
+	}
+
+	log.Printf("✅ Extracted %d raw materials from BOM", len(rawMaterials))
+	return rawMaterials, nil
+}
+
+// getStockBalanceForCompany gets current stock balance for all items in a company
+func (s *WorkOrderService) getStockBalanceForCompany(company string) ([]map[string]interface{}, error) {
+	log.Printf("📊 Getting stock balance for company: %s", company)
+
+	// Use report service to get stock report (this uses the same endpoint as the working stock report API)
+	stockReport, err := s.reportService.GetStockReport(company, nil, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get stock report from report service: %w", err)
+	}
+
+	// Extract items from stock report response
+	var stockItems []map[string]interface{}
+	if stockReport != nil && stockReport.Items != nil {
+		for _, item := range stockReport.Items {
+			// Convert to map format expected by getCurrentStockForItem
+			itemMap := map[string]interface{}{
+				"item_code": item.ItemCode,
+				"item_name": item.ItemName,
+				"qty":       item.BalanceQty,
+				"warehouse": item.Warehouse,
+			}
+			stockItems = append(stockItems, itemMap)
+		}
+	}
+
+	log.Printf("✅ Retrieved stock balance with %d items for company: %s", len(stockItems), company)
+	return stockItems, nil
+}
+
+// getCurrentStockForItem finds current stock quantity for a specific item from stock balance data
+func (s *WorkOrderService) getCurrentStockForItem(stockBalance []map[string]interface{}, itemCode string) float64 {
+	for _, stockItem := range stockBalance {
+		// Check various possible field names for item code
+		var stockItemCode string
+		if code, ok := stockItem["item_code"].(string); ok {
+			stockItemCode = code
+		} else if code, ok := stockItem["item"].(string); ok {
+			stockItemCode = code
+		} else if code, ok := stockItem["name"].(string); ok {
+			stockItemCode = code
+		}
+
+		if stockItemCode == itemCode {
+			// Check various possible field names for quantity
+			if qty, ok := stockItem["qty"].(float64); ok {
+				return qty
+			} else if qty, ok := stockItem["quantity"].(float64); ok {
+				return qty
+			} else if qty, ok := stockItem["balance_qty"].(float64); ok {
+				return qty
+			} else if qtyStr, ok := stockItem["qty"].(string); ok {
+				if parsedQty, err := strconv.ParseFloat(qtyStr, 64); err == nil {
+					return parsedQty
+				}
+			} else if qtyStr, ok := stockItem["quantity"].(string); ok {
+				if parsedQty, err := strconv.ParseFloat(qtyStr, 64); err == nil {
+					return parsedQty
+				}
+			}
+		}
+	}
+
+	// Return 0 if item not found in stock balance
+	return 0.0
 }

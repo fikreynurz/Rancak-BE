@@ -4,6 +4,7 @@ import (
 	"finance-manager/models"
 	"finance-manager/services"
 	"net/http"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 )
@@ -40,6 +41,13 @@ func (h *WorkOrderHandler) CreateWorkOrder(c *gin.Context) {
 		return
 	}
 
+	// Get auth token from header
+	authHeader := c.GetHeader("Authorization")
+	var authToken string
+	if strings.HasPrefix(authHeader, "Bearer ") {
+		authToken = strings.TrimPrefix(authHeader, "Bearer ")
+	}
+
 	var req models.CreateWorkOrderRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
@@ -50,7 +58,7 @@ func (h *WorkOrderHandler) CreateWorkOrder(c *gin.Context) {
 	}
 
 	// Create work order in ERPNext
-	workOrder, err := h.workOrderService.CreateWorkOrderFromERPNext(req, gtipID.(string))
+	workOrder, err := h.workOrderService.CreateWorkOrderFromERPNext(req, gtipID.(string), authToken)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"error":   "Failed to create work order",
