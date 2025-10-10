@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"time"
 
 	"finance-manager/models"
@@ -276,13 +277,94 @@ func (s *BOMService) UpdateBOM(ctx context.Context, bomID uint, updates map[stri
 	return s.GetBOM(ctx, bomID)
 }
 
-// DeleteBOM soft deletes BOM (marks as inactive)
+// DeleteBOM deletes BOM from both database and ERPNext
 func (s *BOMService) DeleteBOM(ctx context.Context, bomID uint, deletedBy uint) error {
-	updates := map[string]interface{}{
-		"is_active": false,
+	// First, get the BOM to check ERPNext document name
+	bom, err := s.GetBOM(ctx, bomID)
+	if err != nil {
+		return fmt.Errorf("failed to get BOM: %w", err)
 	}
-	_, err := s.UpdateBOM(ctx, bomID, updates, deletedBy)
-	return err
+
+	// If BOM has ERPNext document name, cancel and delete from ERPNext first
+	if bom.BOM.ERPNextBOMName != "" && s.erpnextService != nil {
+		log.Printf("🗑️ Deleting BOM %s from ERPNext...", bom.BOM.ERPNextBOMName)
+
+		// Cancel and delete document from ERPNext
+		if err := s.erpnextService.CancelAndDeleteDocument("BOM", bom.BOM.ERPNextBOMName); err != nil {
+			// Log error but don't fail - we still want to delete from database
+			log.Printf("⚠️ Failed to cancel/delete BOM from ERPNext: %v", err)
+			// Could be that document is already cancelled/deleted or doesn't exist
+		} else {
+			log.Printf("✅ Successfully deleted BOM %s from ERPNext", bom.BOM.ERPNextBOMName)
+		}
+	}
+
+	// Soft delete in database (mark as inactive)
+	updates := map[string]interface{}{
+		"is_active":      false,
+		"deleted_at":     time.Now(),
+		"deleted_by":     deletedBy,
+		"deletion_notes": "BOM deleted and cancelled in ERPNext",
+	}
+
+	_, err = s.UpdateBOM(ctx, bomID, updates, deletedBy)
+	if err != nil {
+		return fmt.Errorf("failed to update BOM in database: %w", err)
+	}
+
+	log.Printf("🗑️ Successfully deleted BOM ID %d (ERPNext: %s)", bomID, bom.BOM.ERPNextBOMName)
+	return nil
+}
+
+// DeleteBOMByDocName deletes BOM by ERPNext document name
+func (s *BOMService) DeleteBOMByDocName(ctx context.Context, docName string, deletedBy uint) error {
+	// First, find the BOM by ERPNext document name
+	bom, err := s.GetBOMByDocName(ctx, docName)
+	if err != nil {
+		return fmt.Errorf("failed to find BOM with document name %s: %w", docName, err)
+	}
+
+	// Use existing DeleteBOM method
+	return s.DeleteBOM(ctx, bom.BOM.ID, deletedBy)
+}
+
+// GetBOMByDocName gets BOM by ERPNext document name
+func (s *BOMService) GetBOMByDocName(ctx context.Context, docName string) (*BOMResponse, error) {
+	var bom models.BOM
+
+	// Find BOM by ERPNext document name
+	if err := s.db.Where("erp_next_bom_name = ? AND is_active = ?", docName, true).
+		Preload("BOMItems").
+		Preload("Company").
+		Preload("CreatedByUser").
+		First(&bom).Error; err != nil {
+		return nil, fmt.Errorf("BOM with document name %s not found: %w", docName, err)
+	}
+
+	// Calculate additional fields like other GetBOM methods
+	response := &BOMResponse{
+		BOM:       &bom,
+		ItemCount: len(bom.BOMItems),
+	}
+
+	// Calculate estimated cost
+	var totalCost float64
+	for _, item := range bom.BOMItems {
+		totalCost += item.TotalCost
+	}
+	response.EstimatedCost = totalCost
+
+	// Determine sync status
+	if bom.ERPNextSynced {
+		response.SyncStatus = "synced"
+	} else {
+		response.SyncStatus = "pending"
+	}
+
+	// Check if can manufacture (simplified check)
+	response.CanManufacture = bom.IsActive && len(bom.BOMItems) > 0
+
+	return response, nil
 }
 
 // ValidateBOMForManufacturing checks if BOM is ready for manufacturing

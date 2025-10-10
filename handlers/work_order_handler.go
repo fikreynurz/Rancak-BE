@@ -96,3 +96,44 @@ func (h *WorkOrderHandler) GetAllWorkOrders(c *gin.Context) {
 		"data": workOrders,
 	})
 }
+
+// GetWorkOrdersByCompany godoc
+// @Summary Get work orders by company from ERPNext
+// @Description Retrieves work orders filtered by company from ERPNext system using filters=[["Work Order","company","=","company_name"]]
+// @Tags Work Order
+// @Accept json
+// @Produce json
+// @Param company path string true "Company name"
+// @Success 200 {object} map[string]interface{}
+// @Failure 401 {object} map[string]interface{}
+// @Failure 500 {object} map[string]interface{}
+// @Router /api/work-orders/company/{company} [get]
+func (h *WorkOrderHandler) GetWorkOrdersByCompany(c *gin.Context) {
+	gtipID, exists := c.Get(models.GtipUserIDKey)
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "GTIP ID not found in context"})
+		return
+	}
+
+	company := c.Param("company")
+	if company == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Company parameter is required"})
+		return
+	}
+
+	// Get work orders from ERPNext filtered by company
+	workOrders, err := h.workOrderService.GetWorkOrdersByCompany(company, gtipID.(string))
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"error":   "Failed to retrieve work orders from ERPNext for company",
+			"details": err.Error(),
+		})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"data":    workOrders,
+		"company": company,
+		"count":   len(workOrders),
+	})
+}

@@ -58,7 +58,7 @@ func (h *BOMHandler) CreateBOM(c *gin.Context) {
 			ItemName    string  `json:"itemName"`                    // Item display name
 			Qty         float64 `json:"qty"`                         // Quantity needed (legacy)
 			Quantity    float64 `json:"quantity"`                    // Quantity needed (new)
-			Rate        float64 `json:"rate"`                        // Rate per unit
+			Rate        float64 `json:"rate,omitempty"`              // Rate per unit (optional)
 			UOM         string  `json:"uom"`                         // Unit of measure
 			Description string  `json:"description"`                 // Item description
 		} `json:"items" binding:"required"`
@@ -207,7 +207,7 @@ func (h *BOMHandler) CreateBOM(c *gin.Context) {
 		Items     []struct {
 			ItemCode string  `json:"itemCode" binding:"required"`
 			Qty      float64 `json:"qty" binding:"required"`
-			Rate     float64 `json:"rate"`
+			Rate     float64 `json:"rate,omitempty"`
 			UOM      string  `json:"uom"`
 		} `json:"items" binding:"required"`
 		WithOperations bool `json:"withOperations"`
@@ -231,7 +231,7 @@ func (h *BOMHandler) CreateBOM(c *gin.Context) {
 	compatibleInput.Items = make([]struct {
 		ItemCode string  `json:"itemCode" binding:"required"`
 		Qty      float64 `json:"qty" binding:"required"`
-		Rate     float64 `json:"rate"`
+		Rate     float64 `json:"rate,omitempty"`
 		UOM      string  `json:"uom"`
 	}, len(input.Items))
 
@@ -239,7 +239,7 @@ func (h *BOMHandler) CreateBOM(c *gin.Context) {
 		compatibleInput.Items[i] = struct {
 			ItemCode string  `json:"itemCode" binding:"required"`
 			Qty      float64 `json:"qty" binding:"required"`
-			Rate     float64 `json:"rate"`
+			Rate     float64 `json:"rate,omitempty"`
 			UOM      string  `json:"uom"`
 		}{
 			ItemCode: item.ItemCode,
@@ -639,7 +639,7 @@ func (h *BOMHandler) CreateBOMWithDatabase(c *gin.Context) {
 	}
 
 	// Get user ID from context (assuming it's set by auth middleware)
-	userID, exists := c.Get("user_id")
+	userID, exists := c.Get(models.GtipUserIDKey)
 	if !exists {
 		c.JSON(http.StatusUnauthorized, models.NewErrorResponse(
 			http.StatusUnauthorized,
@@ -675,38 +675,40 @@ func (h *BOMHandler) CreateBOMWithDatabase(c *gin.Context) {
 	c.JSON(http.StatusCreated, models.NewSuccessResponse(bomResponse, "BOM created successfully"))
 }
 
-// GetBOM retrieves BOM by ID
+// GetBOM retrieves BOM directly from ERPNext by document name (e.g., BOM-ITEM-PP-0632-001)
 func (h *BOMHandler) GetBOM(c *gin.Context) {
-	bomIDStr := c.Param("id")
-	bomID, err := strconv.ParseUint(bomIDStr, 10, 32)
-	if err != nil {
+	bomDocName := c.Param("id") // Using "id" param but it's actually document name now
+
+	// Validate document name format
+	if bomDocName == "" {
 		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
 			http.StatusBadRequest,
-			"Invalid BOM ID",
-			"BOM ID must be a number",
+			"Invalid BOM document name",
+			"BOM document name is required",
 		))
 		return
 	}
 
-	bomResponse, err := h.bomService.GetBOM(context.Background(), uint(bomID))
+	// Get BOM directly from ERPNext using document name
+	bomData, err := h.erpNextService.GetDocument("BOM", bomDocName)
 	if err != nil {
-		if err.Error() == "BOM not found" {
+		if strings.Contains(err.Error(), "404") || strings.Contains(err.Error(), "not found") {
 			c.JSON(http.StatusNotFound, models.NewErrorResponse(
 				http.StatusNotFound,
 				"BOM not found",
-				"BOM with given ID does not exist",
+				fmt.Sprintf("BOM with document name '%s' does not exist in ERPNext", bomDocName),
 			))
 			return
 		}
 		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
 			http.StatusInternalServerError,
-			"Failed to get BOM",
+			"Failed to get BOM from ERPNext",
 			err.Error(),
 		))
 		return
 	}
 
-	c.JSON(http.StatusOK, models.NewSuccessResponse(bomResponse, "BOM retrieved successfully"))
+	c.JSON(http.StatusOK, models.NewSuccessResponse(bomData, "BOM retrieved successfully from ERPNext"))
 }
 
 // GetBOMsByCompany retrieves all BOMs for a company (handles both legacy and new routes)
@@ -839,7 +841,7 @@ func (h *BOMHandler) UpdateBOM(c *gin.Context) {
 	}
 
 	// Get user ID from context
-	userID, exists := c.Get("user_id")
+	userID, exists := c.Get(models.GtipUserIDKey)
 	if !exists {
 		c.JSON(http.StatusUnauthorized, models.NewErrorResponse(
 			http.StatusUnauthorized,
@@ -862,21 +864,22 @@ func (h *BOMHandler) UpdateBOM(c *gin.Context) {
 	c.JSON(http.StatusOK, models.NewSuccessResponse(bomResponse, "BOM updated successfully"))
 }
 
-// DeleteBOM soft deletes a BOM (marks as inactive)
+// DeleteBOM deletes a BOM by ERPNext document name (e.g., BOM-ITEM-RDS-2685-004)
 func (h *BOMHandler) DeleteBOM(c *gin.Context) {
-	bomIDStr := c.Param("id")
-	bomID, err := strconv.ParseUint(bomIDStr, 10, 32)
-	if err != nil {
+	bomDocName := c.Param("id") // Using "id" param but it's actually document name now
+
+	// Validate document name format (should start with "BOM-")
+	if bomDocName == "" {
 		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
 			http.StatusBadRequest,
-			"Invalid BOM ID",
-			"BOM ID must be a number",
+			"Invalid BOM document name",
+			"BOM document name is required",
 		))
 		return
 	}
 
 	// Get user ID from context
-	userID, exists := c.Get("user_id")
+	userID, exists := c.Get(models.GtipUserIDKey)
 	if !exists {
 		c.JSON(http.StatusUnauthorized, models.NewErrorResponse(
 			http.StatusUnauthorized,
@@ -886,7 +889,32 @@ func (h *BOMHandler) DeleteBOM(c *gin.Context) {
 		return
 	}
 
-	err = h.bomService.DeleteBOM(context.Background(), uint(bomID), userID.(uint))
+	// Convert userID to uint - check actual type first
+	var userIDUint uint
+	switch v := userID.(type) {
+	case uint:
+		userIDUint = v
+	case string:
+		userIDParsed, err := strconv.ParseUint(v, 10, 32)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, models.NewErrorResponse(
+				http.StatusBadRequest,
+				"Invalid user ID",
+				fmt.Sprintf("User ID must be a valid number. Got string: '%s', error: %v", v, err),
+			))
+			return
+		}
+		userIDUint = uint(userIDParsed)
+	default:
+		c.JSON(http.StatusBadRequest, models.NewErrorResponse(
+			http.StatusBadRequest,
+			"Invalid user ID type",
+			fmt.Sprintf("User ID has unexpected type: %T, value: %v", v, v),
+		))
+		return
+	}
+
+	err := h.bomService.DeleteBOMByDocName(context.Background(), bomDocName, userIDUint)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
 			http.StatusInternalServerError,
@@ -896,7 +924,14 @@ func (h *BOMHandler) DeleteBOM(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, models.NewSuccessResponse(map[string]string{"message": "BOM deleted successfully"}, "BOM deleted successfully"))
+	c.JSON(http.StatusOK, models.NewSuccessResponse(
+		map[string]string{
+			"message":   "BOM deleted successfully",
+			"docName":   bomDocName,
+			"deletedBy": fmt.Sprintf("UserID: %v", userID),
+		},
+		"BOM deleted successfully",
+	))
 }
 
 // ValidateBOMForManufacturing validates if BOM is ready for manufacturing
@@ -961,7 +996,7 @@ func (h *BOMHandler) ensureItemsExist(input struct {
 	Items     []struct {
 		ItemCode string  `json:"itemCode" binding:"required"`
 		Qty      float64 `json:"qty" binding:"required"`
-		Rate     float64 `json:"rate"`
+		Rate     float64 `json:"rate,omitempty"`
 		UOM      string  `json:"uom"`
 	} `json:"items" binding:"required"`
 	WithOperations bool `json:"withOperations"`

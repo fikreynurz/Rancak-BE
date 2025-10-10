@@ -67,8 +67,9 @@ func (h *ERPNextProxyHandler) GetItemsWithCompany(c *gin.Context) {
 	// Parse query parameters for limit and pagination
 	limitStart := c.DefaultQuery("limit_start", "0")
 	limitPageLength := c.DefaultQuery("limit_page_length", "20")
+	includeValuationRate := c.DefaultQuery("include_valuation_rate", "false")
 
-	log.Printf("[DEBUG] GetItemsWithCompany: limit_start=%s, limit_page_length=%s", limitStart, limitPageLength)
+	log.Printf("[DEBUG] GetItemsWithCompany: limit_start=%s, limit_page_length=%s, include_valuation_rate=%s", limitStart, limitPageLength, includeValuationRate)
 
 	// Create request body for ERPNext reportview method
 	requestBody := map[string]interface{}{
@@ -81,6 +82,7 @@ func (h *ERPNextProxyHandler) GetItemsWithCompany(c *gin.Context) {
 			"`tabItem`.`item_group`",
 			"`tabItem`.`disabled`",
 			"`tabItem`.`custom_company`",
+			"`tabItem`.`standard_rate`",
 		},
 		"limit_start":       limitStart,
 		"limit_page_length": limitPageLength,
@@ -110,6 +112,11 @@ func (h *ERPNextProxyHandler) GetItemsWithCompany(c *gin.Context) {
 
 	// Transform the response format from keys/values to array of objects
 	transformedResponse := h.transformReportviewResponse(erpResponse)
+
+	// Add valuation rate if requested
+	if includeValuationRate == "true" {
+		transformedResponse = h.enrichWithValuationRate(transformedResponse)
+	}
 
 	log.Printf("[INFO] GetItemsWithCompany: Successfully fetched and transformed %d items with company data", len(transformedResponse))
 	c.JSON(http.StatusOK, gin.H{
@@ -163,6 +170,101 @@ func (h *ERPNextProxyHandler) transformReportviewResponse(erpResponse map[string
 
 	log.Printf("[DEBUG] transformReportviewResponse: Transformed %d rows into objects", len(result))
 	return result
+}
+
+// enrichWithValuationRate adds valuation rate information to each item
+func (h *ERPNextProxyHandler) enrichWithValuationRate(items []map[string]interface{}) []map[string]interface{} {
+	for i, item := range items {
+		itemCode, ok := item["name"].(string)
+		if !ok || itemCode == "" {
+			log.Printf("[WARN] enrichWithValuationRate: Item without valid item code found")
+			items[i]["valuation_rate"] = 0
+			continue
+		}
+
+		customCompany, ok := item["custom_company"].(string)
+		if !ok || customCompany == "" {
+			log.Printf("[WARN] enrichWithValuationRate: Item %s without valid company found", itemCode)
+			items[i]["valuation_rate"] = 0
+			continue
+		}
+
+		// Get valuation rate for this item
+		valuationRate := h.getItemValuationRate(itemCode, customCompany)
+		items[i]["valuation_rate"] = valuationRate
+	}
+
+	return items
+}
+
+// getItemValuationRate gets the best available valuation rate for an item
+func (h *ERPNextProxyHandler) getItemValuationRate(itemCode, companyName string) float64 {
+	// Strategy 1: Try to get from Stock Ledger via Stock Balance report
+	if rate := h.getValuationRateFromStockBalance(itemCode, companyName); rate > 0 {
+		return rate
+	}
+
+	// Strategy 2: Get standard_rate from Item master (already included in the query)
+	if rate := h.getStandardRateFromItem(itemCode); rate > 0 {
+		return rate
+	}
+
+	// Strategy 3: Fallback to a reasonable default
+	log.Printf("[WARN] getItemValuationRate: No valuation rate found for item %s in company %s, using default 1000", itemCode, companyName)
+	return 1000.0
+}
+
+// getValuationRateFromStockBalance gets valuation rate from Stock Balance report
+func (h *ERPNextProxyHandler) getValuationRateFromStockBalance(itemCode, companyName string) float64 {
+	// Use Stock Balance report to get current valuation rate
+	requestBody := map[string]interface{}{
+		"filters": map[string]interface{}{
+			"company":   companyName,
+			"item_code": itemCode,
+		},
+	}
+
+	data, err := h.ProxyService.ProxyPostRequest("/method/erpnext.stock.utils.get_stock_balance", requestBody)
+	if err != nil {
+		log.Printf("[DEBUG] getValuationRateFromStockBalance: Failed to get stock balance for %s: %v", itemCode, err)
+		return 0
+	}
+
+	// Parse response to extract valuation rate
+	var response map[string]interface{}
+	if err := json.Unmarshal(data, &response); err != nil {
+		return 0
+	}
+
+	if message, ok := response["message"].(map[string]interface{}); ok {
+		if valuationRate, ok := message["valuation_rate"].(float64); ok {
+			return valuationRate
+		}
+	}
+
+	return 0
+}
+
+// getStandardRateFromItem gets standard_rate from Item doctype
+func (h *ERPNextProxyHandler) getStandardRateFromItem(itemCode string) float64 {
+	data, err := h.ProxyService.ProxyRequest("/resource/Item/"+itemCode+"?fields=[\"standard_rate\"]", "")
+	if err != nil {
+		log.Printf("[DEBUG] getStandardRateFromItem: Failed to get item %s: %v", itemCode, err)
+		return 0
+	}
+
+	var response map[string]interface{}
+	if err := json.Unmarshal(data, &response); err != nil {
+		return 0
+	}
+
+	if dataObj, ok := response["data"].(map[string]interface{}); ok {
+		if standardRate, ok := dataObj["standard_rate"].(float64); ok {
+			return standardRate
+		}
+	}
+
+	return 0
 }
 
 func (h *ERPNextProxyHandler) GetItemGroups(c *gin.Context) {

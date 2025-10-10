@@ -2273,6 +2273,111 @@ func (s *ERPNextService) CancelDocument(docType, docName string) error {
 	return s.postWithoutResponse(endpoint, payload)
 }
 
+// BulkCancelDocuments cancels multiple documents using ERPNext bulk update API
+func (s *ERPNextService) BulkCancelDocuments(docType string, docNames []string) error {
+	endpoint := fmt.Sprintf("%s/method/frappe.desk.doctype.bulk_update.bulk_update.submit_cancel_or_update_docs", s.BaseURL)
+
+	// Generate task ID (can be any string identifier)
+	taskID := fmt.Sprintf("cancel_%d", time.Now().Unix())
+
+	// Prepare form data
+	form := url.Values{}
+	form.Add("doctype", docType)
+	form.Add("action", "cancel")
+	form.Add("task_id", taskID)
+
+	// Convert docNames to JSON array string
+	docNamesJSON, err := json.Marshal(docNames)
+	if err != nil {
+		return fmt.Errorf("failed to marshal docnames: %w", err)
+	}
+	form.Add("docnames", string(docNamesJSON))
+
+	req, err := http.NewRequest("POST", endpoint, strings.NewReader(form.Encode()))
+	if err != nil {
+		return fmt.Errorf("failed to create request: %w", err)
+	}
+
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Authorization", fmt.Sprintf("token %s:%s", s.APIKey, s.Secret))
+
+	resp, err := s.Client.Do(req)
+	if err != nil {
+		return fmt.Errorf("failed to cancel documents: %w", err)
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return fmt.Errorf("failed to read response: %w", err)
+	}
+
+	if resp.StatusCode >= 400 {
+		return fmt.Errorf("ERPNext bulk cancel error (%d): %s", resp.StatusCode, string(body))
+	}
+
+	log.Printf("✅ Successfully cancelled %d documents of type %s", len(docNames), docType)
+	return nil
+}
+
+// BulkDeleteDocuments deletes multiple documents using ERPNext bulk delete API
+func (s *ERPNextService) BulkDeleteDocuments(docType string, docNames []string) error {
+	endpoint := fmt.Sprintf("%s/method/frappe.desk.reportview.delete_items", s.BaseURL)
+
+	// Prepare form data
+	form := url.Values{}
+	form.Add("doctype", docType)
+
+	// Convert docNames to JSON array string
+	docNamesJSON, err := json.Marshal(docNames)
+	if err != nil {
+		return fmt.Errorf("failed to marshal items: %w", err)
+	}
+	form.Add("items", string(docNamesJSON))
+
+	req, err := http.NewRequest("POST", endpoint, strings.NewReader(form.Encode()))
+	if err != nil {
+		return fmt.Errorf("failed to create request: %w", err)
+	}
+
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Authorization", fmt.Sprintf("token %s:%s", s.APIKey, s.Secret))
+
+	resp, err := s.Client.Do(req)
+	if err != nil {
+		return fmt.Errorf("failed to delete documents: %w", err)
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return fmt.Errorf("failed to read response: %w", err)
+	}
+
+	if resp.StatusCode >= 400 {
+		return fmt.Errorf("ERPNext bulk delete error (%d): %s", resp.StatusCode, string(body))
+	}
+
+	log.Printf("🗑️ Successfully deleted %d documents of type %s", len(docNames), docType)
+	return nil
+}
+
+// CancelAndDeleteDocument cancels and then deletes a single document (combined operation)
+func (s *ERPNextService) CancelAndDeleteDocument(docType, docName string) error {
+	// Step 1: Cancel the document
+	if err := s.BulkCancelDocuments(docType, []string{docName}); err != nil {
+		return fmt.Errorf("failed to cancel document %s: %w", docName, err)
+	}
+
+	// Step 2: Delete the document
+	if err := s.BulkDeleteDocuments(docType, []string{docName}); err != nil {
+		return fmt.Errorf("failed to delete document %s: %w", docName, err)
+	}
+
+	log.Printf("🗑️ Successfully cancelled and deleted document %s (%s)", docName, docType)
+	return nil
+}
+
 func (s *ERPNextService) InsertDocument(docType string, data map[string]interface{}) (string, error) {
 	endpoint := fmt.Sprintf("%s/api/resource/%s", s.BaseURL, url.PathEscape(docType))
 
@@ -3293,24 +3398,75 @@ func (s *ERPNextService) ListWorkOrders() ([]map[string]interface{}, error) {
 
 	body, err := ioutil.ReadAll(resp.Body)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read response: %w", err)
+		return nil, fmt.Errorf("failed to read response body: %w", err)
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("ERPNext API error: %s - %s", resp.Status, string(body))
+		log.Printf("❌ ERPNext API error: %d - %s", resp.StatusCode, string(body))
+		return nil, fmt.Errorf("ERPNext API error: %d - %s", resp.StatusCode, string(body))
 	}
 
-	// Parse response yang mirip dengan format company list
-	var result struct {
+	var response struct {
 		Data []map[string]interface{} `json:"data"`
 	}
-
-	if err := json.Unmarshal(body, &result); err != nil {
-		return nil, fmt.Errorf("failed to parse response: %w", err)
+	if err := json.Unmarshal(body, &response); err != nil {
+		return nil, fmt.Errorf("failed to unmarshal response: %w", err)
 	}
 
-	log.Printf("✅ Found %d Work Orders from ERPNext", len(result.Data))
-	return result.Data, nil
+	log.Printf("✅ Successfully retrieved %d Work Orders from ERPNext", len(response.Data))
+	return response.Data, nil
+}
+
+// ListWorkOrdersByCompany mengambil daftar Work Orders dari ERPNext berdasarkan company
+func (s *ERPNextService) ListWorkOrdersByCompany(company string) ([]map[string]interface{}, error) {
+	log.Printf("🔍 Listing Work Orders from ERPNext for company: %s", company)
+
+	// Query untuk mengambil Work Orders berdasarkan company
+	endpoint := fmt.Sprintf("%s/resource/Work Order", s.BaseURL)
+
+	req, err := http.NewRequest("GET", endpoint, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create request: %w", err)
+	}
+
+	req.Header.Set("Authorization", "token "+s.APIKey+":"+s.Secret)
+	req.Header.Set("Content-Type", "application/json")
+
+	// Tambahkan query parameters dengan filter company
+	q := req.URL.Query()
+	q.Add("fields", `["name", "production_item", "item_name", "bom_no", "qty", "status", "company", "source_warehouse", "fg_warehouse", "wip_warehouse", "planned_start_date", "creation", "modified"]`)
+	q.Add("filters", fmt.Sprintf(`[["Work Order","company","=","%s"]]`, company))
+	q.Add("limit_page_length", "0") // Ambil semua data
+	req.URL.RawQuery = q.Encode()
+
+	log.Printf("📤 GET %s", req.URL.String())
+
+	client := &http.Client{Timeout: 30 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("failed to send request: %w", err)
+	}
+	defer resp.Body.Close()
+
+	body, err := ioutil.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read response body: %w", err)
+	}
+
+	if resp.StatusCode != http.StatusOK {
+		log.Printf("❌ ERPNext API error: %d - %s", resp.StatusCode, string(body))
+		return nil, fmt.Errorf("ERPNext API error: %d - %s", resp.StatusCode, string(body))
+	}
+
+	var response struct {
+		Data []map[string]interface{} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &response); err != nil {
+		return nil, fmt.Errorf("failed to unmarshal response: %w", err)
+	}
+
+	log.Printf("✅ Successfully retrieved %d Work Orders from ERPNext for company: %s", len(response.Data), company)
+	return response.Data, nil
 }
 
 // StartWorkOrder starts a work order in ERPNext using make_stock_entry method

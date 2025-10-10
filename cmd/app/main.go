@@ -466,7 +466,7 @@ func main() {
 				bomManagement.POST("/database", middleware.APIAccessLogger("POST /api/bom/database"), bomHandler.CreateBOMWithDatabase)
 				// Update BOM
 				bomManagement.PUT("/:id", middleware.APIAccessLogger("PUT /api/bom/:id"), bomHandler.UpdateBOM)
-				// Delete (soft delete) BOM
+				// Delete (soft delete) BOM by ERPNext document name (e.g., BOM-ITEM-RDS-2685-004)
 				bomManagement.DELETE("/:id", middleware.APIAccessLogger("DELETE /api/bom/:id"), bomHandler.DeleteBOM)
 
 				// Legacy ERPNext-only routes
@@ -480,6 +480,9 @@ func main() {
 		{
 			// Get all work orders from ERPNext
 			workOrderRoutes.GET("/", middleware.APIAccessLogger("GET /api/work-orders"), workOrderHandler.GetAllWorkOrders)
+
+			// Get work orders by company from ERPNext
+			workOrderRoutes.GET("/company/:company", middleware.APIAccessLogger("GET /api/work-orders/company/:company"), workOrderHandler.GetWorkOrdersByCompany)
 
 			// Work order management routes - restricted to recorders and above
 			workOrderManagement := workOrderRoutes.Group("")
