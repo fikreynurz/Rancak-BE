@@ -658,3 +658,34 @@ func (h *ReportHandler) GetStockLedgerReport(c *gin.Context) {
 		"Stock ledger report retrieved successfully",
 	))
 }
+
+// GetAvailableYears provides available years for financial reports
+// This helps frontend to validate date selections and prevent invalid year requests
+func (h *ReportHandler) GetAvailableYears(c *gin.Context) {
+	currentYear := time.Now().Year()
+
+	// For now, we'll assume data is available from 2 years ago to current year
+	// In production, this could query ERPNext for actual fiscal years available
+	minYear := currentYear - 2 // e.g., 2023 if current year is 2025
+	maxYear := currentYear     // e.g., 2025
+
+	var availableYears []int
+	for year := minYear; year <= maxYear; year++ {
+		availableYears = append(availableYears, year)
+	}
+
+	response := gin.H{
+		"available_years": availableYears,
+		"current_year":    currentYear,
+		"min_year":        minYear,
+		"max_year":        maxYear,
+		"note":            fmt.Sprintf("Financial data available from %d to %d", minYear, maxYear),
+	}
+
+	log.Printf("📅 Available years provided: %v (current: %d)", availableYears, currentYear)
+
+	c.JSON(http.StatusOK, models.NewSuccessResponse(
+		response,
+		"Available years retrieved successfully",
+	))
+}

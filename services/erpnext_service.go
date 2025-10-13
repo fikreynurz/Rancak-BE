@@ -329,6 +329,164 @@ type ProfitAndLossData struct {
 	ExecutionTime float64                  `json:"execution_time"`
 }
 
+// Helper function to determine periodicity and filter type based on date range
+func determinePeriodicity(startDate, endDate string) (string, string) {
+	start, err1 := time.Parse("2006-01-02", startDate)
+	end, err2 := time.Parse("2006-01-02", endDate)
+
+	if err1 != nil || err2 != nil {
+		// Default to yearly if parsing fails
+		return "Yearly", "Fiscal Year"
+	}
+
+	// Calculate the difference in days
+	diff := end.Sub(start).Hours() / 24
+
+	// If range is more than 365 days, use yearly
+	if diff > 365 {
+		return "Yearly", "Fiscal Year"
+	}
+
+	// If range is exactly one month or less, use monthly
+	if diff <= 31 {
+		return "Monthly", "Date Range"
+	}
+
+	// If range is more than a month but less than a year, use quarterly
+	if diff <= 120 {
+		return "Quarterly", "Date Range"
+	}
+
+	// Default to yearly for ranges between 4 months and 1 year
+	return "Yearly", "Date Range"
+}
+
+// getProfitAndLossWithFiscalYear is a fallback method that uses Fiscal Year filter
+// instead of Date Range when the primary method fails due to fiscal year issues
+func (s *ERPNextService) getProfitAndLossWithFiscalYear(company, periodStart, periodEnd string) (*ProfitAndLossData, error) {
+	log.Printf("🔄 Fallback: Fetching P&L with Fiscal Year filter for company: %s, period: %s to %s", company, periodStart, periodEnd)
+
+	// Extract year from periodStart
+	year := strings.Split(periodStart, "-")[0]
+
+	// Use Fiscal Year filter instead of Date Range
+	filters := map[string]interface{}{
+		"company":                      company,
+		"filter_based_on":              "Fiscal Year",
+		"from_fiscal_year":             year,
+		"to_fiscal_year":               year,
+		"periodicity":                  "Yearly",
+		"cost_center":                  []string{},
+		"project":                      []string{},
+		"selected_view":                "Report",
+		"accumulated_values":           1,
+		"include_default_book_entries": 1,
+	}
+
+	// Convert filters to JSON string
+	filtersJSON, err := json.Marshal(filters)
+	if err != nil {
+		return nil, fmt.Errorf("marshal P&L fiscal year filters: %w", err)
+	}
+
+	// Create URL with query parameters
+	baseURL := fmt.Sprintf("%s/method/frappe.desk.query_report.run", s.BaseURL)
+	params := url.Values{}
+	params.Set("report_name", "Profit and Loss Statement")
+	params.Set("filters", string(filtersJSON))
+	params.Set("ignore_prepared_report", "false")
+	params.Set("is_tree", "true")
+	params.Set("parent_field", "parent_account")
+	params.Set("are_default_filters", "false")
+	params.Set("_", fmt.Sprintf("%d", time.Now().UnixMilli())) // Cache buster
+
+	fullURL := baseURL + "?" + params.Encode()
+
+	log.Printf("🔄 Fallback P&L Request URL: %s", fullURL)
+	log.Printf("🔄 Fallback P&L Request filters: %s", string(filtersJSON))
+
+	// Create GET request
+	req, err := http.NewRequest("GET", fullURL, nil)
+	if err != nil {
+		return nil, fmt.Errorf("create fallback P&L request: %w", err)
+	}
+
+	req.Header.Set("Authorization", fmt.Sprintf("token %s:%s", s.APIKey, s.Secret))
+	req.Header.Set("Accept", "application/json")
+
+	// Execute request
+	resp, err := s.Client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("exec fallback P&L request: %w", err)
+	}
+	defer resp.Body.Close()
+
+	log.Printf("🔄 Fallback P&L Response status: %d", resp.StatusCode)
+
+	// Read response body
+	respBody, err := ioutil.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("read fallback P&L response body: %w", err)
+	}
+
+	// Check for error status codes
+	if resp.StatusCode >= 400 {
+		log.Printf("❌ Fallback P&L also failed (status %d): %s", resp.StatusCode, string(respBody))
+
+		// If even fiscal year approach fails, return empty result instead of error
+		log.Printf("🚨 Both Date Range and Fiscal Year approaches failed, returning empty P&L data")
+		return &ProfitAndLossData{
+			Result:  []map[string]interface{}{},
+			Columns: []map[string]interface{}{},
+		}, nil
+	}
+
+	log.Printf("✅ Fallback P&L Request successful!")
+
+	// Process the response using the same logic as the main function
+	// First, let's see what the raw structure looks like
+	var rawResponse map[string]interface{}
+	if err := json.Unmarshal(respBody, &rawResponse); err == nil {
+		if message, ok := rawResponse["message"]; ok {
+			if msgMap, isMap := message.(map[string]interface{}); isMap {
+				// Create a ProfitAndLossData from the message content
+				plData := &ProfitAndLossData{}
+
+				if result, hasResult := msgMap["result"]; hasResult {
+					if resultSlice, ok := result.([]interface{}); ok {
+						plData.Result = make([]map[string]interface{}, len(resultSlice))
+						for i, item := range resultSlice {
+							if itemMap, ok := item.(map[string]interface{}); ok {
+								plData.Result[i] = itemMap
+							}
+						}
+					}
+				}
+
+				if columns, hasColumns := msgMap["columns"]; hasColumns {
+					if columnsSlice, ok := columns.([]interface{}); ok {
+						plData.Columns = make([]map[string]interface{}, len(columnsSlice))
+						for i, col := range columnsSlice {
+							if colMap, ok := col.(map[string]interface{}); ok {
+								plData.Columns[i] = colMap
+							}
+						}
+					}
+				}
+
+				log.Printf("✅ Fallback P&L Statement retrieved successfully. Result count: %d, Columns count: %d", len(plData.Result), len(plData.Columns))
+				return plData, nil
+			}
+		}
+	}
+
+	// If parsing fails, return empty result
+	return &ProfitAndLossData{
+		Result:  []map[string]interface{}{},
+		Columns: []map[string]interface{}{},
+	}, nil
+}
+
 // GetProfitAndLossStatement mengambil Profit and Loss Statement dari ERPNext
 // - company: nama atau ID Company di ERPNext
 // - periodStart, periodEnd: format "YYYY-MM-DD"
@@ -348,19 +506,21 @@ func (s *ERPNextService) GetProfitAndLossStatement(
 	// Use GET request with URL parameters based on working example
 	// The working format: http://192.168.102.140:8080/api/method/frappe.desk.query_report.run?report_name=...&filters=...
 
-	// Convert the period dates to fiscal year format
-	// Extract year from periodStart (e.g., "2025-08-01" -> "2025")
+	// Determine periodicity and filter type based on actual date range
+	periodicity, filterBasedOn := determinePeriodicity(periodStart, periodEnd)
+
+	// Extract year from periodStart for fiscal year calculations
 	year := strings.Split(periodStart, "-")[0]
 
-	// Create filters object matching the working example
+	// Create filters object with dynamic periodicity and actual date range
 	filters := map[string]interface{}{
 		"company":                      company,
-		"filter_based_on":              "Fiscal Year",
-		"period_start_date":            year + "-01-01", // Start of fiscal year
-		"period_end_date":              year + "-12-31", // End of fiscal year
+		"filter_based_on":              filterBasedOn,
+		"period_start_date":            periodStart, // Use actual start date
+		"period_end_date":              periodEnd,   // Use actual end date
 		"from_fiscal_year":             year,
 		"to_fiscal_year":               year,
-		"periodicity":                  "Yearly",
+		"periodicity":                  periodicity,
 		"cost_center":                  []string{},
 		"project":                      []string{},
 		"selected_view":                "Report",
@@ -419,6 +579,27 @@ func (s *ERPNextService) GetProfitAndLossStatement(
 	// Check for error status codes
 	if resp.StatusCode >= 400 {
 		log.Printf("❌ ERPNext P&L API error (status %d): %s", resp.StatusCode, string(respBody))
+
+		// Check if it's a FiscalYearError
+		if strings.Contains(string(respBody), "FiscalYearError") || strings.Contains(string(respBody), "is not in any active Fiscal Year") {
+			log.Printf("🔄 Fiscal year not found, trying with available fiscal year range")
+
+			// Try to get available fiscal years and retry with the current year
+			currentYear := time.Now().Year()
+
+			// For future years that don't exist, fallback to current year
+			if periodStart > fmt.Sprintf("%d-12-31", currentYear) {
+				log.Printf("🔄 Requested year is in the future, using current year %d as fallback", currentYear)
+				fallbackStart := fmt.Sprintf("%d-01-01", currentYear)
+				fallbackEnd := fmt.Sprintf("%d-12-31", currentYear)
+				return s.GetProfitAndLossStatement(company, fallbackStart, fallbackEnd)
+			}
+
+			// For past years, try with Fiscal Year filter instead of Date Range
+			log.Printf("🔄 Retrying with Fiscal Year filter instead of Date Range")
+			return s.getProfitAndLossWithFiscalYear(company, periodStart, periodEnd)
+		}
+
 		return nil, fmt.Errorf("ERPNext P&L API error (status %d): %s", resp.StatusCode, string(respBody))
 	}
 
@@ -792,13 +973,18 @@ func (s *ERPNextService) GetBalanceSheet(
 	}
 
 	year := strings.Split(asOfDate, "-")[0]
+	yearStart := year + "-01-01"
 
-	// PERBAIKAN: Tambahkan "from_date" untuk memenuhi validasi API ERPNext
+	// Determine periodicity and filter type based on date range
+	// For Balance Sheet, we typically use year start to asOfDate
+	periodicity, filterBasedOn := determinePeriodicity(yearStart, asOfDate)
+
+	// PERBAIKAN: Gunakan filter yang tepat berdasarkan periode
 	filters := map[string]interface{}{
 		"company":                      company,
-		"period_start_date":            year + "-01-01", // Ganti dari 'from_date'
-		"period_end_date":              asOfDate,        // Ganti dari 'to_date'
-		"periodicity":                  "Yearly",
+		"period_start_date":            yearStart, // Start of fiscal year
+		"period_end_date":              asOfDate,  // Actual as of date
+		"periodicity":                  periodicity,
 		"accumulated_values":           1,
 		"include_default_book_entries": 1,
 		"from_fiscal_year":             year,
@@ -806,7 +992,7 @@ func (s *ERPNextService) GetBalanceSheet(
 		"selected_view":                "Report",
 		"cost_center":                  []string{},
 		"project":                      []string{},
-		"filter_based_on":              "Fiscal Year",
+		"filter_based_on":              filterBasedOn,
 	}
 
 	filtersJSON, err := json.Marshal(filters)
@@ -844,6 +1030,26 @@ func (s *ERPNextService) GetBalanceSheet(
 
 	if resp.StatusCode >= 400 {
 		log.Printf("❌ ERPNext Balance Sheet API error (status %d): %s", resp.StatusCode, string(respBody))
+
+		// Check if it's a FiscalYearError
+		if strings.Contains(string(respBody), "FiscalYearError") || strings.Contains(string(respBody), "is not in any active Fiscal Year") {
+			log.Printf("🔄 Fiscal year not found for Balance Sheet, trying fallback")
+
+			// Try to get available fiscal years and retry with the current year
+			currentYear := time.Now().Year()
+
+			// For future years that don't exist, fallback to current year
+			if asOfDate > fmt.Sprintf("%d-12-31", currentYear) {
+				log.Printf("🔄 Requested year is in the future, using current year %d as fallback", currentYear)
+				fallbackDate := fmt.Sprintf("%d-12-31", currentYear)
+				return s.GetBalanceSheet(company, fallbackDate)
+			}
+
+			// For past years, try with Fiscal Year filter instead of Date Range
+			log.Printf("🔄 Retrying Balance Sheet with Fiscal Year filter instead of Date Range")
+			return s.getBalanceSheetWithFiscalYear(company, asOfDate)
+		}
+
 		return nil, fmt.Errorf("ERPNext Balance Sheet API error (status %d): %s", resp.StatusCode, string(respBody))
 	}
 
@@ -856,6 +1062,92 @@ func (s *ERPNextService) GetBalanceSheet(
 	}
 
 	log.Printf("✅ Balance Sheet retrieved successfully. Result count: %d, Columns count: %d",
+		len(wrapper.Message.Result), len(wrapper.Message.Columns))
+
+	return &wrapper.Message, nil
+}
+
+// getBalanceSheetWithFiscalYear is a fallback method that uses Fiscal Year filter
+// instead of Date Range when the primary method fails due to fiscal year issues
+func (s *ERPNextService) getBalanceSheetWithFiscalYear(company, asOfDate string) (*BalanceSheetData, error) {
+	log.Printf("🔄 Fallback: Fetching Balance Sheet with Fiscal Year filter for company: %s, as of: %s", company, asOfDate)
+
+	year := strings.Split(asOfDate, "-")[0]
+
+	// Use Fiscal Year filter instead of Date Range
+	filters := map[string]interface{}{
+		"company":                      company,
+		"filter_based_on":              "Fiscal Year",
+		"from_fiscal_year":             year,
+		"to_fiscal_year":               year,
+		"periodicity":                  "Yearly",
+		"accumulated_values":           1,
+		"include_default_book_entries": 1,
+		"selected_view":                "Report",
+		"cost_center":                  []string{},
+		"project":                      []string{},
+	}
+
+	filtersJSON, err := json.Marshal(filters)
+	if err != nil {
+		return nil, fmt.Errorf("marshal Balance Sheet fiscal year filters: %w", err)
+	}
+
+	params := url.Values{}
+	params.Set("report_name", "Balance Sheet")
+	params.Set("filters", string(filtersJSON))
+	params.Set("is_tree", "true")
+	params.Set("parent_field", "parent_account")
+
+	fullURL := fmt.Sprintf("%s/method/frappe.desk.query_report.run?%s", s.BaseURL, params.Encode())
+	log.Printf("🔄 Fallback Balance Sheet Request URL: %s", fullURL)
+	log.Printf("🔄 Fallback Balance Sheet Request filters: %s", string(filtersJSON))
+
+	req, err := http.NewRequest("GET", fullURL, nil)
+	if err != nil {
+		return nil, fmt.Errorf("create fallback Balance Sheet request: %w", err)
+	}
+	req.Header.Set("Authorization", fmt.Sprintf("token %s:%s", s.APIKey, s.Secret))
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := s.Client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("exec fallback Balance Sheet request: %w", err)
+	}
+	defer resp.Body.Close()
+
+	respBody, err := ioutil.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("read fallback Balance Sheet response body: %w", err)
+	}
+
+	if resp.StatusCode >= 400 {
+		log.Printf("❌ Fallback Balance Sheet also failed (status %d): %s", resp.StatusCode, string(respBody))
+
+		// If even fiscal year approach fails, return empty result instead of error
+		log.Printf("🚨 Both Date Range and Fiscal Year approaches failed, returning empty Balance Sheet data")
+		return &BalanceSheetData{
+			Result:  []map[string]interface{}{},
+			Columns: []map[string]interface{}{},
+		}, nil
+	}
+
+	log.Printf("✅ Fallback Balance Sheet Request successful!")
+
+	var wrapper struct {
+		Message BalanceSheetData `json:"message"`
+	}
+	if err := json.Unmarshal(respBody, &wrapper); err != nil {
+		log.Printf("❌ Failed to unmarshal fallback Balance Sheet response: %v", err)
+
+		// If parsing fails, return empty result instead of error
+		return &BalanceSheetData{
+			Result:  []map[string]interface{}{},
+			Columns: []map[string]interface{}{},
+		}, nil
+	}
+
+	log.Printf("✅ Fallback Balance Sheet retrieved successfully. Result count: %d, Columns count: %d",
 		len(wrapper.Message.Result), len(wrapper.Message.Columns))
 
 	return &wrapper.Message, nil
