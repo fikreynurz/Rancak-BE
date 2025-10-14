@@ -345,6 +345,12 @@ func main() {
 			}
 		}
 
+		// System routes (authenticated endpoints)
+		systemRoutes := protected.Group("/system")
+		{
+			systemRoutes.GET("/available-years", middleware.APIAccessLogger("GET /api/system/available-years"), reportHandler.GetAvailableYears)
+		}
+
 		// Report routes
 		reportRoutes := protected.Group("/reports")
 		{

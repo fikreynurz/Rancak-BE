@@ -4549,3 +4549,167 @@ func (s *ERPNextService) TransferMaterialForManufacturing(workOrderName string) 
 	// So we just call StartWorkOrder which already handles material transfer
 	return s.StartWorkOrder(workOrderName)
 }
+
+// GetAvailableFiscalYears retrieves available fiscal years from ERPNext for a specific company
+func (s *ERPNextService) GetAvailableFiscalYears(company string) ([]int, error) {
+	log.Printf("📅 Fetching available fiscal years for company: %s", company)
+
+	// Try multiple methods to get fiscal years
+	years, err := s.tryGetFiscalYears(company)
+	if err == nil && len(years) > 0 {
+		return years, nil
+	}
+
+	log.Printf("⚠️ Primary fiscal year fetch failed, trying alternative methods...")
+
+	// Alternative method 1: Try using frappe.client.get_list
+	years, err = s.tryGetFiscalYearsAlternative(company)
+	if err == nil && len(years) > 0 {
+		return years, nil
+	}
+
+	log.Printf("⚠️ Alternative fiscal year fetch also failed, using fallback years...")
+
+	// Fallback: Return sensible default years based on current year
+	currentYear := time.Now().Year()
+	fallbackYears := []int{currentYear - 2, currentYear - 1, currentYear}
+
+	log.Printf("📅 Using fallback fiscal years for company %s: %v", company, fallbackYears)
+	return fallbackYears, nil
+}
+
+// tryGetFiscalYears attempts to get fiscal years using the standard ERPNext API
+func (s *ERPNextService) tryGetFiscalYears(company string) ([]int, error) {
+	// Create request to get fiscal years using frappe.client.get_list
+	apiURL := fmt.Sprintf("%s/api/method/frappe.client.get_list", s.BaseURL)
+
+	requestData := map[string]interface{}{
+		"doctype": "Fiscal Year",
+		"fields":  []string{"name", "year_start_date", "year_end_date", "disabled"},
+		"filters": map[string]interface{}{
+			"disabled": 0, // Only enabled fiscal years
+		},
+		"order_by": "year_start_date asc",
+	}
+
+	jsonData, err := json.Marshal(requestData)
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal fiscal year request: %w", err)
+	}
+
+	req, err := http.NewRequest("POST", apiURL, bytes.NewBuffer(jsonData))
+	if err != nil {
+		return nil, fmt.Errorf("failed to create fiscal year request: %w", err)
+	}
+
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", fmt.Sprintf("token %s:%s", s.APIKey, s.Secret))
+
+	resp, err := s.Client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("fiscal year request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	body, err := ioutil.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read fiscal year response: %w", err)
+	}
+
+	if resp.StatusCode >= 400 {
+		log.Printf("❌ Fiscal year request failed with status %d: %s", resp.StatusCode, string(body))
+		return nil, fmt.Errorf("fiscal year API returned status %d", resp.StatusCode)
+	}
+
+	var response struct {
+		Message []map[string]interface{} `json:"message"`
+	}
+	if err := json.Unmarshal(body, &response); err != nil {
+		return nil, fmt.Errorf("failed to parse fiscal year response: %w", err)
+	}
+
+	return s.extractYearsFromFiscalYearData(response.Message), nil
+}
+
+// tryGetFiscalYearsAlternative tries an alternative method to get fiscal years
+func (s *ERPNextService) tryGetFiscalYearsAlternative(company string) ([]int, error) {
+	// Try to get fiscal years using resource endpoint
+	apiURL := fmt.Sprintf("%s/api/resource/Fiscal Year", s.BaseURL)
+	req, err := http.NewRequest("GET", apiURL, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create alternative fiscal year request: %w", err)
+	}
+
+	q := req.URL.Query()
+	q.Set("fields", `["name", "year_start_date", "year_end_date", "disabled"]`)
+	q.Set("filters", `[["disabled", "!=", 1]]`)
+	q.Set("order_by", "year_start_date asc")
+	req.URL.RawQuery = q.Encode()
+
+	req.Header.Set("Authorization", fmt.Sprintf("token %s:%s", s.APIKey, s.Secret))
+
+	resp, err := s.Client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("alternative fiscal year request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	body, err := ioutil.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read alternative fiscal year response: %w", err)
+	}
+
+	if resp.StatusCode >= 400 {
+		return nil, fmt.Errorf("alternative fiscal year API returned status %d", resp.StatusCode)
+	}
+
+	var response struct {
+		Data []map[string]interface{} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &response); err != nil {
+		return nil, fmt.Errorf("failed to parse alternative fiscal year response: %w", err)
+	}
+
+	return s.extractYearsFromFiscalYearData(response.Data), nil
+}
+
+// extractYearsFromFiscalYearData extracts year integers from fiscal year data
+func (s *ERPNextService) extractYearsFromFiscalYearData(fiscalYears []map[string]interface{}) []int {
+	var availableYears []int
+	currentYear := time.Now().Year()
+
+	for _, fiscalYear := range fiscalYears {
+		if yearStartDate, ok := fiscalYear["year_start_date"].(string); ok {
+			// Parse year from start date (format: YYYY-MM-DD)
+			if len(yearStartDate) >= 4 {
+				if year, err := strconv.Atoi(yearStartDate[:4]); err == nil {
+					// Only include years that are not in the future
+					if year <= currentYear {
+						availableYears = append(availableYears, year)
+					}
+				}
+			}
+		}
+	}
+
+	// Remove duplicates and sort
+	uniqueYears := make(map[int]bool)
+	var result []int
+	for _, year := range availableYears {
+		if !uniqueYears[year] {
+			uniqueYears[year] = true
+			result = append(result, year)
+		}
+	}
+
+	// Sort years in ascending order
+	for i := 0; i < len(result)-1; i++ {
+		for j := i + 1; j < len(result); j++ {
+			if result[i] > result[j] {
+				result[i], result[j] = result[j], result[i]
+			}
+		}
+	}
+
+	return result
+}

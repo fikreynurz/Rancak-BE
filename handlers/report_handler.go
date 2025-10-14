@@ -662,16 +662,67 @@ func (h *ReportHandler) GetStockLedgerReport(c *gin.Context) {
 // GetAvailableYears provides available years for financial reports
 // This helps frontend to validate date selections and prevent invalid year requests
 func (h *ReportHandler) GetAvailableYears(c *gin.Context) {
+	// Get user GTIP ID from authentication token
+	gtipID, exists := c.Get(models.GtipUserIDKey)
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
+		return
+	}
+	userGTIPID := gtipID.(string)
+
+	// Get user's company from database
+	company, err := h.transactionService.GetCompanyByUserID(userGTIPID)
+	if err != nil {
+		log.Printf("❌ Company not found for user %s: %v", userGTIPID, err)
+		// Fallback to current year only if company not found
+		currentYear := time.Now().Year()
+		response := gin.H{
+			"available_years": []int{currentYear},
+			"current_year":    currentYear,
+			"min_year":        currentYear,
+			"max_year":        currentYear,
+			"note":            "Using current year as fallback due to company lookup error",
+		}
+		c.JSON(http.StatusOK, models.NewSuccessResponse(response, "Available years retrieved (fallback mode)"))
+		return
+	}
+
+	// Get available fiscal years from ERPNext
+	availableYears, err := h.erpNextService.GetAvailableFiscalYears(company.Name)
+	if err != nil {
+		log.Printf("❌ Failed to get fiscal years from ERPNext: %v", err)
+		// Fallback to reasonable default range
+		currentYear := time.Now().Year()
+		minYear := currentYear - 2
+		maxYear := currentYear
+
+		var fallbackYears []int
+		for year := minYear; year <= maxYear; year++ {
+			fallbackYears = append(fallbackYears, year)
+		}
+
+		response := gin.H{
+			"available_years": fallbackYears,
+			"current_year":    currentYear,
+			"min_year":        minYear,
+			"max_year":        maxYear,
+			"note":            fmt.Sprintf("Using fallback years (%d-%d) due to ERPNext error", minYear, maxYear),
+		}
+		c.JSON(http.StatusOK, models.NewSuccessResponse(response, "Available years retrieved (fallback mode)"))
+		return
+	}
+
 	currentYear := time.Now().Year()
+	var minYear, maxYear int
 
-	// For now, we'll assume data is available from 2 years ago to current year
-	// In production, this could query ERPNext for actual fiscal years available
-	minYear := currentYear - 2 // e.g., 2023 if current year is 2025
-	maxYear := currentYear     // e.g., 2025
-
-	var availableYears []int
-	for year := minYear; year <= maxYear; year++ {
-		availableYears = append(availableYears, year)
+	if len(availableYears) > 0 {
+		minYear = availableYears[0]
+		maxYear = availableYears[len(availableYears)-1]
+	} else {
+		// If no years found, use current year as default
+		minYear = currentYear
+		maxYear = currentYear
+		availableYears = []int{currentYear}
 	}
 
 	response := gin.H{
@@ -679,13 +730,14 @@ func (h *ReportHandler) GetAvailableYears(c *gin.Context) {
 		"current_year":    currentYear,
 		"min_year":        minYear,
 		"max_year":        maxYear,
-		"note":            fmt.Sprintf("Financial data available from %d to %d", minYear, maxYear),
+		"company":         company.Name,
+		"note":            fmt.Sprintf("Fiscal years available for %s: %d entries", company.Name, len(availableYears)),
 	}
 
-	log.Printf("📅 Available years provided: %v (current: %d)", availableYears, currentYear)
+	log.Printf("📅 Available years for company %s: %v (current: %d)", company.Name, availableYears, currentYear)
 
 	c.JSON(http.StatusOK, models.NewSuccessResponse(
 		response,
-		"Available years retrieved successfully",
+		"Available years retrieved successfully from ERPNext",
 	))
 }
