@@ -346,7 +346,7 @@ func (s *ERPNextService) GetProfitAndLossStatement(
 	}
 
 	// Use GET request with URL parameters based on working example
-	// The working format: http://192.168.102.140:8080/api/method/frappe.desk.query_report.run?report_name=...&filters=...
+	// The working format: http://192.168.102.122:8080/api/method/frappe.desk.query_report.run?report_name=...&filters=...
 
 	// Convert the period dates to fiscal year format
 	// Extract year from periodStart (e.g., "2025-08-01" -> "2025")

@@ -2,7 +2,7 @@
 
 ## Endpoint
 
-**GET** `http://192.168.102.140:4801/api/reports/financial`
+**GET** `http://192.168.102.122:4801/api/reports/financial`
 
 Retrieve the Profit and Loss Statement for a specified company within a date range (defaults to the current month).
 
@@ -33,7 +33,7 @@ Authorization: Bearer <your_access_token>
 ## Example Request
 
 ```http
-GET http://192.168.102.140:4801/api/reports/financial?company=f9a8eed9%20-%20Expromt&from=2025-07-01&to=2025-07-31
+GET http://192.168.102.122:4801/api/reports/financial?company=f9a8eed9%20-%20Expromt&from=2025-07-01&to=2025-07-31
 Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
 ```
 

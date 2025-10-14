@@ -135,7 +135,7 @@ Server akan menampilkan log informatif:
 
 ## ERPNext Integration
 Sistem terintegrasi dengan ERPNext di:
-- **Host**: 192.168.102.140:8085
+- **Host**: 192.168.102.122:8085
 - **API Path**: `/api/resource/Work Order`
 - **Method**: POST untuk create, akan dikembangkan GET untuk retrieve data
 

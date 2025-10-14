@@ -130,7 +130,7 @@ PUT /api/users/profile-picture
 
 ### cURL Example
 ```bash
-curl -X PUT "http://192.168.102.140:4801/api/users/profile-picture" \
+curl -X PUT "http://192.168.102.122:4801/api/users/profile-picture" \
   -H "Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..." \
   -F "profilePicture=@/path/to/your/image.jpg"
 ```
@@ -145,7 +145,7 @@ $form = @{
     profilePicture = Get-Item -Path "C:\path\to\your\image.jpg"
 }
 
-$response = Invoke-RestMethod -Uri "http://192.168.102.140:4801/api/users/profile-picture" `
+$response = Invoke-RestMethod -Uri "http://192.168.102.122:4801/api/users/profile-picture" `
                              -Method Put `
                              -Form $form `
                              -Headers $headers
@@ -159,7 +159,7 @@ const formData = new FormData();
 const fileInput = document.getElementById('profilePictureInput');
 formData.append('profilePicture', fileInput.files[0]);
 
-fetch('http://192.168.102.140:4801/api/users/profile-picture', {
+fetch('http://192.168.102.122:4801/api/users/profile-picture', {
   method: 'PUT',
   headers: {
     'Authorization': `Bearer ${accessToken}`
@@ -228,7 +228,7 @@ A PowerShell test script is included in the project:
 
 ```powershell
 # Edit test_profile_picture_upload.ps1 with your details
-$url = "http://192.168.102.140:4801/api/users/profile-picture"
+$url = "http://192.168.102.122:4801/api/users/profile-picture"
 $token = "your_access_token_here"
 $imagePath = "path/to/your/image.jpg"
 
