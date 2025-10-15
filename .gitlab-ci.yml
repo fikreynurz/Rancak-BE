@@ -1,0 +1,34 @@
+stages:
+  - build
+  - deploy
+
+######## DEVELOPMENT
+dev_build:
+  stage: build
+  variables:
+    GIT_STRATEGY: clone
+  script:
+    - chmod +x development.env.sh
+    - ./development.env.sh
+    - docker buildx use multi-platform-builder2
+    - docker buildx inspect --bootstrap
+    - docker buildx build --push --platform linux/amd64 -f dev.Dockerfile --tag asdfasdf.xyz.co.id:5050/rancak-backend:0.0.1-dev.1 .
+  only:
+    variables:
+      - $CI_COMMIT_MESSAGE =~ /deploy-dev/
+  tags:
+    - shell_runner
+
+dev_deploy:
+  stage: deploy
+  variables:
+    GIT_STRATEGY: clone
+  script:
+    - whoami && whoami
+    - kubectl set image deployment rancak-backend rancak-backend=asdfasdf.xyz.co.id:5050/rancak-backend:0.0.1-dev.1
+  only:
+    variables:
+      - $CI_COMMIT_MESSAGE =~ /deploy-dev/
+  tags:
+    - shell_runner
+######## DEVELOPMENT
