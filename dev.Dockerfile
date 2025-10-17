@@ -8,8 +8,8 @@ RUN go mod download
 
 COPY . .
 
-RUN go build -o rancak .
+RUN go build -o rancak ./cmd/app
 
-EXPOSE 4501
+EXPOSE 4801
 
 CMD [ "./rancak" ]
