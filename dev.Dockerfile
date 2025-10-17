@@ -8,6 +8,7 @@ RUN go mod download
 
 COPY . .
 
+## Build the application
 RUN go build -o rancak ./cmd/app
 
 EXPOSE 4801
