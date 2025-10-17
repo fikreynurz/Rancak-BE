@@ -1,0 +1,33 @@
+stages:
+  - build
+  - deploy
+
+variables:
+  DOCKER_DRIVER: overlay2
+
+build_development:
+  stage: build
+  only:
+    - develop
+  script:
+    # Generate .env file from CI/CD variables
+    - chmod +x development.env.sh
+    - ./development.env.sh
+    
+    # Validate environment variables
+    - chmod +x validate-env.sh
+    - ./validate-env.sh
+    
+    # Build and deploy your application
+    - echo "Building application..."
+    - go mod download
+    - go build -o main ./cmd/app/
+    
+    # Additional deployment steps here
+    - echo "Deployment completed"
+
+  artifacts:
+    paths:
+      - .env
+      - main
+    expire_in: 1 hour

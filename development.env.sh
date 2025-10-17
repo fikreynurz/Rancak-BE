@@ -15,7 +15,13 @@ echo GTIP_TENANT_MAP=$GTIP_TENANT_MAP_DEV >> .env
 echo ERPNEXT_BASE_URL=$ERPNEXT_BASE_URL_DEV >> .env
 echo ERPNEXT_API_KEY=$ERPNEXT_API_KEY_DEV >> .env
 echo ERPNEXT_API_SECRET=$ERPNEXT_API_SECRET_DEV >> .env
-echo ERPNEXT_TOKEN=$ERPNEXT_TOKEN_DEV >> .env
+
+# Generate ERPNEXT_TOKEN from API_KEY and API_SECRET if not provided directly
+if [ -n "$ERPNEXT_TOKEN_DEV" ]; then
+    echo ERPNEXT_TOKEN=$ERPNEXT_TOKEN_DEV >> .env
+else
+    echo ERPNEXT_TOKEN="token $ERPNEXT_API_KEY_DEV:$ERPNEXT_API_SECRET_DEV" >> .env
+fi
 
 # token c7f560dd773a014:2e7ca7d0d9f7b7a
 
