@@ -197,17 +197,7 @@ func main() {
 		api.GET("/test-gl", middleware.APIAccessLogger("GET /api/test-gl"), reportHandler.TestGeneralLedger)
 		api.GET("/test-constructed-pl", middleware.APIAccessLogger("GET /api/test-constructed-pl"), reportHandler.TestConstructedPL)
 
-		// ERPNext proxy routes
-		api.GET("/erpnext/uom", erpNextProxyHandler.GetUOM)
-		api.POST("/erpnext/uom", middleware.APIAccessLogger("POST /api/erpnext/uom"), erpNextProxyHandler.CreateUOM)
-		api.GET("/erpnext/items", middleware.APIAccessLogger("GET /api/erpnext/items"), erpNextProxyHandler.GetItems)
-		api.GET("/erpnext/items-with-company", middleware.APIAccessLogger("GET /api/erpnext/items-with-company"), erpNextProxyHandler.GetItemsWithCompany)
-		api.GET("/erpnext/item-groups", erpNextProxyHandler.GetItemGroups)
-		api.GET("/erpnext/companies", middleware.APIAccessLogger("GET /api/erpnext/companies"), erpNextProxyHandler.GetCompanies)
-		api.POST("/erpnext/items", erpNextProxyHandler.CreateItem)
-		api.GET("/erpnext/items/company/:company_name", middleware.APIAccessLogger("GET /api/erpnext/items/company/:company_name"), erpNextProxyHandler.GetItemsByCompany)
-		api.GET("/erpnext/items/:item_code", erpNextProxyHandler.GetItemByCode)
-		api.POST("/erpnext/update-expense-account", handlers.NewExpenseAccountHandler(erpNextService).UpdateDocumentExpenseAccount)
+		// ERPNext proxy routes (moved to protected section)
 
 		// Auth routes
 		auth := api.Group("/auth")
@@ -226,6 +216,21 @@ func main() {
 		taskRoutes := protected.Group("/tasks")
 		{
 			taskRoutes.GET("/summary", middleware.APIAccessLogger("GET /api/tasks/summary"), transactionHandler.GetTasksSummary)
+		}
+
+		// ERPNext proxy routes (protected - requires authentication)
+		erpNextRoutes := protected.Group("/erpnext")
+		{
+			erpNextRoutes.GET("/uom", erpNextProxyHandler.GetUOM)
+			erpNextRoutes.POST("/uom", middleware.APIAccessLogger("POST /api/erpnext/uom"), erpNextProxyHandler.CreateUOM)
+			erpNextRoutes.GET("/items", middleware.APIAccessLogger("GET /api/erpnext/items"), erpNextProxyHandler.GetItems)
+			erpNextRoutes.GET("/items-with-company", middleware.APIAccessLogger("GET /api/erpnext/items-with-company"), erpNextProxyHandler.GetItemsWithCompany)
+			erpNextRoutes.GET("/item-groups", erpNextProxyHandler.GetItemGroups)
+			erpNextRoutes.GET("/companies", middleware.APIAccessLogger("GET /api/erpnext/companies"), erpNextProxyHandler.GetCompanies)
+			erpNextRoutes.POST("/items", erpNextProxyHandler.CreateItem)
+			erpNextRoutes.GET("/items/company/:company_name", middleware.APIAccessLogger("GET /api/erpnext/items/company/:company_name"), erpNextProxyHandler.GetItemsByCompany)
+			erpNextRoutes.GET("/items/:item_code", erpNextProxyHandler.GetItemByCode)
+			erpNextRoutes.POST("/update-expense-account", handlers.NewExpenseAccountHandler(erpNextService).UpdateDocumentExpenseAccount)
 		}
 
 		// User routes
