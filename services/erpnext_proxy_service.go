@@ -18,9 +18,25 @@ type ERPNextProxyService struct {
 }
 
 func NewERPNextProxyService() *ERPNextProxyService {
+	baseURL := os.Getenv("ERPNEXT_BASE_URL")
+	authToken := os.Getenv("ERPNEXT_TOKEN")
+
+	// Debug logging for authentication
+	log.Printf("[DEBUG] ERPNext Service Init - BaseURL: %s", baseURL)
+	if authToken == "" {
+		log.Printf("[ERROR] ERPNext Service Init - ERPNEXT_TOKEN is EMPTY!")
+	} else {
+		// Mask the token for security, only show first 10 characters
+		maskedToken := authToken
+		if len(authToken) > 10 {
+			maskedToken = authToken[:10] + "..."
+		}
+		log.Printf("[DEBUG] ERPNext Service Init - AuthToken: %s", maskedToken)
+	}
+
 	return &ERPNextProxyService{
-		BaseURL:    os.Getenv("ERPNEXT_BASE_URL"), // e.g. http://polbantech.com:8080/api
-		AuthToken:  os.Getenv("ERPNEXT_TOKEN"),    // e.g. token 171e95814bd0d32:xxxx
+		BaseURL:    baseURL,
+		AuthToken:  authToken,
 		HTTPClient: &http.Client{},
 	}
 }
@@ -28,6 +44,12 @@ func NewERPNextProxyService() *ERPNextProxyService {
 func (s *ERPNextProxyService) ProxyRequest(path string, query string) ([]byte, error) {
 	url := fmt.Sprintf("%s%s?%s", s.BaseURL, path, query)
 	log.Printf("[DEBUG] ERPNext Proxy: Making request to %s", url)
+
+	// Debug authentication before making request
+	if s.AuthToken == "" {
+		log.Printf("[ERROR] ERPNext Proxy: AuthToken is EMPTY! Cannot authenticate with ERPNext")
+		return nil, fmt.Errorf("ERPNext authentication token is not configured")
+	}
 
 	req, err := http.NewRequest("GET", url, nil)
 	if err != nil {
@@ -37,6 +59,13 @@ func (s *ERPNextProxyService) ProxyRequest(path string, query string) ([]byte, e
 
 	req.Header.Set("Authorization", s.AuthToken)
 	req.Header.Set("Content-Type", "application/json")
+
+	// Log masked authorization header for debugging
+	maskedAuth := s.AuthToken
+	if len(s.AuthToken) > 15 {
+		maskedAuth = s.AuthToken[:15] + "..."
+	}
+	log.Printf("[DEBUG] ERPNext Proxy: Using Authorization: %s", maskedAuth)
 
 	resp, err := s.HTTPClient.Do(req)
 	if err != nil {

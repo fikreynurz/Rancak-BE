@@ -17,19 +17,34 @@ echo "=== ERPNext Configuration ==="
 echo "ERPNEXT_BASE_URL: ${ERPNEXT_BASE_URL:-'NOT SET'}"
 echo "ERPNEXT_API_KEY: ${ERPNEXT_API_KEY:-'NOT SET'}"
 echo "ERPNEXT_API_SECRET: ${ERPNEXT_API_SECRET:-'NOT SET'}"
-echo "ERPNEXT_TOKEN: ${ERPNEXT_TOKEN:-'NOT SET'}"
+
+# Show masked ERPNEXT_TOKEN
+if [ -n "$ERPNEXT_TOKEN" ]; then
+    # Show first 15 characters and mask the rest
+    MASKED_TOKEN="${ERPNEXT_TOKEN:0:15}..."
+    echo "ERPNEXT_TOKEN: $MASKED_TOKEN"
+else
+    echo "ERPNEXT_TOKEN: NOT SET"
+fi
 
 # Validate ERPNEXT_TOKEN format
 if [ -n "$ERPNEXT_TOKEN" ]; then
     if [[ $ERPNEXT_TOKEN == token* ]]; then
         echo "✓ ERPNEXT_TOKEN format is correct"
+        
+        # Additional validation: check if it contains colon
+        if [[ $ERPNEXT_TOKEN == *":"* ]]; then
+            echo "✓ ERPNEXT_TOKEN contains API key:secret format"
+        else
+            echo "✗ ERPNEXT_TOKEN missing colon separator for API key:secret"
+        fi
     else
         echo "✗ ERPNEXT_TOKEN format is incorrect (should start with 'token ')"
-        echo "  Current: $ERPNEXT_TOKEN"
         echo "  Expected format: token api_key:api_secret"
     fi
 else
     echo "✗ ERPNEXT_TOKEN is not set"
+    echo "  This will cause 'Guest user' errors in ERPNext"
 fi
 
 # Check other critical variables
