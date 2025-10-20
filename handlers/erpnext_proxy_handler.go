@@ -47,8 +47,8 @@ func (h *ERPNextProxyHandler) GetUOM(c *gin.Context) {
 		return
 	}
 
-	// Set headers
-	req.Header.Set("Authorization", fmt.Sprintf("token %s:%s", h.Config.ERPNextAPIKey, h.Config.ERPNextSecret))
+	// Set headers - EXACT same format as ERPNext Service
+	req.Header.Set("Authorization", "token "+h.Config.ERPNextAPIKey+":"+h.Config.ERPNextSecret)
 	req.Header.Set("Content-Type", "application/json")
 
 	// Add query parameters
@@ -59,8 +59,9 @@ func (h *ERPNextProxyHandler) GetUOM(c *gin.Context) {
 
 	log.Printf("[DEBUG] GetUOM: Making request to %s", req.URL.String())
 
-	// Execute request
-	resp, err := h.HTTPClient.Do(req)
+	// Use fresh HTTP client - EXACT same as ERPNext Service
+	client := &http.Client{Timeout: 30 * time.Second}
+	resp, err := client.Do(req)
 	if err != nil {
 		log.Printf("[ERROR] GetUOM: HTTP request failed: %v", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to fetch data from ERPNext"})
@@ -104,8 +105,8 @@ func (h *ERPNextProxyHandler) GetItems(c *gin.Context) {
 		return
 	}
 
-	// Set headers
-	req.Header.Set("Authorization", fmt.Sprintf("token %s:%s", h.Config.ERPNextAPIKey, h.Config.ERPNextSecret))
+	// Set headers - EXACT same format as ERPNext Service
+	req.Header.Set("Authorization", "token "+h.Config.ERPNextAPIKey+":"+h.Config.ERPNextSecret)
 	req.Header.Set("Content-Type", "application/json")
 
 	// Add query parameters - default values or from query string
@@ -130,8 +131,9 @@ func (h *ERPNextProxyHandler) GetItems(c *gin.Context) {
 
 	log.Printf("[DEBUG] GetItems: Making request to %s", req.URL.String())
 
-	// Execute request
-	resp, err := h.HTTPClient.Do(req)
+	// Use fresh HTTP client - EXACT same as ERPNext Service
+	client := &http.Client{Timeout: 30 * time.Second}
+	resp, err := client.Do(req)
 	if err != nil {
 		log.Printf("[ERROR] GetItems: HTTP request failed: %v", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to fetch data from ERPNext"})
@@ -380,8 +382,8 @@ func (h *ERPNextProxyHandler) GetItemGroups(c *gin.Context) {
 		return
 	}
 
-	// Set headers
-	req.Header.Set("Authorization", fmt.Sprintf("token %s:%s", h.Config.ERPNextAPIKey, h.Config.ERPNextSecret))
+	// Set headers - EXACT same format as ERPNext Service
+	req.Header.Set("Authorization", "token "+h.Config.ERPNextAPIKey+":"+h.Config.ERPNextSecret)
 	req.Header.Set("Content-Type", "application/json")
 
 	// Add query parameters
@@ -392,8 +394,9 @@ func (h *ERPNextProxyHandler) GetItemGroups(c *gin.Context) {
 
 	log.Printf("[DEBUG] GetItemGroups: Making request to %s", req.URL.String())
 
-	// Execute request
-	resp, err := h.HTTPClient.Do(req)
+	// Use fresh HTTP client - EXACT same as ERPNext Service
+	client := &http.Client{Timeout: 30 * time.Second}
+	resp, err := client.Do(req)
 	if err != nil {
 		log.Printf("[ERROR] GetItemGroups: HTTP request failed: %v", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to fetch data from ERPNext"})
@@ -567,8 +570,8 @@ func (h *ERPNextProxyHandler) GetCompanies(c *gin.Context) {
 		return
 	}
 
-	// Set headers
-	req.Header.Set("Authorization", fmt.Sprintf("token %s:%s", h.Config.ERPNextAPIKey, h.Config.ERPNextSecret))
+	// Set headers - EXACT same format as ERPNext Service
+	req.Header.Set("Authorization", "token "+h.Config.ERPNextAPIKey+":"+h.Config.ERPNextSecret)
 	req.Header.Set("Content-Type", "application/json")
 
 	// Add query parameters
@@ -580,8 +583,9 @@ func (h *ERPNextProxyHandler) GetCompanies(c *gin.Context) {
 
 	log.Printf("[DEBUG] GetCompanies: Making request to %s", req.URL.String())
 
-	// Execute request
-	resp, err := h.HTTPClient.Do(req)
+	// Use fresh HTTP client - EXACT same as ERPNext Service
+	client := &http.Client{Timeout: 30 * time.Second}
+	resp, err := client.Do(req)
 	if err != nil {
 		log.Printf("[ERROR] GetCompanies: HTTP request failed: %v", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to fetch data from ERPNext"})
@@ -862,8 +866,8 @@ func (h *ERPNextProxyHandler) DebugCompanyNames(c *gin.Context) {
 		return
 	}
 
-	// Set headers
-	req.Header.Set("Authorization", fmt.Sprintf("token %s:%s", h.Config.ERPNextAPIKey, h.Config.ERPNextSecret))
+	// Set headers - EXACT same format as ERPNext Service
+	req.Header.Set("Authorization", "token "+h.Config.ERPNextAPIKey+":"+h.Config.ERPNextSecret)
 	req.Header.Set("Content-Type", "application/json")
 
 	// Add query parameters to get all companies with names and abbr
@@ -875,8 +879,9 @@ func (h *ERPNextProxyHandler) DebugCompanyNames(c *gin.Context) {
 
 	log.Printf("[DEBUG] DebugCompanyNames: Making request to %s", req.URL.String())
 
-	// Execute request
-	resp, err := h.HTTPClient.Do(req)
+	// Use fresh HTTP client - EXACT same as ERPNext Service
+	client := &http.Client{Timeout: 30 * time.Second}
+	resp, err := client.Do(req)
 	if err != nil {
 		log.Printf("[ERROR] DebugCompanyNames: HTTP request failed: %v", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to fetch data from ERPNext"})
@@ -965,8 +970,8 @@ func (h *ERPNextProxyHandler) GetCompanyByName(c *gin.Context) {
 		return
 	}
 
-	// Set headers
-	req.Header.Set("Authorization", fmt.Sprintf("token %s:%s", h.Config.ERPNextAPIKey, h.Config.ERPNextSecret))
+	// Set headers - EXACT same format as ERPNext Service
+	req.Header.Set("Authorization", "token "+h.Config.ERPNextAPIKey+":"+h.Config.ERPNextSecret)
 	req.Header.Set("Content-Type", "application/json")
 
 	// Add query parameters with filter to find exact company
@@ -979,8 +984,9 @@ func (h *ERPNextProxyHandler) GetCompanyByName(c *gin.Context) {
 
 	log.Printf("[DEBUG] GetCompanyByName: Making request to %s", req.URL.String())
 
-	// Execute request
-	resp, err := h.HTTPClient.Do(req)
+	// Use fresh HTTP client - EXACT same as ERPNext Service
+	client := &http.Client{Timeout: 30 * time.Second}
+	resp, err := client.Do(req)
 	if err != nil {
 		log.Printf("[ERROR] GetCompanyByName: HTTP request failed: %v", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to fetch data from ERPNext"})
