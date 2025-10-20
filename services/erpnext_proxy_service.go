@@ -3,40 +3,46 @@ package services
 import (
 	"bytes"
 	"encoding/json"
+	"finance-manager/config"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
 	"net/url"
-	"os"
 )
 
 type ERPNextProxyService struct {
 	BaseURL    string
-	AuthToken  string
+	APIKey     string
+	Secret     string
 	HTTPClient *http.Client
 }
 
 func NewERPNextProxyService() *ERPNextProxyService {
-	baseURL := os.Getenv("ERPNEXT_BASE_URL")
-	authToken := os.Getenv("ERPNEXT_TOKEN")
+	cfg := config.LoadConfig()
 
 	// Debug logging for authentication
-	log.Printf("[DEBUG] ERPNext Service Init - BaseURL: %s", baseURL)
-	if authToken == "" {
-		log.Printf("[ERROR] ERPNext Service Init - ERPNEXT_TOKEN is EMPTY!")
+	log.Printf("[DEBUG] ERPNext Proxy Service Init - BaseURL: %s", cfg.ERPNextBaseURL)
+	if cfg.ERPNextAPIKey == "" || cfg.ERPNextSecret == "" {
+		log.Printf("[ERROR] ERPNext Proxy Service Init - API credentials are EMPTY!")
+		log.Printf("[ERROR] APIKey empty: %v, Secret empty: %v", cfg.ERPNextAPIKey == "", cfg.ERPNextSecret == "")
 	} else {
-		// Mask the token for security, only show first 10 characters
-		maskedToken := authToken
-		if len(authToken) > 10 {
-			maskedToken = authToken[:10] + "..."
+		// Mask the credentials for security, only show first 10 characters
+		maskedAPIKey := cfg.ERPNextAPIKey
+		if len(cfg.ERPNextAPIKey) > 10 {
+			maskedAPIKey = cfg.ERPNextAPIKey[:10] + "..."
 		}
-		log.Printf("[DEBUG] ERPNext Service Init - AuthToken: %s", maskedToken)
+		maskedSecret := cfg.ERPNextSecret
+		if len(cfg.ERPNextSecret) > 10 {
+			maskedSecret = cfg.ERPNextSecret[:10] + "..."
+		}
+		log.Printf("[DEBUG] ERPNext Proxy Service Init - APIKey: %s, Secret: %s", maskedAPIKey, maskedSecret)
 	}
 
 	return &ERPNextProxyService{
-		BaseURL:    baseURL,
-		AuthToken:  authToken,
+		BaseURL:    cfg.ERPNextBaseURL,
+		APIKey:     cfg.ERPNextAPIKey,
+		Secret:     cfg.ERPNextSecret,
 		HTTPClient: &http.Client{},
 	}
 }
@@ -46,9 +52,10 @@ func (s *ERPNextProxyService) ProxyRequest(path string, query string) ([]byte, e
 	log.Printf("[DEBUG] ERPNext Proxy: Making request to %s", url)
 
 	// Debug authentication before making request
-	if s.AuthToken == "" {
-		log.Printf("[ERROR] ERPNext Proxy: AuthToken is EMPTY! Cannot authenticate with ERPNext")
-		return nil, fmt.Errorf("ERPNext authentication token is not configured")
+	if s.APIKey == "" || s.Secret == "" {
+		log.Printf("[ERROR] ERPNext Proxy: API credentials are EMPTY! Cannot authenticate with ERPNext")
+		log.Printf("[ERROR] APIKey empty: %v, Secret empty: %v", s.APIKey == "", s.Secret == "")
+		return nil, fmt.Errorf("ERPNext API credentials are not configured")
 	}
 
 	req, err := http.NewRequest("GET", url, nil)
@@ -57,13 +64,15 @@ func (s *ERPNextProxyService) ProxyRequest(path string, query string) ([]byte, e
 		return nil, err
 	}
 
-	req.Header.Set("Authorization", s.AuthToken)
+	// Use the same authentication format as ERPNextService
+	authHeader := fmt.Sprintf("token %s:%s", s.APIKey, s.Secret)
+	req.Header.Set("Authorization", authHeader)
 	req.Header.Set("Content-Type", "application/json")
 
 	// Log masked authorization header for debugging
-	maskedAuth := s.AuthToken
-	if len(s.AuthToken) > 15 {
-		maskedAuth = s.AuthToken[:15] + "..."
+	maskedAuth := fmt.Sprintf("token %s:***", s.APIKey)
+	if len(s.APIKey) > 10 {
+		maskedAuth = fmt.Sprintf("token %s...:***", s.APIKey[:10])
 	}
 	log.Printf("[DEBUG] ERPNext Proxy: Using Authorization: %s", maskedAuth)
 
@@ -104,7 +113,8 @@ func (s *ERPNextProxyService) ProxyPostRequest(path string, body interface{}) ([
 		return nil, err
 	}
 
-	req.Header.Set("Authorization", s.AuthToken)
+	// Use the same authentication format as ERPNextService
+	req.Header.Set("Authorization", fmt.Sprintf("token %s:%s", s.APIKey, s.Secret))
 	req.Header.Set("Content-Type", "application/json")
 
 	resp, err := s.HTTPClient.Do(req)
@@ -124,7 +134,8 @@ func (s *ERPNextProxyService) GetItemByCode(itemCode string) ([]byte, error) {
 		return nil, err
 	}
 
-	req.Header.Set("Authorization", s.AuthToken)
+	// Use the same authentication format as ERPNextService
+	req.Header.Set("Authorization", fmt.Sprintf("token %s:%s", s.APIKey, s.Secret))
 	req.Header.Set("Content-Type", "application/json")
 
 	resp, err := s.HTTPClient.Do(req)
@@ -283,7 +294,8 @@ func (s *ERPNextProxyService) CreateUOM(uomName string) ([]byte, error) {
 		return nil, err
 	}
 
-	req.Header.Set("Authorization", s.AuthToken)
+	// Use the same authentication format as ERPNextService
+	req.Header.Set("Authorization", fmt.Sprintf("token %s:%s", s.APIKey, s.Secret))
 	req.Header.Set("Content-Type", "application/json")
 
 	resp, err := s.HTTPClient.Do(req)
