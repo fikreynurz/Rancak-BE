@@ -715,3 +715,49 @@ func (h *CompanyHandler) AdminGetUnsyncedCompanies(c *gin.Context) {
 		"Unsynced companies retrieved successfully",
 	))
 }
+
+// AdminUpdateWarehousesFromERPNext updates all company warehouses based on actual abbr from ERPNext
+func (h *CompanyHandler) AdminUpdateWarehousesFromERPNext(c *gin.Context) {
+	log.Printf("[INFO] AdminUpdateWarehousesFromERPNext: Starting warehouse update process")
+
+	// Call service to update warehouses
+	result, err := h.CompanyService.UpdateAllCompanyWarehousesFromERPNext()
+	if err != nil {
+		log.Printf("[ERROR] AdminUpdateWarehousesFromERPNext: %v", err)
+		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
+			http.StatusInternalServerError,
+			"Failed to update company warehouses",
+			err.Error(),
+		))
+		return
+	}
+
+	log.Printf("[SUCCESS] AdminUpdateWarehousesFromERPNext: Process completed successfully")
+	c.JSON(http.StatusOK, models.NewSuccessResponse(
+		result,
+		"Company warehouses updated successfully based on ERPNext abbreviations",
+	))
+}
+
+// AdminDebugCompanyNames shows comparison between local and ERPNext company names
+func (h *CompanyHandler) AdminDebugCompanyNames(c *gin.Context) {
+	log.Printf("[INFO] AdminDebugCompanyNames: Starting company names debugging")
+
+	// Call service to debug company names
+	result, err := h.CompanyService.DebugCompanyNamesInERPNext()
+	if err != nil {
+		log.Printf("[ERROR] AdminDebugCompanyNames: %v", err)
+		c.JSON(http.StatusInternalServerError, models.NewErrorResponse(
+			http.StatusInternalServerError,
+			"Failed to debug company names",
+			err.Error(),
+		))
+		return
+	}
+
+	log.Printf("[SUCCESS] AdminDebugCompanyNames: Debug completed successfully")
+	c.JSON(http.StatusOK, models.NewSuccessResponse(
+		result,
+		"Company names comparison completed successfully",
+	))
+}

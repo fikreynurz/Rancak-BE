@@ -2,9 +2,11 @@ package handlers
 
 import (
 	"encoding/json"
+	"finance-manager/config"
 	"finance-manager/services"
 	"finance-manager/utils"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"net/url"
@@ -17,49 +19,146 @@ import (
 type ERPNextProxyHandler struct {
 	ProxyService       *services.ERPNextProxyService
 	TransactionService *services.TransactionService
+	Config             *config.Config
+	HTTPClient         *http.Client
 }
 
 func NewERPNextProxyHandler(proxyService *services.ERPNextProxyService, transactionService *services.TransactionService) *ERPNextProxyHandler {
+	cfg := config.LoadConfig()
 	return &ERPNextProxyHandler{
 		ProxyService:       proxyService,
 		TransactionService: transactionService,
+		Config:             cfg,
+		HTTPClient:         &http.Client{Timeout: 30 * time.Second},
 	}
 }
 
 func (h *ERPNextProxyHandler) GetUOM(c *gin.Context) {
-	// Forward query string (limit_start, limit_page_length, dll)
-	query := c.Request.URL.RawQuery
-	data, err := h.ProxyService.ProxyRequest("/resource/UOM?limit_start=0&limit_page_length=2500", query)
+	log.Printf("[DEBUG] GetUOM: Fetching UOM data from ERPNext")
+
+	// Create endpoint URL
+	endpoint := fmt.Sprintf("%s/resource/UOM", h.Config.ERPNextBaseURL)
+
+	// Create request
+	req, err := http.NewRequest("GET", endpoint, nil)
 	if err != nil {
+		log.Printf("[ERROR] GetUOM: Failed to create request: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create request"})
+		return
+	}
+
+	// Set headers
+	req.Header.Set("Authorization", fmt.Sprintf("token %s:%s", h.Config.ERPNextAPIKey, h.Config.ERPNextSecret))
+	req.Header.Set("Content-Type", "application/json")
+
+	// Add query parameters
+	q := req.URL.Query()
+	q.Add("limit_start", "0")
+	q.Add("limit_page_length", "2500")
+	req.URL.RawQuery = q.Encode()
+
+	log.Printf("[DEBUG] GetUOM: Making request to %s", req.URL.String())
+
+	// Execute request
+	resp, err := h.HTTPClient.Do(req)
+	if err != nil {
+		log.Printf("[ERROR] GetUOM: HTTP request failed: %v", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to fetch data from ERPNext"})
 		return
 	}
-	c.Data(http.StatusOK, "application/json", data)
-}
+	defer resp.Body.Close()
 
-func (h *ERPNextProxyHandler) GetItems(c *gin.Context) {
-	// Cek apakah frontend sudah kirim fields
-	query := c.Request.URL.RawQuery
-	if query == "" {
-		// Default query kalau tidak ada query dari frontend - back to working version first
-		query = `limit_start=0&limit_page_length=20&fields=["name","item_name","description","stock_uom","item_group","disabled"]`
-	}
-	log.Printf("[DEBUG] GetItems: Using query: %s", query)
-
-	data, err := h.ProxyService.ProxyRequest("/resource/Item", query)
+	// Read response
+	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		log.Printf("[ERROR] GetItems: %v", err)
+		log.Printf("[ERROR] GetUOM: Failed to read response: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to read response"})
+		return
+	}
+
+	// Check status code
+	if resp.StatusCode != http.StatusOK {
+		log.Printf("[ERROR] GetUOM: ERPNext API returned status %d: %s", resp.StatusCode, string(body))
 		c.JSON(http.StatusInternalServerError, gin.H{
-			"error":   "failed to fetch Items from ERPNext",
-			"details": err.Error(),
+			"error":   "failed to fetch data from ERPNext",
+			"details": string(body),
 		})
 		return
 	}
 
-	// TODO: In the future, we can enhance this to fetch company information
-	// from a separate endpoint or add custom_company field once it's created in ERPNext
-	log.Printf("[INFO] GetItems: Successfully fetched %d items", len(data))
-	c.Data(http.StatusOK, "application/json", data)
+	log.Printf("[SUCCESS] GetUOM: Successfully fetched UOM data")
+	c.Data(http.StatusOK, "application/json", body)
+}
+
+func (h *ERPNextProxyHandler) GetItems(c *gin.Context) {
+	log.Printf("[DEBUG] GetItems: Fetching item data from ERPNext")
+
+	// Create endpoint URL
+	endpoint := fmt.Sprintf("%s/resource/Item", h.Config.ERPNextBaseURL)
+
+	// Create request
+	req, err := http.NewRequest("GET", endpoint, nil)
+	if err != nil {
+		log.Printf("[ERROR] GetItems: Failed to create request: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create request"})
+		return
+	}
+
+	// Set headers
+	req.Header.Set("Authorization", fmt.Sprintf("token %s:%s", h.Config.ERPNextAPIKey, h.Config.ERPNextSecret))
+	req.Header.Set("Content-Type", "application/json")
+
+	// Add query parameters - default values or from query string
+	q := req.URL.Query()
+
+	// Use query parameters from frontend if provided, otherwise use defaults
+	if c.Request.URL.RawQuery != "" {
+		// Parse existing query parameters
+		for key, values := range c.Request.URL.Query() {
+			for _, value := range values {
+				q.Add(key, value)
+			}
+		}
+	} else {
+		// Default parameters
+		q.Add("limit_start", "0")
+		q.Add("limit_page_length", "20")
+		q.Add("fields", `["name","item_name","description","stock_uom","item_group","disabled"]`)
+	}
+
+	req.URL.RawQuery = q.Encode()
+
+	log.Printf("[DEBUG] GetItems: Making request to %s", req.URL.String())
+
+	// Execute request
+	resp, err := h.HTTPClient.Do(req)
+	if err != nil {
+		log.Printf("[ERROR] GetItems: HTTP request failed: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to fetch data from ERPNext"})
+		return
+	}
+	defer resp.Body.Close()
+
+	// Read response
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		log.Printf("[ERROR] GetItems: Failed to read response: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to read response"})
+		return
+	}
+
+	// Check status code
+	if resp.StatusCode != http.StatusOK {
+		log.Printf("[ERROR] GetItems: ERPNext API returned status %d: %s", resp.StatusCode, string(body))
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"error":   "failed to fetch Items from ERPNext",
+			"details": string(body),
+		})
+		return
+	}
+
+	log.Printf("[SUCCESS] GetItems: Successfully fetched item data")
+	c.Data(http.StatusOK, "application/json", body)
 }
 
 // GetItemsWithCompany uses ERPNext's reportview method to get items with custom_company field
@@ -268,13 +367,60 @@ func (h *ERPNextProxyHandler) getStandardRateFromItem(itemCode string) float64 {
 }
 
 func (h *ERPNextProxyHandler) GetItemGroups(c *gin.Context) {
-	query := c.Request.URL.RawQuery
-	data, err := h.ProxyService.ProxyRequest("/resource/Item Group", query)
+	log.Printf("[DEBUG] GetItemGroups: Fetching item group data from ERPNext")
+
+	// Create endpoint URL
+	endpoint := fmt.Sprintf("%s/resource/Item Group", h.Config.ERPNextBaseURL)
+
+	// Create request
+	req, err := http.NewRequest("GET", endpoint, nil)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to fetch Item Groups from ERPNext"})
+		log.Printf("[ERROR] GetItemGroups: Failed to create request: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create request"})
 		return
 	}
-	c.Data(http.StatusOK, "application/json", data)
+
+	// Set headers
+	req.Header.Set("Authorization", fmt.Sprintf("token %s:%s", h.Config.ERPNextAPIKey, h.Config.ERPNextSecret))
+	req.Header.Set("Content-Type", "application/json")
+
+	// Add query parameters
+	q := req.URL.Query()
+	q.Add("limit_start", "0")
+	q.Add("limit_page_length", "100")
+	req.URL.RawQuery = q.Encode()
+
+	log.Printf("[DEBUG] GetItemGroups: Making request to %s", req.URL.String())
+
+	// Execute request
+	resp, err := h.HTTPClient.Do(req)
+	if err != nil {
+		log.Printf("[ERROR] GetItemGroups: HTTP request failed: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to fetch data from ERPNext"})
+		return
+	}
+	defer resp.Body.Close()
+
+	// Read response
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		log.Printf("[ERROR] GetItemGroups: Failed to read response: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to read response"})
+		return
+	}
+
+	// Check status code
+	if resp.StatusCode != http.StatusOK {
+		log.Printf("[ERROR] GetItemGroups: ERPNext API returned status %d: %s", resp.StatusCode, string(body))
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"error":   "failed to fetch Item Groups from ERPNext",
+			"details": string(body),
+		})
+		return
+	}
+
+	log.Printf("[SUCCESS] GetItemGroups: Successfully fetched item group data")
+	c.Data(http.StatusOK, "application/json", body)
 }
 
 func (h *ERPNextProxyHandler) CreateItem(c *gin.Context) {
@@ -408,21 +554,61 @@ func (h *ERPNextProxyHandler) GetItemsByCompany(c *gin.Context) {
 }
 
 func (h *ERPNextProxyHandler) GetCompanies(c *gin.Context) {
-	// Forward query string parameters
-	query := c.Request.URL.RawQuery
-	log.Printf("[DEBUG] GetCompanies: Query: %s", query)
+	log.Printf("[DEBUG] GetCompanies: Fetching company data from ERPNext")
 
-	data, err := h.ProxyService.GetCompanies(query)
+	// Create endpoint URL
+	endpoint := fmt.Sprintf("%s/resource/Company", h.Config.ERPNextBaseURL)
+
+	// Create request
+	req, err := http.NewRequest("GET", endpoint, nil)
 	if err != nil {
-		log.Printf("[ERROR] GetCompanies: %v", err)
+		log.Printf("[ERROR] GetCompanies: Failed to create request: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create request"})
+		return
+	}
+
+	// Set headers
+	req.Header.Set("Authorization", fmt.Sprintf("token %s:%s", h.Config.ERPNextAPIKey, h.Config.ERPNextSecret))
+	req.Header.Set("Content-Type", "application/json")
+
+	// Add query parameters
+	q := req.URL.Query()
+	q.Add("limit_start", "0")
+	q.Add("limit_page_length", "100")
+	q.Add("fields", `["name", "company_name", "abbr"]`)
+	req.URL.RawQuery = q.Encode()
+
+	log.Printf("[DEBUG] GetCompanies: Making request to %s", req.URL.String())
+
+	// Execute request
+	resp, err := h.HTTPClient.Do(req)
+	if err != nil {
+		log.Printf("[ERROR] GetCompanies: HTTP request failed: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to fetch data from ERPNext"})
+		return
+	}
+	defer resp.Body.Close()
+
+	// Read response
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		log.Printf("[ERROR] GetCompanies: Failed to read response: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to read response"})
+		return
+	}
+
+	// Check status code
+	if resp.StatusCode != http.StatusOK {
+		log.Printf("[ERROR] GetCompanies: ERPNext API returned status %d: %s", resp.StatusCode, string(body))
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"error":   "failed to fetch Companies from ERPNext",
-			"details": err.Error(),
+			"details": string(body),
 		})
 		return
 	}
 
-	c.Data(http.StatusOK, "application/json", data)
+	log.Printf("[SUCCESS] GetCompanies: Successfully fetched company data")
+	c.Data(http.StatusOK, "application/json", body)
 }
 
 func (h *ERPNextProxyHandler) ensureAssetCategoryExists(categoryName string, companyName string, companyAbbr string, totalDepreciations int) error {
@@ -659,4 +845,194 @@ func (h *ERPNextProxyHandler) CreateUOM(c *gin.Context) {
 	// Success case - return the ERPNext response with appropriate status
 	log.Printf("[SUCCESS] CreateUOM handler: Successfully created UOM '%s'", request.UOMName)
 	c.Data(http.StatusCreated, "application/json", data)
+}
+
+// DebugCompanyNames gets all company names from ERPNext for debugging purposes
+func (h *ERPNextProxyHandler) DebugCompanyNames(c *gin.Context) {
+	log.Printf("[DEBUG] DebugCompanyNames: Fetching all company names from ERPNext")
+
+	// Create endpoint URL
+	endpoint := fmt.Sprintf("%s/resource/Company", h.Config.ERPNextBaseURL)
+
+	// Create request
+	req, err := http.NewRequest("GET", endpoint, nil)
+	if err != nil {
+		log.Printf("[ERROR] DebugCompanyNames: Failed to create request: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create request"})
+		return
+	}
+
+	// Set headers
+	req.Header.Set("Authorization", fmt.Sprintf("token %s:%s", h.Config.ERPNextAPIKey, h.Config.ERPNextSecret))
+	req.Header.Set("Content-Type", "application/json")
+
+	// Add query parameters to get all companies with names and abbr
+	q := req.URL.Query()
+	q.Add("limit_start", "0")
+	q.Add("limit_page_length", "0") // Get all companies
+	q.Add("fields", `["name", "company_name", "abbr"]`)
+	req.URL.RawQuery = q.Encode()
+
+	log.Printf("[DEBUG] DebugCompanyNames: Making request to %s", req.URL.String())
+
+	// Execute request
+	resp, err := h.HTTPClient.Do(req)
+	if err != nil {
+		log.Printf("[ERROR] DebugCompanyNames: HTTP request failed: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to fetch data from ERPNext"})
+		return
+	}
+	defer resp.Body.Close()
+
+	// Read response
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		log.Printf("[ERROR] DebugCompanyNames: Failed to read response: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to read response"})
+		return
+	}
+
+	// Check status code
+	if resp.StatusCode != http.StatusOK {
+		log.Printf("[ERROR] DebugCompanyNames: ERPNext API returned status %d: %s", resp.StatusCode, string(body))
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"error":   "failed to fetch company names from ERPNext",
+			"details": string(body),
+		})
+		return
+	}
+
+	// Parse response to extract company information
+	var erpResponse struct {
+		Data []map[string]interface{} `json:"data"`
+	}
+
+	if err := json.Unmarshal(body, &erpResponse); err != nil {
+		log.Printf("[ERROR] DebugCompanyNames: Failed to parse response: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to parse response"})
+		return
+	}
+
+	// Create debug summary
+	debugInfo := map[string]interface{}{
+		"total_companies": len(erpResponse.Data),
+		"companies":       erpResponse.Data,
+		"company_names":   []string{},
+		"name_mapping":    map[string]string{}, // name -> abbr mapping
+	}
+
+	companyNames := []string{}
+	nameMapping := map[string]string{}
+
+	for _, company := range erpResponse.Data {
+		if name, ok := company["name"].(string); ok {
+			companyNames = append(companyNames, name)
+			if abbr, ok := company["abbr"].(string); ok {
+				nameMapping[name] = abbr
+			}
+		}
+	}
+
+	debugInfo["company_names"] = companyNames
+	debugInfo["name_mapping"] = nameMapping
+
+	log.Printf("[SUCCESS] DebugCompanyNames: Found %d companies in ERPNext", len(erpResponse.Data))
+	for _, name := range companyNames {
+		log.Printf("[DEBUG] Company: %s -> Abbr: %s", name, nameMapping[name])
+	}
+
+	c.JSON(http.StatusOK, debugInfo)
+}
+
+// GetCompanyByName gets a specific company by exact name match
+func (h *ERPNextProxyHandler) GetCompanyByName(c *gin.Context) {
+	companyName := c.Param("company_name")
+	if companyName == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "company_name is required"})
+		return
+	}
+
+	log.Printf("[DEBUG] GetCompanyByName: Searching for company: %s", companyName)
+
+	// Create endpoint URL
+	endpoint := fmt.Sprintf("%s/resource/Company", h.Config.ERPNextBaseURL)
+
+	// Create request
+	req, err := http.NewRequest("GET", endpoint, nil)
+	if err != nil {
+		log.Printf("[ERROR] GetCompanyByName: Failed to create request: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create request"})
+		return
+	}
+
+	// Set headers
+	req.Header.Set("Authorization", fmt.Sprintf("token %s:%s", h.Config.ERPNextAPIKey, h.Config.ERPNextSecret))
+	req.Header.Set("Content-Type", "application/json")
+
+	// Add query parameters with filter to find exact company
+	q := req.URL.Query()
+	q.Add("limit_start", "0")
+	q.Add("limit_page_length", "1")
+	q.Add("fields", `["name", "company_name", "abbr"]`)
+	q.Add("filters", fmt.Sprintf(`[["name", "=", "%s"]]`, companyName))
+	req.URL.RawQuery = q.Encode()
+
+	log.Printf("[DEBUG] GetCompanyByName: Making request to %s", req.URL.String())
+
+	// Execute request
+	resp, err := h.HTTPClient.Do(req)
+	if err != nil {
+		log.Printf("[ERROR] GetCompanyByName: HTTP request failed: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to fetch data from ERPNext"})
+		return
+	}
+	defer resp.Body.Close()
+
+	// Read response
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		log.Printf("[ERROR] GetCompanyByName: Failed to read response: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to read response"})
+		return
+	}
+
+	// Check status code
+	if resp.StatusCode != http.StatusOK {
+		log.Printf("[ERROR] GetCompanyByName: ERPNext API returned status %d: %s", resp.StatusCode, string(body))
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"error":   "failed to fetch company from ERPNext",
+			"details": string(body),
+		})
+		return
+	}
+
+	// Parse response
+	var erpResponse struct {
+		Data []map[string]interface{} `json:"data"`
+	}
+
+	if err := json.Unmarshal(body, &erpResponse); err != nil {
+		log.Printf("[ERROR] GetCompanyByName: Failed to parse response: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to parse response"})
+		return
+	}
+
+	if len(erpResponse.Data) == 0 {
+		log.Printf("[WARN] GetCompanyByName: Company '%s' not found in ERPNext", companyName)
+		c.JSON(http.StatusNotFound, gin.H{
+			"error":   "Company not found",
+			"company": companyName,
+		})
+		return
+	}
+
+	company := erpResponse.Data[0]
+	log.Printf("[SUCCESS] GetCompanyByName: Found company '%s' with abbr '%v'", companyName, company["abbr"])
+
+	// Return company data in ERPNext format
+	result := map[string]interface{}{
+		"data": company,
+	}
+
+	c.JSON(http.StatusOK, result)
 }

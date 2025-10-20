@@ -1,11 +1,16 @@
 package services
 
 import (
+	"encoding/json"
 	"errors"
+	"finance-manager/config"
 	"fmt"
+	"io"
 	"log"
+	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"finance-manager/models"
 
@@ -15,13 +20,18 @@ import (
 type CompanyService struct {
 	DB             *gorm.DB
 	ERPNextService *ERPNextService
+	Config         *config.Config
+	HTTPClient     *http.Client
 }
 
 // NewCompanyService creates a new company service
 func NewCompanyService(db *gorm.DB, erpNextService *ERPNextService) *CompanyService {
+	cfg := config.LoadConfig()
 	return &CompanyService{
 		DB:             db,
 		ERPNextService: erpNextService,
+		Config:         cfg,
+		HTTPClient:     &http.Client{Timeout: 30 * time.Second},
 	}
 }
 
@@ -64,13 +74,14 @@ func (s *CompanyService) CreateCompany(gtipID string, userID uint, name, address
 		return nil, errors.New("company with this name already exists")
 	}
 
-	// Set default warehouses for stock-enabled companies
+	// Set default warehouses for stock-enabled companies using fallback abbr
+	// We'll update with actual abbr from ERPNext after company creation
 	var defaultWarehouse, defaultManufacturingWarehouse string
 	if maintainStock {
-		abbr := s.generateAbbr(name)
-		defaultWarehouse = fmt.Sprintf("Stores - %s", abbr)
+		fallbackAbbr := s.generateAbbr(name)
+		defaultWarehouse = fmt.Sprintf("Stores - %s", fallbackAbbr)
 		if enableManufacturing {
-			defaultManufacturingWarehouse = fmt.Sprintf("Work In Progress - %s", abbr)
+			defaultManufacturingWarehouse = fmt.Sprintf("Work In Progress - %s", fallbackAbbr)
 		}
 	}
 
@@ -115,6 +126,19 @@ func (s *CompanyService) CreateCompany(gtipID string, userID uint, name, address
 			company.ERPNextSynced = true
 			company.ERPNextSyncAttempts++
 			company.ERPNextSyncError = ""
+
+			// Get actual abbr from ERPNext and update warehouses
+			if actualAbbr, err := s.getCompanyAbbrFromERPNext(name); err != nil {
+				log.Printf("Warning: Failed to get company abbreviation from ERPNext: %v", err)
+				// Don't fail the company creation, just log the warning
+			} else {
+				// Update warehouses with actual abbr from ERPNext
+				if err := s.updateWarehousesWithActualAbbr(&company, actualAbbr); err != nil {
+					log.Printf("Warning: Failed to update warehouses with actual abbr: %v", err)
+					// Don't fail the company creation, just log the warning
+				}
+			}
+
 			s.DB.Save(&company)
 		}
 	}
@@ -296,6 +320,19 @@ func (s *CompanyService) SyncCompanyWithERPNext(gtipID string, companyID uint) (
 	company.ERPNextSynced = true
 	company.ERPNextSyncAttempts++
 	company.ERPNextSyncError = ""
+
+	// Get actual abbr from ERPNext and update warehouses
+	if actualAbbr, err := s.getCompanyAbbrFromERPNext(company.Name); err != nil {
+		log.Printf("Warning: Failed to get company abbreviation from ERPNext during sync: %v", err)
+		// Don't fail the sync, just log the warning
+	} else {
+		// Update warehouses with actual abbr from ERPNext
+		if err := s.updateWarehousesWithActualAbbr(company, actualAbbr); err != nil {
+			log.Printf("Warning: Failed to update warehouses with actual abbr during sync: %v", err)
+			// Don't fail the sync, just log the warning
+		}
+	}
+
 	if err := s.DB.Save(company).Error; err != nil {
 		return company, fmt.Errorf("company synced but failed to update status: %v", err)
 	}
@@ -334,13 +371,128 @@ func (s *CompanyService) generateERPNextID(name string) string {
 	return erpNextID
 }
 
-// generateAbbr generates a company abbreviation for warehouses
+// getCompanyAbbrFromERPNext retrieves company abbreviation from ERPNext API
+func (s *CompanyService) getCompanyAbbrFromERPNext(companyName string) (string, error) {
+	log.Printf("[DEBUG] getCompanyAbbrFromERPNext: Fetching abbr for company: %s", companyName)
+
+	// Create endpoint URL
+	endpoint := fmt.Sprintf("%s/resource/Company", s.Config.ERPNextBaseURL)
+
+	// Create request
+	req, err := http.NewRequest("GET", endpoint, nil)
+	if err != nil {
+		log.Printf("[ERROR] getCompanyAbbrFromERPNext: Failed to create request: %v", err)
+		return "", fmt.Errorf("failed to create request: %v", err)
+	}
+
+	// Set headers
+	req.Header.Set("Authorization", fmt.Sprintf("token %s:%s", s.Config.ERPNextAPIKey, s.Config.ERPNextSecret))
+	req.Header.Set("Content-Type", "application/json")
+
+	// Add query parameters with filter to find exact company
+	q := req.URL.Query()
+	q.Add("limit_start", "0")
+	q.Add("limit_page_length", "1")
+	q.Add("fields", `["name", "company_name", "abbr"]`)
+	q.Add("filters", fmt.Sprintf(`[["name", "=", "%s"]]`, companyName))
+	req.URL.RawQuery = q.Encode()
+
+	log.Printf("[DEBUG] getCompanyAbbrFromERPNext: Making request to %s", req.URL.String())
+
+	// Execute request
+	resp, err := s.HTTPClient.Do(req)
+	if err != nil {
+		log.Printf("[ERROR] getCompanyAbbrFromERPNext: HTTP request failed: %v", err)
+		return "", fmt.Errorf("failed to make HTTP request: %v", err)
+	}
+	defer resp.Body.Close()
+
+	// Read response
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		log.Printf("[ERROR] getCompanyAbbrFromERPNext: Failed to read response: %v", err)
+		return "", fmt.Errorf("failed to read response: %v", err)
+	}
+
+	// Check status code
+	if resp.StatusCode != http.StatusOK {
+		log.Printf("[ERROR] getCompanyAbbrFromERPNext: ERPNext API returned status %d: %s", resp.StatusCode, string(body))
+		return "", fmt.Errorf("ERPNext API returned status %d: %s", resp.StatusCode, string(body))
+	}
+
+	// Parse response
+	var erpResponse struct {
+		Data []map[string]interface{} `json:"data"`
+	}
+
+	if err := json.Unmarshal(body, &erpResponse); err != nil {
+		log.Printf("[ERROR] getCompanyAbbrFromERPNext: Failed to parse JSON response: %v", err)
+		return "", fmt.Errorf("failed to parse ERPNext response: %v", err)
+	}
+
+	if len(erpResponse.Data) == 0 {
+		log.Printf("[ERROR] getCompanyAbbrFromERPNext: Company '%s' not found in ERPNext", companyName)
+		return "", fmt.Errorf("company '%s' not found in ERPNext", companyName)
+	}
+
+	company := erpResponse.Data[0]
+	abbr, ok := company["abbr"].(string)
+	if !ok || abbr == "" {
+		log.Printf("[ERROR] getCompanyAbbrFromERPNext: Empty abbr in response for company: %s", companyName)
+		return "", fmt.Errorf("empty abbreviation returned from ERPNext for company: %s", companyName)
+	}
+
+	log.Printf("[SUCCESS] getCompanyAbbrFromERPNext: Found abbr '%s' for company '%s'", abbr, companyName)
+	return abbr, nil
+}
+
+// generateAbbr generates a company abbreviation for warehouses (fallback method)
 func (s *CompanyService) generateAbbr(name string) string {
 	// Take first 3 characters of company name and uppercase
 	if len(name) >= 3 {
 		return strings.ToUpper(name[:3])
 	}
 	return strings.ToUpper(name)
+}
+
+// updateWarehousesWithActualAbbr updates warehouse names with actual abbr from ERPNext
+func (s *CompanyService) updateWarehousesWithActualAbbr(company *models.Company, actualAbbr string) error {
+	log.Printf("[DEBUG] updateWarehousesWithActualAbbr: Updating warehouses for company %s with abbr %s", company.Name, actualAbbr)
+
+	var updated bool = false
+
+	// Update default warehouse if it exists and uses generated abbr
+	if company.DefaultWarehouse != "" {
+		expectedWarehouse := fmt.Sprintf("Stores - %s", actualAbbr)
+		if company.DefaultWarehouse != expectedWarehouse {
+			log.Printf("[INFO] Updating DefaultWarehouse from '%s' to '%s'", company.DefaultWarehouse, expectedWarehouse)
+			company.DefaultWarehouse = expectedWarehouse
+			updated = true
+		}
+	}
+
+	// Update manufacturing warehouse if it exists and uses generated abbr
+	if company.DefaultManufacturingWarehouse != "" {
+		expectedManufacturingWarehouse := fmt.Sprintf("Work In Progress - %s", actualAbbr)
+		if company.DefaultManufacturingWarehouse != expectedManufacturingWarehouse {
+			log.Printf("[INFO] Updating DefaultManufacturingWarehouse from '%s' to '%s'", company.DefaultManufacturingWarehouse, expectedManufacturingWarehouse)
+			company.DefaultManufacturingWarehouse = expectedManufacturingWarehouse
+			updated = true
+		}
+	}
+
+	// Save to database if any updates were made
+	if updated {
+		if err := s.DB.Save(company).Error; err != nil {
+			log.Printf("[ERROR] updateWarehousesWithActualAbbr: Failed to save warehouse updates: %v", err)
+			return fmt.Errorf("failed to save warehouse updates: %v", err)
+		}
+		log.Printf("[SUCCESS] updateWarehousesWithActualAbbr: Successfully updated warehouses for company %s", company.Name)
+	} else {
+		log.Printf("[INFO] updateWarehousesWithActualAbbr: No warehouse updates needed for company %s", company.Name)
+	}
+
+	return nil
 }
 
 // AdminSyncAllCompanies syncs all companies that haven't been synced with ERPNext
@@ -500,4 +652,190 @@ func (s *CompanyService) AdminSyncCompanyByUserGTIPID(gtipID string) (map[string
 	}
 
 	return stats, nil
+}
+
+// UpdateAllCompanyWarehousesFromERPNext updates all company warehouses based on actual abbr from ERPNext
+func (s *CompanyService) UpdateAllCompanyWarehousesFromERPNext() (map[string]interface{}, error) {
+	log.Printf("[INFO] UpdateAllCompanyWarehousesFromERPNext: Starting warehouse update process")
+
+	// Get all synced companies
+	var companies []models.Company
+	if err := s.DB.Where("erp_next_synced = ?", true).Find(&companies).Error; err != nil {
+		return nil, fmt.Errorf("failed to fetch synced companies: %v", err)
+	}
+
+	results := map[string]interface{}{
+		"total_companies":   len(companies),
+		"updated_companies": 0,
+		"failed_companies":  0,
+		"skipped_companies": 0,
+		"success_details":   []map[string]interface{}{},
+		"error_details":     []map[string]interface{}{},
+	}
+
+	successDetails := []map[string]interface{}{}
+	errorDetails := []map[string]interface{}{}
+
+	for _, company := range companies {
+		// Skip companies without warehouses
+		if company.DefaultWarehouse == "" && company.DefaultManufacturingWarehouse == "" {
+			results["skipped_companies"] = results["skipped_companies"].(int) + 1
+			continue
+		}
+
+		// Get actual abbr from ERPNext
+		actualAbbr, err := s.getCompanyAbbrFromERPNext(company.Name)
+		if err != nil {
+			errorDetails = append(errorDetails, map[string]interface{}{
+				"company_id":   company.ID,
+				"company_name": company.Name,
+				"error":        fmt.Sprintf("Failed to get abbr: %v", err),
+			})
+			results["failed_companies"] = results["failed_companies"].(int) + 1
+			continue
+		}
+
+		// Store original warehouse names for comparison
+		originalDefault := company.DefaultWarehouse
+		originalManufacturing := company.DefaultManufacturingWarehouse
+
+		// Update warehouses
+		if err := s.updateWarehousesWithActualAbbr(&company, actualAbbr); err != nil {
+			errorDetails = append(errorDetails, map[string]interface{}{
+				"company_id":   company.ID,
+				"company_name": company.Name,
+				"error":        fmt.Sprintf("Failed to update warehouses: %v", err),
+			})
+			results["failed_companies"] = results["failed_companies"].(int) + 1
+			continue
+		}
+
+		// Check if any changes were made
+		if company.DefaultWarehouse != originalDefault || company.DefaultManufacturingWarehouse != originalManufacturing {
+			successDetails = append(successDetails, map[string]interface{}{
+				"company_id":                       company.ID,
+				"company_name":                     company.Name,
+				"abbr":                             actualAbbr,
+				"original_default_warehouse":       originalDefault,
+				"updated_default_warehouse":        company.DefaultWarehouse,
+				"original_manufacturing_warehouse": originalManufacturing,
+				"updated_manufacturing_warehouse":  company.DefaultManufacturingWarehouse,
+			})
+			results["updated_companies"] = results["updated_companies"].(int) + 1
+		} else {
+			results["skipped_companies"] = results["skipped_companies"].(int) + 1
+		}
+	}
+
+	results["success_details"] = successDetails
+	results["error_details"] = errorDetails
+
+	log.Printf("[SUCCESS] UpdateAllCompanyWarehousesFromERPNext: Process completed. Updated: %d, Failed: %d, Skipped: %d",
+		results["updated_companies"], results["failed_companies"], results["skipped_companies"])
+
+	return results, nil
+}
+
+// DebugCompanyNamesInERPNext lists all companies in ERPNext for debugging
+func (s *CompanyService) DebugCompanyNamesInERPNext() (map[string]interface{}, error) {
+	log.Printf("[DEBUG] DebugCompanyNamesInERPNext: Fetching all companies from ERPNext")
+
+	// Create endpoint URL
+	endpoint := fmt.Sprintf("%s/resource/Company", s.Config.ERPNextBaseURL)
+
+	// Create request
+	req, err := http.NewRequest("GET", endpoint, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create request: %v", err)
+	}
+
+	// Set headers
+	req.Header.Set("Authorization", fmt.Sprintf("token %s:%s", s.Config.ERPNextAPIKey, s.Config.ERPNextSecret))
+	req.Header.Set("Content-Type", "application/json")
+
+	// Add query parameters
+	q := req.URL.Query()
+	q.Add("limit_start", "0")
+	q.Add("limit_page_length", "100")
+	q.Add("fields", `["name", "company_name", "abbr"]`)
+	req.URL.RawQuery = q.Encode()
+
+	// Execute request
+	resp, err := s.HTTPClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("failed to make HTTP request: %v", err)
+	}
+	defer resp.Body.Close()
+
+	// Read response
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read response: %v", err)
+	}
+
+	// Check status code
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("ERPNext API returned status %d: %s", resp.StatusCode, string(body))
+	}
+
+	// Parse response to see what companies exist
+	var response struct {
+		Data []struct {
+			Name string `json:"name"`
+		} `json:"data"`
+	}
+
+	if err := json.Unmarshal(body, &response); err != nil {
+		return nil, fmt.Errorf("failed to parse ERPNext companies response: %v", err)
+	}
+
+	// Get all companies from local database
+	var localCompanies []models.Company
+	if err := s.DB.Where("erp_next_synced = ?", true).Find(&localCompanies).Error; err != nil {
+		return nil, fmt.Errorf("failed to fetch local companies: %v", err)
+	}
+
+	// Build comparison
+	erpNextCompanies := make([]string, len(response.Data))
+	for i, company := range response.Data {
+		erpNextCompanies[i] = company.Name
+	}
+
+	localCompanyNames := make([]string, len(localCompanies))
+	for i, company := range localCompanies {
+		localCompanyNames[i] = company.Name
+	}
+
+	result := map[string]interface{}{
+		"erpnext_companies": erpNextCompanies,
+		"local_companies":   localCompanyNames,
+		"total_erpnext":     len(erpNextCompanies),
+		"total_local":       len(localCompanyNames),
+		"comparison":        []map[string]interface{}{},
+	}
+
+	// Compare names
+	comparison := []map[string]interface{}{}
+	for _, localCompany := range localCompanies {
+		found := false
+		for _, erpNextName := range erpNextCompanies {
+			if localCompany.Name == erpNextName {
+				found = true
+				break
+			}
+		}
+
+		comparison = append(comparison, map[string]interface{}{
+			"local_name":       localCompany.Name,
+			"found_in_erpnext": found,
+			"local_id":         localCompany.ID,
+		})
+	}
+
+	result["comparison"] = comparison
+
+	log.Printf("[SUCCESS] DebugCompanyNamesInERPNext: Found %d ERPNext companies, %d local companies",
+		len(erpNextCompanies), len(localCompanyNames))
+
+	return result, nil
 }

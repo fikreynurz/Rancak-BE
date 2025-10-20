@@ -220,6 +220,44 @@ func (s *ERPNextProxyService) GetCompanies(query string) ([]byte, error) {
 	return data, nil
 }
 
+// GetCompanyByName retrieves a specific company by name from ERPNext
+func (s *ERPNextProxyService) GetCompanyByName(companyName string) ([]byte, error) {
+	// Use path encoding instead of query encoding for path segments
+	// ERPNext expects company names with spaces to be URL path encoded properly
+	encodedCompanyName := url.PathEscape(companyName)
+	path := fmt.Sprintf("/resource/Company/%s", encodedCompanyName)
+
+	log.Printf("[DEBUG] GetCompanyByName: Fetching company data for: %s (encoded: %s)", companyName, encodedCompanyName)
+
+	data, err := s.ProxyRequest(path, "")
+	if err != nil {
+		log.Printf("[ERROR] GetCompanyByName: %v", err)
+		return nil, err
+	}
+
+	return data, nil
+}
+
+// GetCompanyByNameWithFilter retrieves a company using filters (alternative method)
+func (s *ERPNextProxyService) GetCompanyByNameWithFilter(companyName string) ([]byte, error) {
+	// Use filter approach instead of direct path
+	params := url.Values{}
+	params.Set("filters", fmt.Sprintf(`[["Company","name","=","%s"]]`, companyName))
+	params.Set("fields", `["name","abbr","company_name"]`)
+	params.Set("limit_page_length", "1")
+
+	encodedQuery := params.Encode()
+	log.Printf("[DEBUG] GetCompanyByNameWithFilter: Using filter query for company '%s': %s", companyName, encodedQuery)
+
+	data, err := s.ProxyRequest("/resource/Company", encodedQuery)
+	if err != nil {
+		log.Printf("[ERROR] GetCompanyByNameWithFilter: %v", err)
+		return nil, err
+	}
+
+	return data, nil
+}
+
 // CreateUOM creates a new Unit of Measure in ERPNext
 func (s *ERPNextProxyService) CreateUOM(uomName string) ([]byte, error) {
 	log.Printf("[DEBUG] CreateUOM: Creating UOM with name: %s", uomName)

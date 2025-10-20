@@ -231,6 +231,10 @@ func main() {
 			erpNextRoutes.GET("/items/company/:company_name", middleware.APIAccessLogger("GET /api/erpnext/items/company/:company_name"), erpNextProxyHandler.GetItemsByCompany)
 			erpNextRoutes.GET("/items/:item_code", erpNextProxyHandler.GetItemByCode)
 			erpNextRoutes.POST("/update-expense-account", handlers.NewExpenseAccountHandler(erpNextService).UpdateDocumentExpenseAccount)
+
+			// Debug endpoints for troubleshooting ERPNext communication
+			erpNextRoutes.GET("/debug/company-names", middleware.APIAccessLogger("GET /api/erpnext/debug/company-names"), erpNextProxyHandler.DebugCompanyNames)
+			erpNextRoutes.GET("/company/:name", middleware.APIAccessLogger("GET /api/erpnext/company/:name"), erpNextProxyHandler.GetCompanyByName)
 		}
 
 		// User routes
@@ -276,6 +280,8 @@ func main() {
 			adminCompanyRoutes.POST("/sync-all", middleware.APIAccessLogger("POST /api/companies/admin/sync-all"), companyHandler.AdminSyncAllCompanies)
 			adminCompanyRoutes.POST("/sync/:id", middleware.APIAccessLogger("POST /api/companies/admin/sync/:id"), companyHandler.AdminSyncCompanyByID)
 			adminCompanyRoutes.POST("/sync-by-user/:gtipID", middleware.APIAccessLogger("POST /api/companies/admin/sync-by-user/:gtipID"), companyHandler.AdminSyncCompanyByUserGTIPID)
+			adminCompanyRoutes.POST("/update-warehouses", middleware.APIAccessLogger("POST /api/companies/admin/update-warehouses"), companyHandler.AdminUpdateWarehousesFromERPNext)
+			adminCompanyRoutes.GET("/debug-names", middleware.APIAccessLogger("GET /api/companies/admin/debug-names"), companyHandler.AdminDebugCompanyNames)
 		}
 
 		// Asset routes (protected - requires authentication and company access)
