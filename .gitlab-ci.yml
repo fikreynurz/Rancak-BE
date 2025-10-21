@@ -12,7 +12,7 @@ dev_build:
     - ./development.env.sh
     - docker buildx use multi-platform-builder2
     - docker buildx inspect --bootstrap
-    - docker buildx build --push --platform linux/amd64 -f dev.Dockerfile --tag asdfasdf.xyz.co.id:5050/rancak-backend:0.0.2-dev.1 .
+    - docker buildx build --push --platform linux/amd64 -f dev.Dockerfile --tag asdfasdf.xyz.co.id:5050/rancak-backend:0.0.3-dev.1 .
   only:
     variables:
       - $CI_COMMIT_MESSAGE =~ /deploy-dev/
@@ -25,7 +25,7 @@ dev_deploy:
     GIT_STRATEGY: clone
   script:
     - whoami && whoami
-    - kubectl set image deployment rancak-backend rancak-backend=asdfasdf.xyz.co.id:5050/rancak-backend:0.0.2-dev.1
+    - kubectl set image deployment rancak-backend rancak-backend=asdfasdf.xyz.co.id:5050/rancak-backend:0.0.3-dev.1
   only:
     variables:
       - $CI_COMMIT_MESSAGE =~ /deploy-dev/
