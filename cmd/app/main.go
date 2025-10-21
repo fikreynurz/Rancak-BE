@@ -247,7 +247,7 @@ func main() {
 
 			// Admin user management routes
 			adminUsers := userRoutes.Group("/admin")
-			adminUsers.Use(authCtrl.GtipRolesGuard(middleware.RoleAdmin))
+			adminUsers.Use(authCtrl.GtipRolesGuard(middleware.RoleAdmin, middleware.RoleSuperAdmin))
 			{
 				adminUsers.GET("/clients", middleware.APIAccessLogger("GET /api/users/admin/clients"), userHandler.GetAllClients)
 				adminUsers.GET("/recorders", middleware.APIAccessLogger("GET /api/users/admin/recorders"), userHandler.GetAllRecorders)
